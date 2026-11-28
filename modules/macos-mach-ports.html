@@ -21,8 +21,18 @@
 .right-chip.send { background: var(--accent-soft); color: var(--accent); }
 .right-chip.recv { background: var(--ok-soft); color: var(--ok); }
 .right-chip.none { background: var(--sunk); color: var(--muted); }
+/* derinlemesine: bit/alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -30,8 +40,8 @@ var MODULE = {
   crumbs: 'macos › mach ipc › modül 2',
   eyebrow: 'Modül 2 · macOS / iOS · Mach ilkelleri',
   titleHTML: 'Mach <code>port</code>\'ları: XNU\'nun sinir sistemi',
-  lede: 'XNU\'da süreçler birbirleriyle Mach mesajlaşmasıyla konuşur. Her şeyin temelinde port\'lar vardır: çekirdekteki mesaj kuyrukları ve onlara erişimi belirleyen "haklar". XPC, launchd, sürücüler — hepsi bunun üstüne kuruludur.',
-  meta: ['~18 dk', 'ön koşul: IPC kavramı', 'bağlam: XNU'],
+  lede: 'XNU\'da süreçler birbirleriyle Mach mesajlaşmasıyla konuşur. Her şeyin temelinde port\'lar vardır: çekirdekteki mesaj kuyrukları ve onlara erişimi belirleyen "haklar" (rights). XPC, launchd, sürücüler — hepsi bunun üstüne kuruludur. Bu modül port right\'lardan <code>mach_msg</code> başlığına, MIG\'den <code>task_for_pid</code>\'e ve exception port\'larına kadar Mach IPC\'yi kaynak seviyesinde açar.',
+  meta: ['~30 dk', 'ön koşul: IPC kavramı + Mach task', 'bağlam: XNU / Darwin', 'derinlik: Apple + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'Mach, Unix süreçlerinin altında yatan bir mikroçekirdek mirasıdır. Bir <strong>task</strong> (Unix sürecinin Mach karşılığı) iş yapmaz; iş parçacıkları (thread) yapar. Task\'lar birbirleriyle doğrudan konuşamaz; aralarında <strong>port</strong>\'lar üzerinden mesaj yollarlar.',
@@ -98,69 +108,157 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: Mach IPC'nin capability modeli",
-    html: `<p class="lead">Mach port'ları yalnızca bir mesajlaşma aracı değil; macOS/iOS'un tüm yetki (capability) modelinin temelidir. Bir task'ın neye erişebileceğini elindeki port right'lar belirler — tıpkı bir file descriptor gibi, ama çok daha güçlü, çünkü bir right mesajla başka bir task'a aktarılabilir. Bu bölüm klasik Mach man sayfalarına ve Levin'in OS Internals serisine dayanır.</p>
+    html: `<p class="lead">Mach port'ları yalnızca bir mesajlaşma aracı değil; macOS/iOS'un tüm yetki (capability) modelinin temelidir. Bir task'ın neye erişebileceğini elindeki <strong>port right</strong>'lar belirler — tıpkı bir file descriptor gibi, ama çok daha güçlü, çünkü bir right mesajla başka bir task'a aktarılabilir. Bu bölüm Mach API'sine, açık XNU kaynağına (<code>osfmk/ipc</code>) ve Jonathan Levin'in *OS Internals serisine dayanır; XNU'nun genel mimarisi için önce [[macos-xnu]].</p>
 
-<h3>1. Port = kernel'de bir message queue</h3>
-<p>Bir Mach port, kullanıcı alanında görünmeyen, kernel'de yaşayan bir message queue'dur. Task'lar ona yalnızca <strong>port right</strong>'lar üzerinden erişir; portun kendisine doğrudan dokunamazlar. Bu dolaylılık, güvenlik modelinin kalbidir: kernel her mesaj gönderiminde gönderenin gerçekten yetkili olup olmadığını (bir send right tutup tutmadığını) denetler.</p>
-<div class="manpage src-apple"><div class="ref">mach_msg · DESCRIPTION</div><p class="orig">Ports hold a queue of messages.</p><p>Port bir mesaj kuyruğu tutar. Gönderilen mesajlar, alıcı <code>mach_msg</code>'i receive moduyla çağırana kadar bu kuyrukta bekler. Kuyruk dolarsa gönderen bloklanır veya mesajı geri alır.</p></div>
+<h3>1. Port nedir? Çekirdekteki <code>ipc_port</code></h3>
+<p>Bir Mach port, kullanıcı alanında görünmeyen, çekirdekte yaşayan bir <strong>mesaj kuyruğudur</strong>. Çekirdek içinde bir <code>struct ipc_port</code> olarak temsil edilir. İçindeki önemli alanlar porty ne yaptığını anlatır: mesajların biriktiği kuyruk (<code>ip_messages</code>, bir <code>ipc_mqueue</code>), receive hakkını tutan task'ın isim uzayına geri-işaretçi (<code>ip_receiver</code>), send hakkı sayacı (<code>ip_srights</code>) ve send-once sayacı (<code>ip_sorights</code>).</p>
+<p>Portların bir kısmı sıradan mesaj kuyruğu değil, bir çekirdek nesnesinin "tutamağı"dır. Böyle bir portta <code>ip_kobject</code> alanı gerçek nesneye (bir task, thread, clock, IOKit nesnesi…) işaret eder ve portun tipi (<code>io_bits</code> içindeki <code>IKOT_TASK</code>, <code>IKOT_THREAD</code> gibi) onu ayırt eder. "Her şey port" ifadesinin somut karşılığı budur: bir task'ı kontrol etmek, aslında onun <strong>task port</strong>'una (bir kobject port) mesaj yollamaktır.</p>
+<div class="manpage src-code"><div class="ref">osfmk/ipc/ipc_port.h — struct ipc_port</div><p>Port yapısı kuyruğu (<code>ip_messages</code>), sahibini (<code>ip_receiver</code>) ve hak sayaçlarını tutar. Kobject port'larda <code>ip_kobject</code> bir çekirdek nesnesine bağlanır; portun yaşam döngüsü (<code>ipc_port_init</code>, <code>ipc_port_destroy</code>) <code>osfmk/ipc/ipc_port.c</code> içindedir. Alan adları XNU sürümüne göre değişebilir; mantık sabittir: port = çekirdekte bir kuyruk + hak defteri.</p></div>
 
-<h3>2. Port rights: yetki birimi</h3>
-<p>Bir port'a ne yapabileceğini right türü belirler. Bu, Mach'ı bir capability sistemi yapan şeydir: yetki, global bir izin listesinde değil, task'ın elindeki right'larda taşınır.</p>
-<div class="deflist">
-<div><dt>receive right</dt><dd>Kuyruğun tek sahibi. Yalnızca <strong>bir</strong> task tutabilir; mesajları o çeker. Aktarılabilir ama kopyalanamaz — receive right'ı yollarsan sende kalmaz.</dd></div>
-<div><dt>send right</dt><dd>Port'a mesaj yollama yetkisi. Çoğaltılabilir; birçok task aynı porta send right tutabilir (reference count ile sayılır).</dd></div>
-<div><dt>send-once right</dt><dd>Tam olarak bir mesaj yollama hakkı; kullanınca tükenir. Genelde reply port'lar için kullanılır (RPC yanıtı).</dd></div>
-<div><dt>port set</dt><dd>Birden çok receive right'ı tek bir kuyrukmuş gibi dinlemeyi sağlar (select/kqueue benzeri).</dd></div>
+<h3>2. Beş port right türü ve ölüm bildirimleri</h3>
+<p>Bir port'a ne yapabileceğini <strong>right</strong> türü belirler. Mach'ı bir capability sistemi yapan şey tam budur: yetki, global bir izin listesinde değil, task'ın elindeki right'larda taşınır. Beş tür vardır:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">tek sahip</span><span class="nm">RECEIVE</span></div>
+  <div class="bitcell"><span class="r">çoğaltılır</span><span class="nm">SEND</span></div>
+  <div class="bitcell"><span class="r">tek atımlık</span><span class="nm">SEND_ONCE</span></div>
+  <div class="bitcell"><span class="r">küme</span><span class="nm">PORT_SET</span></div>
+  <div class="bitcell sec"><span class="r">ölü</span><span class="nm">DEAD_NAME</span></div>
+  <span class="legend">MACH_PORT_RIGHT_* — her port adı bu türlerden birine karşılık gelir; dead name, sahibi yok olmuş bir portun kalıntısıdır.</span>
 </div>
+<div class="deflist">
+<div><dt>receive right</dt><dd>Kuyruğun tek sahibi. Yalnızca <strong>bir</strong> task tutabilir; mesajları o çeker. Aktarılabilir ama kopyalanamaz — receive right'ı yollarsan sende kalmaz (<code>MOVE_RECEIVE</code>).</dd></div>
+<div><dt>send right</dt><dd>Port'a mesaj yollama yetkisi. Çoğaltılabilir; birçok task aynı porta send right tutabilir. Çekirdek bunları bir "make-send" sayacı (<code>ip_srights</code>) ile takip eder.</dd></div>
+<div><dt>send-once right</dt><dd>Tam olarak <em>bir</em> mesaj yollama hakkı; kullanınca tükenir ve ölü ada döner. Genelde reply port'lar için kullanılır (bir RPC yanıtı birden fazla gelmemeli).</dd></div>
+<div><dt>port set</dt><dd>Birden çok receive right'ı tek bir kuyrukmuş gibi dinlemeyi sağlar: <code>mach_msg</code> bir port set üzerinden çağrılır ve hangi porta mesaj geldiyse onu döndürür (<code>kqueue</code>/<code>select</code>'in Mach karşılığı).</dd></div>
+<div><dt>dead name</dt><dd>Bir portun receive hakkı yok edilince, ona işaret eden send/send-once hakları "dead name"e dönüşür: ad hâlâ durur ama arkasında port yoktur. Artık mesaj yollanamaz.</dd></div>
+</div>
+<p>Bir right'ın durumu değişince task'ın bunu öğrenmesi gerekir. Mach bunu <strong>port bildirimleri</strong> (notifications) ile yapar: <code>MACH_NOTIFY_DEAD_NAME</code> (tuttuğun send hakkının portu öldü), <code>MACH_NOTIFY_NO_SENDERS</code> (portunun son send hakkı da düştü — sunucu artık kimse bağlı değil diye kaynağı temizleyebilir) ve <code>MACH_NOTIFY_SEND_POSSIBLE</code>. Bu bildirimlerin kendileri de birer Mach mesajıdır; <code>mach_port_request_notification</code> ile bir port üzerine kaydedilir.</p>
+<div class="manpage src-apple"><div class="ref">Apple · mach_port_allocate</div><p>Belirtilen task'ın isim uzayında yeni bir right oluşturur. <code>MACH_PORT_RIGHT_RECEIVE</code> ile çağrıldığında task yeni portun receive hakkını alır — yani kuyruğun sahibi olur. <code>MACH_PORT_RIGHT_PORT_SET</code> ile ise bir port set yaratılır. (Paraphrase; tam imza için Apple Kernel belgeleri.)</p></div>
 
-<h3>3. Port name space: her task kendi isimlerine sahip</h3>
-<p>Bir port name, bir task'a yerel bir tamsayıdır — tıpkı file descriptor gibi. İki farklı task aynı kernel port'una tamamen farklı name'lerle bakabilir; name'in kendisi global bir kimlik değildir, task'ın IPC name space'indeki bir girdiye işaret eder. Bu yüzden bir port name'i başka bir process'e "söylemek" işe yaramaz; onun yerine right'ın kendisi mesajla aktarılır.</p>
-<div class="manpage src-apple"><div class="ref">mach_port_allocate · DESCRIPTION</div><p class="orig">The mach_port_allocate function creates a new right in the specified task.</p><p>Port yaratmak aslında belirtilen task'ın name space'inde yeni bir right oluşturmaktır. <code>MACH_PORT_RIGHT_RECEIVE</code> ile çağrıldığında task yeni portun receive right'ını alır — yani kuyruğun sahibi olur.</p></div>
+<h3>3. Port name space: her task kendi adlarına sahip</h3>
+<p>Bir <strong>port name</strong> (<code>mach_port_name_t</code>), bir task'a yerel 32-bit bir tamsayıdır — tıpkı file descriptor gibi. İki farklı task aynı çekirdek portuna tamamen farklı name'lerle bakar (lab'da 0x907 vs 0x312); name'in kendisi global bir kimlik değil, task'ın IPC isim uzayındaki (<code>ipc_space</code>) bir girdiye (<code>ipc_entry</code>) işaret eden bir indekstir. Bu girdi hem portu hem de task'ın o port üzerindeki hak bitlerini (receive/send/send-once) tutar.</p>
+<p>Pratik sonuç: bir port name'i başka bir process'e "söylemek" işe yaramaz — sayı onun isim uzayında bambaşka (veya boş) bir şeyi gösterir. Bir yetkiyi paylaşmanın tek yolu, <strong>right'ın kendisini bir mesajla aktarmaktır</strong> (bölüm 6). Bu, Mach'ın file descriptor'dan ayrıldığı yerdir: Unix'te fd'yi SCM_RIGHTS ile unix soket üstünden geçirmen gerekir; Mach'ta hak taşıma IPC'nin doğasına gömülüdür.</p>
+<div class="manpage src-code"><div class="ref">osfmk/ipc/ipc_entry.c — ipc_entry_lookup()</div><p>Her task'ın bir <code>ipc_space</code>'i vardır; port name, bu uzaydaki <code>ipc_entry</code> tablosunun bir indeksidir (üst bitler bir "generation" sayacı taşır, böylece geri dönüştürülen adlar karışmaz). <code>ipc_entry_lookup()</code> bir name'i çekirdek port nesnesine ve hak bitlerine çözer; isim uzayı yönetimi <code>ipc_space.c</code> içindedir. Bu, "port adı = file descriptor" benzetmesinin çekirdekteki tam karşılığıdır.</p></div>
 
-<h3>4. mach_msg: tek çağrı, hem gönder hem al</h3>
-<p>Mach'ta tüm IPC tek bir trap üzerinden akar: <code>mach_msg</code>. Aynı çağrı, option bitlerine göre mesaj gönderir, alır veya ikisini birden yapar (RPC'de yaygın: gönder + yanıtı bekle). Mesaj "complex" olabilir — yani içinde ham veri dışında <strong>port right</strong>'lar ve <strong>out-of-line memory</strong> (büyük veri için sayfa düzeyinde eşleme) taşıyabilir.</p>
-<div class="manpage src-apple"><div class="ref">mach_msg · DESCRIPTION</div><p class="orig">The mach_msg system call sends and receives Mach messages.</p><p>Tek bir system call hem gönderme hem alma yapar. Yüksek seviyeli API'ler (XPC, MIG ile üretilen stub'lar) hep bunun üstüne kuruludur; <code>mach_msg</code> XNU'da neredeyse her şeyin aktığı dar boğazdır.</p></div>
+<h3>4. <code>mach_msg</code>: tek trap, bir de mesaj başlığı</h3>
+<p>Mach'ta tüm IPC tek bir trap üzerinden akar: <code>mach_msg</code>. Aynı çağrı, option bitlerine göre mesaj gönderir (<code>MACH_SEND_MSG</code>), alır (<code>MACH_RCV_MSG</code>) veya ikisini birden yapar — RPC'de yaygın kalıp budur: gönder, sonra yanıtı aynı çağrıda bekle. Her mesaj sabit bir başlıkla, <code>mach_msg_header_t</code> ile başlar. Başlığın alanları mesajın tüm yönlendirmesini taşır:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">+0</span><span class="nm">msgh_bits</span></div>
+  <div class="bitcell"><span class="r">+4</span><span class="nm">msgh_size</span></div>
+  <div class="bitcell wide"><span class="r">+8</span><span class="nm">msgh_remote_port (hedef)</span></div>
+  <div class="bitcell wide"><span class="r">+16</span><span class="nm">msgh_local_port (reply)</span></div>
+  <div class="bitcell"><span class="r">+24</span><span class="nm">msgh_voucher</span></div>
+  <div class="bitcell"><span class="r">+28</span><span class="nm">msgh_id</span></div>
+  <span class="legend">mach_msg_header_t — ofsetler kavramsaldır. msgh_bits, remote/local port'ların disposition'ını ve COMPLEX bayrağını kodlar; msgh_id MIG rutinini seçer.</span>
+</div>
+<div class="deflist">
+<div><dt>msgh_bits</dt><dd>Gönderilen remote ve local port'ların "disposition"ını (nasıl aktarılacağını: <code>COPY_SEND</code>, <code>MOVE_SEND</code>, <code>MAKE_SEND_ONCE</code>…) ve en üst bitte <code>MACH_MSGH_BITS_COMPLEX</code> bayrağını taşır — bu bayrak set ise mesaj düz veri değil, descriptor içeren "complex" bir mesajdır (bölüm 5).</dd></div>
+<div><dt>msgh_remote_port</dt><dd>Gönderende: mesajın gideceği hedef (bir send hakkı). Çekirdek mesajı bu portun kuyruğuna koyar.</dd></div>
+<div><dt>msgh_local_port</dt><dd>Çoğunlukla <strong>reply port</strong>: alıcının yanıtı geri yollayacağı port (tipik olarak bir send-once hakkı). İki yönlü RPC bu alanla kurulur.</dd></div>
+<div><dt>msgh_voucher_port</dt><dd>Mach <strong>voucher</strong>'ı: mesaja iliştirilen QoS/önem (importance) gibi öznitelikleri taşıyan ayrı bir port. Modern XNU'da öncelik devralma ve "importance donation" bununla yürür.</dd></div>
+<div><dt>msgh_id</dt><dd>Uygulamaya ait mesaj kimliği. MIG bunu bir <em>rutin numarası</em> olarak kullanır: sunucu hangi fonksiyonun çağrıldığını <code>msgh_id</code>'den anlar (bölüm 8).</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">osfmk/mach/message.h — mach_msg_header_t</div><p>Başlık yapısı <code>msgh_bits</code>, <code>msgh_size</code>, <code>msgh_remote_port</code>, <code>msgh_local_port</code>, <code>msgh_voucher_port</code> ve <code>msgh_id</code> alanlarını tanımlar. <code>MACH_MSGH_BITS_REMOTE()</code>/<code>_LOCAL()</code> makroları disposition'ı, <code>MACH_MSGH_BITS_COMPLEX</code> ise complex bayrağını çıkarır. Trap'in kendisi <code>osfmk/ipc/mach_msg.c</code> içindeki <code>mach_msg2_trap</code> (eski sürümlerde <code>mach_msg_trap</code>) ile çekirdeğe girer.</p></div>
 
-<h3>5. Right transfer: Mach'ın asıl gücü ve risk kaynağı</h3>
-<p>Bir mesaj yalnızca veri değil, bir yetkiyi de taşıyabilir: gönderen, bir port right'ı mesajın içine koyar ve kernel onu alıcı task'ın name space'ine aktarır. Böylece bir servis, istemcisine yeni bir kaynağa erişim "verebilir" — capability devri budur.</p>
-<div class="manpage src-apple"><div class="ref">mach_msg · DESCRIPTION</div><p class="orig">Port rights can be transferred between tasks via messages.</p><p>Right'lar mesajla task'lar arasında aktarılır. Bu güçlü model, aynı zamanda iOS güvenlik tarihinin tekrar eden bir temasıdır: bir task bir right'ı yanlışlıkla fazladan verirse veya kernel reference count'u yanlış sayarsa (örn. use-after-free benzeri port hataları), bu bir privilege escalation yoluna dönüşebilir. Tarihsel örnekler için ofansif izleğe bakın — burada yalnızca mekanizmayı anlatıyoruz.</p></div>
+<h3>5. Complex mesaj: descriptor'lar (port right + OOL memory)</h3>
+<p>Başlıktan sonra basit bir mesajda yalnızca düz (inline) veri gelir. Ama <code>msgh_bits</code> içindeki COMPLEX bayrağı set ise, başlığın ardından bir <strong>body</strong> (<code>mach_msg_body_t</code>, descriptor sayısını tutar) ve bir dizi <strong>descriptor</strong> gelir. Üç önemli descriptor türü, Mach'ın neden "güçlü" bir IPC olduğunu anlatır:</p>
+<div class="deflist">
+<div><dt>port descriptor</dt><dd><code>mach_msg_port_descriptor_t</code> — mesajın içinde bir <strong>port right</strong> taşır. Bir task başka bir task'a mesajla yetki (capability) verebilmesinin yolu budur. Disposition alanı hakkın nasıl aktarılacağını söyler (kopyala mı, taşı mı).</dd></div>
+<div><dt>out-of-line (OOL) memory</dt><dd><code>mach_msg_ool_descriptor_t</code> — büyük veriyi kopyalamak yerine, gönderenin belleğini alıcının adres uzayına <strong>sayfa düzeyinde</strong> eşler (copy-on-write ile ucuz). Birkaç KB'tan büyük veri satır-içi değil, hep OOL taşınır.</dd></div>
+<div><dt>OOL ports</dt><dd><code>mach_msg_ool_ports_descriptor_t</code> — tek seferde bir port right <em>dizisi</em> aktarır.</dd></div>
+</div>
+<p>OOL bellek, sanal bellek alt sistemiyle doğrudan bağ kurar: büyük bir mesaj aslında veri kopyalamaz, <code>vm_map_copyin</code> ile bir "VM copy" nesnesi yaratır ve alıcıda <code>vm_map_copyout</code> ile eşler. Bu yüzden Mach IPC, megabaytlarca veriyi neredeyse ücretsiz taşıyabilir — ama aynı karmaşıklık, tarihsel olarak OOL ile ilgili çekirdek hatalarının da kaynağı olmuştur.</p>
+<div class="manpage src-code"><div class="ref">osfmk/ipc/ipc_kmsg.c — ipc_kmsg_copyin()</div><p>Kullanıcıdan gelen mesaj çekirdekte bir <code>ipc_kmsg</code> tamponuna kopyalanır; <code>ipc_kmsg_copyin()</code> başlıktaki ve descriptor'lardaki port <em>adlarını</em> gerçek port <em>referanslarına</em> çevirir, OOL bellek için VM kopyası alır. Ters yön (<code>ipc_kmsg_copyout()</code>) alıcı tarafında bu referansları alıcının isim uzayındaki adlara ve haritasına çevirir. Mach IPC'nin bütün "sihri" bu iki fonksiyonda yaşar.</p></div>
 
-<h3>6. MIG ve bootstrap</h3>
-<p>Ham <code>mach_msg</code> ile mesaj formatı kurmak zahmetlidir; <strong>MIG (Mach Interface Generator)</strong> bir arayüz tanımından istemci/sunucu stub kodu üretir (tıpkı Android'in AIDL'i gibi). İsim çözümleme ise <strong>bootstrap</strong> üzerinden yapılır: servisler launchd'nin bootstrap port'una isimle kaydolur, istemciler <code>bootstrap_look_up</code> ile o servisin send right'ını alır. Yani launchd, Mach dünyasının "Service Manager"ıdır.</p>`
+<h3>6. Right transfer: capability devri (copyin/copyout)</h3>
+<p>Mach'ın asıl gücü — ve asıl risk kaynağı — budur: bir mesaj yalnızca veri değil, bir <strong>yetkiyi</strong> de taşıyabilir. Gönderen bir port right'ı bir port descriptor'a koyar; çekirdek mesajı alırken <code>ipc_right_copyin()</code> ile gönderenin isim uzayından hakkı çıkarır, mesajı teslim ederken <code>ipc_right_copyout()</code> ile <em>alıcının</em> isim uzayına yepyeni bir name olarak ekler. Böylece bir servis, istemcisine yeni bir kaynağa erişim "verebilir" — capability devri tam olarak bu iki fonksiyondur.</p>
+<p>Disposition alanı devrin türünü belirler: <code>MACH_MSG_TYPE_COPY_SEND</code> gönderende hakkı bırakır (kopya), <code>MOVE_SEND</code> taşır (gönderende kalmaz), <code>MAKE_SEND</code> bir receive hakkından yeni bir send hakkı üretir. Bu kurallar, Mach'ın güvenlik modelinin dilbilgisidir: kim kime neyi verebilir, hangi hak tekil kalmak zorundadır.</p>
+<p>Bu model aynı zamanda iOS güvenlik tarihinin tekrar eden bir temasıdır: bir task bir right'ı yanlışlıkla fazladan verirse ya da çekirdek bir reference count'u yanlış sayarsa (port'lara dayalı use-after-free türleri), bu bir privilege escalation yoluna dönüşebilir. Tarihsel zincirler için ofansif izleğe bakın — burada yalnızca mekanizmayı anlatıyoruz: [[offensive-ios-chains]].</p>
+<div class="manpage src-code"><div class="ref">osfmk/ipc/ipc_right.c — ipc_right_copyin() / ipc_right_copyout()</div><p>Bir port right'ın bir task'tan diğerine taşınması bu fonksiyonlarda yapılır: <code>copyin</code> gönderenin isim uzayından hakkı alıp referansı mesaja bağlar, <code>copyout</code> alıcıda yeni bir <code>ipc_entry</code> yaratır. Hak türü dönüşümleri (receive→send, move vs copy) ve reference count güncellemeleri burada dikkatle yürütülür; bu kodun doğruluğu doğrudan sistemin bütünlüğüdür.</p></div>
+
+<h3>7. Special ports ve bootstrap: launchd nasıl bulunur?</h3>
+<p>Bir task hiç yoktan nasıl port edinir? Her task doğduğunda çekirdek ona bir dizi <strong>special port</strong> verir. Bunlar <code>task_get_special_port</code> / <code>mach_*_self</code> ile elde edilir:</p>
+<div class="deflist">
+<div><dt><code>mach_task_self()</code></dt><dd>Task'ın <strong>kendi task port</strong>'u (control/kernel port). Bu porta send hakkı, kendi belleğini ve thread'lerini yönetme yetkisidir — başkasının task port'unu ele geçirmek neden bu kadar kritik, bölüm 9'da.</dd></div>
+<div><dt><code>mach_thread_self()</code></dt><dd>Çağıran thread'in kontrol portu (thread'in durumunu okuyup yazmaya yarar).</dd></div>
+<div><dt><code>mach_host_self()</code></dt><dd>Host (name) portu. Ayrıcalıklı sürümü (<code>host_priv</code>) yalnızca root'a verilir ve sistem geneli işlemler (ör. çekirdek istatistikleri, <code>host_processor_set</code>) için gerekir.</dd></div>
+<div><dt>bootstrap port</dt><dd><code>TASK_BOOTSTRAP_PORT</code>: launchd'a giden hat. Çocuk süreçler bunu ebeveynden miras alır; isim çözümlemenin başladığı kök budur.</dd></div>
+</div>
+<p>İsim çözümleme <strong>bootstrap</strong> üzerinden yürür: servisler launchd'nin bootstrap isim uzayına bir isimle (<code>com.apple.…</code>) kaydolur, istemciler <code>bootstrap_look_up(bootstrap_port, "ad", &amp;port)</code> ile o servisin bir send hakkını alır. Yani launchd, Mach dünyasının "Service Manager"ı, DNS'i ve kök yetki dağıtıcısıdır. Modern servisler çoğu zaman right'ı doğrudan değil, launchd'nin plist'ten tuttuğu receive hakkını <code>bootstrap_check_in</code> ile devralarak kurar. Ayrıntı: [[macos-launchd]]; bunun üstüne kurulu yüksek seviye RPC için [[macos-xpc]].</p>
+<div class="manpage src-apple"><div class="ref">Apple · bootstrap_look_up (bootstrap.h)</div><p>Bir servis adını, o servisin portuna bir send hakkına çözer. İstemci yalnızca adı bilir; launchd adı tutan portu bulup çağırana send hakkını verir. Bu, Mach IPC'nin "nasıl tanışılır" problemini çözen ilk adımdır — gerisi doğrudan <code>mach_msg</code> ile akar. (Paraphrase.)</p></div>
+
+<h3>8. MIG: <code>.defs</code>'ten RPC stub'larına</h3>
+<p>Ham <code>mach_msg</code> ile elle mesaj kurmak — başlığı doldur, descriptor'ları diz, <code>msgh_id</code> ver, yanıtı ayrıştır — hataya çok açıktır. <strong>MIG (Mach Interface Generator)</strong> bu işi otomatikleştirir: bir arayüz tanımından (<code>.defs</code> dosyası) hem istemci (user) hem sunucu (server) stub kodu üretir. Bu, Android'in AIDL'ine ya da klasik RPC derleyicilerine çok benzer.</p>
+<p>Bir <code>.defs</code> dosyası bir <code>subsystem</code> tanımlar ve ona bir <strong>taban mesaj ID</strong>'si verir; içindeki her <code>routine</code>/<code>simpleroutine</code> bu tabandan artan bir <code>msgh_id</code> alır. İstemci stub'ı argümanları bir mesaja paketler ve yollar; sunucu tarafında üretilen "demux" fonksiyonu gelen mesajın <code>msgh_id</code>'sine bakıp doğru işleyiciye dallanır. XNU'nun çekirdek arayüzlerinin çoğu (ör. <code>task_info</code>, <code>mach_vm_allocate</code>, <code>thread_get_state</code>) aslında task/host portu üzerinden akan MIG rutinleridir.</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I (paraphrase)</div><p>Levin'in anlattığı gibi: MIG, <code>mach_msg</code>'in üstüne oturan bir RPC katmanıdır. Programcı bir fonksiyon çağırıyormuş gibi yazar; altta MIG'in ürettiği stub bunu bir Mach mesajına çevirir, karşıya yollar, yanıtı geri okur. <code>msgh_id</code> rutin seçicisidir; bir subsystem'in rutinleri ardışık ID aralığı kaplar. macOS/iOS'taki pek çok "sistem çağrısı gibi görünen" şey, aslında bir MIG RPC'sidir.</p></div>
+
+<h3>9. Port bir kontrol kanalıdır: <code>task_for_pid</code> ve exception port'lar</h3>
+<p>Buraya kadar port'lar "mesaj kuyruğu" idi. Ama bir kobject port (bölüm 1) söz konusu olunca, <strong>bir porta send hakkı tutmak = o nesneyi kontrol etmek</strong> demektir. İki güvenlik-kritik örnek bunu netleştirir.</p>
+<p><strong>task_for_pid.</strong> <code>task_for_pid(mach_task_self(), pid, &amp;task)</code> çağrısı, başka bir sürecin <strong>task port</strong>'una bir send hakkı döndürür. Bu hakkı tutan taraf, hedef task üzerinde neredeyse sınırsızdır: <code>mach_vm_read</code>/<code>mach_vm_write</code> ile belleğini okuyup yazabilir, <code>thread_create</code>/<code>thread_set_state</code> ile yeni thread yaratıp kod çalıştırabilir. Yani bir task port'u, o sürecin <em>tam kontrolü</em>dür — ve bu yetki PID sahipliğinden değil, Mach tarafından, bir port hakkı olarak gelir. Bu yüzden macOS onu sıkı kısıtlar: <code>task_for_pid</code> root ayrıcalığı + özel entitlement (<code>com.apple.system-task-ports</code>) ister, SIP ve hardened runtime ek engeller koyar, iOS'ta ise pratikte tamamen kapalıdır. Hata sınıfı olarak "kernel_task port'unu sızdırmak" veya sahte bir task port üretmek, iOS exploit zincirlerinin klasik hedefidir — savunma çerçevesiyle: [[offensive-ios-chains]]. task ↔ proc ikiliği ve task port'un neden PID'den bağımsız olduğu için: [[macos-bsd]].</p>
+<p><strong>Exception port'lar.</strong> Bir thread hata verdiğinde (geçersiz erişim <code>EXC_BAD_ACCESS</code>, geçersiz komut <code>EXC_BAD_INSTRUCTION</code>, breakpoint <code>EXC_BREAKPOINT</code>…), çekirdek bunu bir <strong>Mach mesajına</strong> çevirir ve önceden kaydedilmiş bir <strong>exception port</strong>'una yollar. Sıra şudur: önce thread'in, yoksa task'ın, o da yoksa host'un exception portu denenir. Bir handler <code>task_set_exception_ports(task, mask, port, behavior, flavor)</code> ile kendini bu porta receive hakkının sahibi yapar. İşte bir debugger'ın (lldb/debugserver) crash ve breakpoint yakalaması tam olarak budur: lldb hedefin task exception portunu üstlenir; bir breakpoint tetiklenince çekirdek ona bir <code>mach_exception_raise</code> mesajı yollar, lldb de "stop reason = EXC_BREAKPOINT" diye durur. Çökme raporlayıcısı (ReportCrash) da aynı mekanizmayı host seviyesinde kullanır. Ayrıntılı akış ve araçlar: [[reverse-lldb-dtrace]].</p>
+<div class="manpage src-apple"><div class="ref">Apple · task_set_exception_ports</div><p>Bir task (veya thread) için, belirli exception türlerinde çekirdeğin mesaj yollayacağı handler portunu kaydeder. "Behavior" (default / state / state-identity) mesajın ne taşıyacağını, "flavor" ise hangi thread state'inin ekleneceğini belirler. Bir debugger bu API ile kendini hedefin exception handler'ı yapar; crash'ler ona Mach mesajı olarak gelir. (Paraphrase.)</p></div>
+
+<h3>10. Linux IPC ile karşılaştırma</h3>
+<p>Mach'ın neden farklı olduğunu Linux'la yan yana koyunca görürsün. Linux'ta IPC bir "primitive'ler sepeti"dir: pipe, unix/inet soket, SysV/POSIX message queue, eventfd, futex, sinyal — her biri ayrı, hiçbiri çekirdeğin merkezinde değil. Mach'ta ise port <strong>birinci sınıf</strong> ve <strong>tek</strong> soyutlamadır; task, thread, saat, sürücü — her şey port üzerinden konuşur.</p>
+<div class="deflist">
+<div><dt>Yetki modeli</dt><dd>Mach: capability (elindeki right neye erişebileceğini belirler, mesajla devredilebilir). Linux: çoğunlukla ambient yetki + dosya izinleri; en yakın analog, unix soket üstünden <code>SCM_RIGHTS</code> ile file descriptor geçirmektir — ama bu istisnai bir numaradır, Mach'ta kuraldır.</dd></div>
+<div><dt>İsim çözümleme</dt><dd>Mach: launchd/bootstrap, isimden port'a. Linux: dosya sistemi yolu (unix soket), port numarası (TCP), ya da D-Bus gibi kullanıcı-alanı bir veri yolu.</dd></div>
+<div><dt>Veri taşıma</dt><dd>Mach: inline + OOL (sayfa eşlemeli, CoW). Linux: soket tamponları, paylaşımlı bellek (<code>shm</code>), <code>splice</code>/<code>vmsplice</code>.</dd></div>
+<div><dt>Kontrol kanalı</dt><dd>Mach: task port = sürecin tam kontrolü (tek bir capability). Linux: <code>ptrace</code> + <code>/proc/pid/mem</code>, ayrı yetki kontrolleriyle.</dd></div>
+</div>
+<p>Linux tarafının ayrıntısı için: [[linux-ipc]]. İki felsefe de aynı pratik sonuçlara ulaşır; ama Mach'ın tek, güçlü soyutlaması ona hem zarif bir tasarım hem de geniş ve incelikli bir saldırı yüzeyi kazandırır — bu yüzden Mach IPC'yi anlamak, macOS/iOS güvenliğinin anahtarıdır.</p>`
   },
   underHood: {
-    html: '<p class="prose">Port\'lar çekirdekte <code>ipc_port</code> yapılarıdır; her task\'ın bir IPC isim uzayı (<code>ipc_space</code>) vardır ve port adları bu uzaydaki girdilere işaret eder. Mesaj gönderme/alma işi <code>mach_msg</code> trap\'inde yapılır.</p>' +
+    html: '<p class="prose">Port\'lar çekirdekte <code>ipc_port</code> yapılarıdır; her task\'ın bir IPC isim uzayı (<code>ipc_space</code>) vardır ve port adları bu uzaydaki girdilere işaret eder. Bir <code>mach_msg(SEND)</code> çağrısının gönderenden alıcıya kadarki yolu (XNU; fonksiyon adları sürüme göre değişebilir, mantık sabittir):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/kernel/mach_msg" target="_blank" rel="noopener">mach_msg()</a><span class="where">libsyscall</span><p>Kullanıcı tarafı sarmalayıcı; mach_msg_trap ile çekirdeğe girer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/kernel/1402446-mach_msg" target="_blank" rel="noopener">mach_msg()</a><span class="where">libsyscall</span><p>Kullanıcı tarafı sarmalayıcı; mesaj tamponunu ve option bitlerini (SEND/RCV) hazırlayıp Mach trap\'i ile çekirdeğe girer.</p></div></li>' +
       '<li class="boundary"><div>Mach trap sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ipc_mqueue_send / _receive</span><span class="where">osfmk/ipc</span><p>Mesajı port kuyruğuna koyar veya kuyruktan alır; hak kontrolü burada yapılır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ipc_right_copyin / copyout</span><span class="where">osfmk/ipc</span><p>Mesajla taşınan port haklarını bir task\'tan diğerine aktarır. Mach\'ın yetki-taşıma gücü budur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">mach_msg2_trap → mach_msg_overwrite</span><span class="where">osfmk/ipc/mach_msg.c</span><p>Trap giriş noktası; SEND bitine bakıp gönderme yoluna dallanır, mesajı çekirdek tamponuna (<code>ipc_kmsg</code>) almaya hazırlanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ipc_kmsg_copyin()</span><span class="where">osfmk/ipc/ipc_kmsg.c</span><p>Kullanıcı mesajını çekirdeğe kopyalar; başlıktaki ve descriptor\'lardaki port <em>adlarını</em> çözmek için aşağıyı çağırır, OOL bellek için VM kopyası alır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ipc_right_copyin()</span><span class="where">osfmk/ipc/ipc_right.c</span><p>Gönderenin isim uzayından port right\'ı çıkarır ve <strong>yetki kontrolünü</strong> yapar: hedefe gerçekten bir send hakkı var mı? Disposition\'a göre hakkı kopyalar/taşır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ipc_mqueue_send()</span><span class="where">osfmk/ipc/ipc_mqueue.c</span><p>Mesajı hedef portun kuyruğuna (<code>ip_messages</code>) ekler ve o portta bekleyen bir alıcıyı uyandırır. Kuyruk doluysa gönderen bloklanır (ya da timeout döner).</p></div></li>' +
+      '<li class="boundary"><div>kuyruk · gönderen → alıcı (ayrı task, mach_msg RCV)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ipc_mqueue_receive()</span><span class="where">osfmk/ipc/ipc_mqueue.c</span><p>RECEIVE hakkını tutan task (ya da bir port set) kuyruktan ilk mesajı çeker; mesaj yoksa bloklanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ipc_right_copyout() + ipc_kmsg_copyout()</span><span class="where">osfmk/ipc/ipc_right.c · ipc_kmsg.c</span><p>Mesajla taşınan port right\'ları alıcının isim uzayına <em>yeni adlar</em> olarak ekler, OOL belleği alıcının <code>vm_map</code>\'ine eşler, ardından mesajı kullanıcı tamponuna yazar. Capability devri burada tamamlanır.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Bu mekanizma neden önemli? XPC, launchd servisleri ve sürücü (IOKit) iletişimi bu port+hak modelinin üstüne kuruludur. Güvenlik tarafında da kritiktir: bir task yanlışlıkla bir porta fazladan hak verirse, bu bir ayrıcalık yükseltme yoluna dönüşebilir — Mach port hataları iOS güvenlik tarihinin tekrar eden bir temasıdır.</p>'
+      '<p class="prose" style="margin-top:14px">Neden önemli? Bu dar boğazdan (<code>mach_msg</code>) XPC, launchd servisleri, MIG RPC\'leri ve IOKit sürücü iletişimi — hepsi akar. Güvenlik tarafında da aynı yol kritiktir: <code>ipc_right_copyin/copyout</code>\'taki bir reference-count ya da tür hatası, bir port\'un yanlış ellere geçmesi (ör. task port sızıntısı) demektir — Mach port hataları iOS güvenlik tarihinin tekrar eden temasıdır: [[offensive-ios-chains]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Bir task\'ın portlarını listele', p: 'macOS\'ta bir sürecin sahip olduğu Mach portlarını ve haklarını görebilirsin (SIP ve izinler elverdiğince).',
-        shells: [{ label: 'terminal (macOS)', copy: 'sudo lsmp -p <pid>', pre: '<span class="c">$</span> sudo lsmp -p 501\n<span class="c"># port adları, hak türleri (send/receive), kuyruk durumu</span>' }] },
-      { h3: '2. launchd servislerini gör', p: 'bootstrap kayıt defterindeki isimlendirilmiş servisleri listele; her biri bir Mach portuna karşılık gelir.',
-        shells: [{ label: 'terminal (macOS)', copy: 'launchctl print gui/$(id -u) | grep -i service', pre: '<span class="c">$</span> launchctl print gui/501\n<span class="c"># endpoints / services: com.apple.* → Mach portları</span>' }] }
+      { h3: '1. Bir task\'ın port\'larını ve haklarını listele (yalnızca macOS)', p: 'lsmp, bir sürecin Mach port isim uzayını döker: her port adı, hak türü (send/recv/send-once), kullanıcı referans sayısı (urefs) ve mümkünse bağlı olduğu servis. Linux\'taki "lsof" gibi, ama Mach port\'ları için.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo lsmp -p $$', pre: '<span class="c">$</span> sudo lsmp -p 5123\nName      Type    Right  URefs  Description\n<span class="y">0x103</span>     send    SEND   3      com.apple.system.logger\n<span class="y">0x207</span>     recv    RECV   -      (reply port)\n<span class="y">0x30b</span>     send-o  S-ONCE 1      (send-once / reply)\n<span class="y">0x807</span>     send    SEND   1      bootstrap (launchd)\n<span class="c"># adlar yerel tamsayı; aynı çekirdek portu başka task\'ta başka ad olurdu</span>' }] },
+      { h3: '2. launchd (bootstrap) servislerini gör (yalnızca macOS)', p: 'bootstrap kayıt defterindeki isimlendirilmiş servisler — her biri bir Mach port\'una karşılık gelir. launchct print, bir alanın (gui/<uid>) tuttuğu endpoint\'leri döker.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'launchctl print gui/$(id -u) | grep -iA1 endpoints', pre: '<span class="c">$</span> launchctl print gui/501 | grep -iA1 endpoints\n    endpoints = {\n        "com.apple.coreservices.quarantine-resolver" = { ... }\n        "com.apple.pasteboard.1"                     = { ... }\n<span class="c"># her endpoint adı → launchd\'nin tuttuğu bir Mach portu (bootstrap_look_up ile çözülür)</span>' }] },
+      { h3: '3. Minik bir Mach port deneyi (yalnızca macOS)', p: 'Bu küçük C programı gerçek Mach API\'siyle bir port ayırır, kendine bir send hakkı ekler ve port adının yerel bir tamsayı olduğunu, hak bitlerinin receive+send\'i gösterdiğini doğrular. macOS\'ta derle, çalıştır:',
+        shells: [
+          { label: 'mach_port_demo.c', copy: '#include <mach/mach.h>\n#include <stdio.h>\n\nint main(void) {\n    mach_port_t task = mach_task_self();   // kendi task port\'umuz\n    mach_port_t p = MACH_PORT_NULL;\n\n    // yeni bir port (mesaj kuyruğu) + RECEIVE hakki\n    kern_return_t kr = mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &p);\n    printf("mach_task_self() = 0x%x\\n", task);\n    printf("allocate kr=%d  yeni port adi = 0x%x\\n", kr, p);\n\n    // ayni porta kendimize bir SEND hakki uret\n    kr = mach_port_insert_right(task, p, p, MACH_MSG_TYPE_MAKE_SEND);\n    printf("insert_right kr=%d\\n", kr);\n\n    // port adinin hak bitlerini oku\n    mach_port_type_t type = 0;\n    mach_port_type(task, p, &type);\n    printf("type = 0x%x  (RECV=0x%x SEND=0x%x)\\n",\n           type, MACH_PORT_TYPE_RECEIVE, MACH_PORT_TYPE_SEND);\n    return 0;\n}',
+            pre: '<span class="c">// mach_port_demo.c — gerçek Mach API ile bir port yarat ve haklarini oku</span>\n<span class="pa">#include</span> &lt;mach/mach.h&gt;\n<span class="pa">#include</span> &lt;stdio.h&gt;\n\n<span class="y">int</span> main(<span class="y">void</span>) {\n    mach_port_t task = mach_task_self();   <span class="c">// kendi task port\'umuz</span>\n    mach_port_t p = MACH_PORT_NULL;\n\n    kern_return_t kr = mach_port_allocate(task, MACH_PORT_RIGHT_RECEIVE, &amp;p);\n    printf(<span class="g">"yeni port adi = 0x%x\\n"</span>, p);\n\n    mach_port_insert_right(task, p, p, MACH_MSG_TYPE_MAKE_SEND);\n    mach_port_type_t type = <span class="y">0</span>;\n    mach_port_type(task, p, &amp;type);\n    printf(<span class="g">"type = 0x%x\\n"</span>, type);\n}' },
+          { label: 'terminal · beklenen çıktı, macOS-only (makineye göre değişir)', copy: 'clang mach_port_demo.c -o mach_port_demo && ./mach_port_demo', pre: '<span class="c">$</span> clang mach_port_demo.c -o mach_port_demo\n<span class="c">$</span> ./mach_port_demo\nmach_task_self() = 0x203\nallocate kr=0  yeni port adi = 0x<span class="ch">a07</span>       <span class="c"># yerel ad; her çalıştırmada değişir</span>\ninsert_right kr=0\ntype = 0x<span class="hi">30000</span>  (RECV=0x10000 SEND=0x20000)  <span class="c"># RECEIVE|SEND bitleri birlikte</span>\n<span class="c"># Linux\'ta derlenmez: mach/mach.h yok. Deney macOS/iOS\'a özeldir.</span>' }
+        ] },
+      { h3: '4. lldb ile task port\'unu ve exception\'ı gör (yalnızca macOS)', p: 'lldb bir hedefe bağlanınca, aslında onun task exception port\'unu üstlenir; crash/breakpoint ona bir Mach mesajı olarak gelir. Hem kendi task port adını hem de bir çökmenin EXC_* durumunu lldb içinden görebilirsin.',
+        shells: [{ label: 'lldb · beklenen çıktı, macOS-only (makineye göre değişir)', copy: 'lldb -o "expr (mach_port_t)mach_task_self()" -o run -o quit ./crash', pre: '<span class="c">(lldb)</span> expr (mach_port_t) mach_task_self()\n(mach_port_t) $0 = 2563      <span class="c"># 0xa03 — hedefin kendi task port adı</span>\n<span class="c">(lldb)</span> run\nProcess 7788 stopped\n* thread #1, stop reason = <span class="hi">EXC_BAD_ACCESS</span> (code=1, address=0x0)\n<span class="c"># bu "stop reason" aslında çekirdeğin exception port\'una yolladığı bir Mach mesajıdır</span>' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'Bir Mach portunun RECEIVE hakkını aynı anda kaç task tutabilir?', opts: ['Sınırsız', 'Tam olarak bir', 'En fazla iki'], answer: 'Tam olarak bir',
-        ok: 'Doğru. RECEIVE hakkı tektir ve kuyruğun sahibini belirler; aktarılabilir ama kopyalanamaz. SEND hakkı ise çoğaltılabilir.', no: 'İpucu: kuyruğun bir sahibi olmalı. SEND çoğaltılır, ya RECEIVE?' },
-      { q: 'İstemci ve serviste port adının farklı olması (0x312 vs 0x907) ne anlama gelir?', opts: ['İki farklı port var', 'Her task kendi yerel isim uzayına sahip', 'Bir hata var'], answer: 'Her task kendi yerel isim uzayına sahip',
-        ok: 'Doğru. Port adı yereldir; iki farklı ad aynı çekirdek nesnesini gösterebilir. İsim, dosya tanımlayıcısı gibidir.', no: 'İpucu: port adı dosya tanımlayıcısına benzer — yerel mi, küresel mi?' },
-      { q: 'XPC, launchd ve IOKit iletişimi neyin üstüne kuruludur?', opts: ['TCP soketleri', 'Mach port + hak modeli', 'Paylaşılan dosyalar'], answer: 'Mach port + hak modeli',
-        ok: 'Doğru. macOS/iOS\'ta üst düzey IPC\'nin tamamı Mach port ve hakları üzerine kuruludur; bu yüzden Mach\'ı anlamak her şeyin anahtarıdır.', no: 'Tekrar dene. Bu modülün ana fikri: her şeyin altında ne var?' }
+        ok: 'Doğru. RECEIVE hakkı tektir ve kuyruğun sahibini belirler; aktarılabilir (MOVE_RECEIVE) ama kopyalanamaz. SEND hakkı ise çoğaltılabilir.', no: 'İpucu: kuyruğun bir sahibi olmalı. SEND çoğaltılır, ya RECEIVE?' },
+      { q: 'Bir mesaj, içindeki port descriptor ile başka task\'a bir port right taşıyabilir. Bu hangi güvenlik modelidir?', opts: ['Erişim kontrol listesi (ACL)', 'Capability (yetki devri)', 'Rol tabanlı erişim'], answer: 'Capability (yetki devri)',
+        ok: 'Doğru. Yetki global bir listede değil, task\'ın elindeki right\'ta taşınır ve mesajla devredilebilir (ipc_right_copyin/copyout). Mach\'ı bir capability sistemi yapan budur.', no: 'İpucu: yetki "elinde taşınan" ve "başkasına verilebilen" bir şeyse, bu hangi model?' },
+      { q: 'task_for_pid ile başka bir sürecin task port\'una send hakkı almak ne demektir?', opts: ['Yalnızca PID\'sini okumak', 'Belleğini okuyup yazmak ve thread\'lerini kontrol etmek', 'Sinyal göndermek'], answer: 'Belleğini okuyup yazmak ve thread\'lerini kontrol etmek',
+        ok: 'Doğru. Task port, sürecin tam kontrolüdür: mach_vm_read/write ile bellek, thread_create/set_state ile yürütme. Bu yüzden macOS onu root + entitlement ile sıkı kısıtlar, iOS\'ta kapatır.', no: 'İpucu: task port bir "kobject" portudur; ona mesaj yollamak nesneyi yönetmektir. Hangi nesne?' },
+      { q: 'Bir thread çökünce (EXC_BAD_ACCESS) bu olay debugger\'a nasıl ulaşır?', opts: ['Bir sinyal (SIGSEGV) ile', 'Çekirdeğin exception port\'una yolladığı bir Mach mesajı ile', 'Bir dosyaya yazılarak'], answer: 'Çekirdeğin exception port\'una yolladığı bir Mach mesajı ile',
+        ok: 'Doğru. Çekirdek exception\'ı bir Mach mesajına çevirip kayıtlı exception port\'a (thread→task→host sırası) yollar; lldb bu portu üstlendiği için crash/breakpoint\'i yakalar. (BSD katmanı bunu ayrıca bir sinyale de çevirebilir.)', no: 'İpucu: Mach\'ta "her şey mesaj"dır — crash bile. Nereye yollanır?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 3', title: 'Mach-O formatı', desc: 'XNU bir çalıştırılabilir dosyayı nasıl temsil eder? Load command\'ler ve ELF ile farkları.' },
   sources: [
-    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'Bölüm 11–12' },
-    { href: 'https://developer.apple.com/documentation/kernel/mach', text: 'Apple — Mach API' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk/ipc' },
+    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'Mach IPC / port\'lar (paraphrase)' },
+    { href: 'https://developer.apple.com/documentation/kernel/mach', text: 'Apple — Mach API', note: 'resmi' },
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk/ipc (birincil)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/mach/message.h', text: 'osfmk/mach/message.h', note: 'mach_msg_header_t, descriptor\'lar' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/ipc/mach_msg.c', text: 'osfmk/ipc/mach_msg.c', note: 'mach_msg trap giriş noktası' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/ipc/ipc_right.c', text: 'osfmk/ipc/ipc_right.c', note: 'right copyin/copyout (capability devri)' },
     { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'Mach IPC güvenlik görünümü' }
   ],
   pageTitle: 'Mach Port\'ları'

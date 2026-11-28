@@ -24,8 +24,29 @@
 .ph { font-family: var(--f-mono); font-size: 11.5px; display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--line); padding: 3px 0; }
 .ph span:last-child { color: var(--muted); }
 @media (prefers-reduced-motion: reduce) { .seg.fresh { animation: none; } }
+/* başlangıç yığını (initial process stack) düzeni — yüksek → düşük adres */
+.stackmap { display: grid; gap: 0; margin: 16px 0; border: 1.5px solid var(--line); border-radius: 10px; overflow: hidden; background: var(--surface); }
+.srow { display: grid; grid-template-columns: 1fr auto; gap: 12px; padding: 9px 12px; border-bottom: 1px solid var(--line); align-items: baseline; min-width: 0; }
+.srow:last-child { border-bottom: 0; }
+.srow .snm { font-family: var(--f-mono); font-size: 12.5px; color: var(--fg); }
+.srow .sex { font-size: 11.5px; color: var(--muted); }
+.srow .sad { font-family: var(--f-mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.srow.hi { background: var(--accent-soft); } .srow.hi .snm { color: var(--accent); font-weight: 700; }
+.srow.lo { background: var(--ok-soft); } .srow.lo .snm { color: var(--ok); font-weight: 700; }
+.srow.mid { background: var(--warn-soft); } .srow.mid .snm { color: var(--warn); }
+.stackmap .cap { grid-column: 1 / -1; font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--line); }
+/* ELF header / auxv bit alanları — vm modülündeki .bitstrip deseni */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--accent); background: var(--accent-soft); } .bitcell.k .nm { color: var(--accent); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -34,7 +55,7 @@ var MODULE = {
   eyebrow: 'Modül 2 · Linux · Program yükleme',
   titleHTML: '<code>exec()</code>: bir süreç kendini nasıl başka bir programa dönüştürür?',
   lede: 'fork() yeni bir süreç yaratır ama onu hâlâ aynı programı çalıştırır. Asıl dönüşüm exec() ile olur: çekirdek, sürecin bütün bellek görüntüsünü (memory image) silip yerine bir ELF dosyasını yerleştirir. PID değişmez, ama çalışan program tümüyle değişir.',
-  meta: ['~18 dk', 'ön koşul: fork() modülü', 'çekirdek: Linux 6.x, x86-64'],
+  meta: ['~30 dk', 'ön koşul: fork() modülü', 'çekirdek: Linux 6.x, x86-64', 'derinlik: spec + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'Kabukta <code>ls</code> yazdığında olan şey iki adımdır: kabuk önce <code>fork()</code> ile kendini kopyalar, sonra kopya <code>exec()</code> ile kendini <code>ls</code> programına çevirir. fork yeni süreci, exec ise yeni programı sağlar. İkisi birbirinden ayrıdır; bu ayrım, kabuğun çocuğu exec\'ten hemen önce ayarlamasına (örn. yönlendirme) izin verir.',
@@ -141,50 +162,116 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: execve() ne yapar?",
-    html: `<p class="lead">execve() bir "program başlat" çağrısı değil, bir "kendini başka programa dönüştür" çağrısıdır. Aynı süreç devam eder — PID bile değişmez — ama içindeki program tamamen değişir. Bu bölüm execve(2) ve ELF yapısına dayanır; detaylar hem performans hem güvenlik açısından kritiktir.</p>
+    heading: "Derinlemesine: execve() bir programı nasıl hayata geçirir?",
+    html: `<p class="lead">Laboratuvardaki yedi adım hikâyenin iskeleti; asıl ayrıntı ELF dosyasının başlık baytlarında, çekirdeğin <code>load_elf_binary()</code> yolunda, dynamic linker'ın PLT/GOT ile yaptığı geç bağlamada (lazy binding), çekirdeğin yeni yığının en üstüne dizdiği auxiliary vector'de ve PIE/ASLR ile AT_SECURE'un oluşturduğu güvenlik sınırında saklı. Bu bölüm o katmanı execve(2), System V ABI ve çekirdek kaynağı seviyesinde açar.</p>
 
-<h3>1. "Başlatmaz, değiştirir"</h3>
-<p>execve mevcut process image'i siler ve yerine yeni bir program koyar. Çağıran kod artık bellekte olmadığı için, başarılı bir execve'den geri dönüş yoktur: execve'den sonraki satır yalnızca hata durumunda çalışır.</p>
-<div class="manpage"><div class="ref">2 execve · DESCRIPTION</div><p class="orig">This causes the program that is currently being run by the calling process to be replaced with a new program</p><p>Çalışan program, çağıran sürecin içinde yeni bir programla değiştirilir. Süreç aynı kalır (aynı PID, aynı parent), yalnızca içeriği — kod, veri, stack — yenisiyle değişir.</p></div>
-<div class="manpage"><div class="ref">2 execve · RETURN VALUE</div><p class="orig">On success, execve() does not return, on error -1 is returned, and errno is set to indicate the error.</p><p>Başarıda geri dönüş yoktur (eski kod gitti). Hata olursa -1 döner ve errno ayarlanır; bu yüzden kodda <code>execve(...); perror("exec");</code> deseni görülür — ikinci satır sadece exec başarısız olursa çalışır.</p></div>
+<h3>1. "Başlatmaz, dönüştürür" — aynı PID, yeni program image</h3>
+<p>execve bir "program başlat" çağrısı değildir; var olan sürecin içindeki <strong>process image</strong>'i (kod, veri, heap, stack, bütün mmap bölgeleri) söküp yerine yeni bir programı kurar. Süreç aynı süreçtir: PID, PPID, açık file descriptor'lar, çalışma dizini korunur — değişen yalnızca çalışan programdır. Bu, <code>fork()</code> ile taban tabana zıttır: fork <em>yeni bir süreç</em> yaratır ama aynı programı çalıştırır; exec <em>aynı süreci</em> tutar ama yeni bir program çalıştırır. İkisinin ayrı olması, kabuğun çocukta exec'ten hemen önce yönlendirme/izin ayarı yapmasına izin verir — ayrıntı: [[linux-fork]].</p>
+<p>Çağıran kod exec'ten sonra bellekte olmadığı için başarılı bir execve <strong>geri dönmez</strong>. Bu yüzden kodda <code>execve(...); perror("exec");</code> deseni görülür: ikinci satır yalnızca exec <em>başarısız</em> olursa çalışır.</p>
+<div class="manpage src-posix"><div class="ref">2 execve · DESCRIPTION</div><p class="orig">execve() executes the program referred to by pathname. This causes the program that is currently being run by the calling process to be replaced with a new program, with newly initialized stack, heap, and (initialized and uninitialized) data segments.</p><p>Çalışan program, çağıran sürecin içinde yeni bir programla değiştirilir; stack, heap ve veri segmentleri sıfırdan kurulur. Süreç aynı kalır, içeriği yenilenir.</p></div>
+<div class="manpage src-posix"><div class="ref">2 execve · RETURN VALUE</div><p class="orig">On success, execve() does not return, on error -1 is returned, and errno is set to indicate the error.</p><p>Başarıda geri dönüş yoktur (eski kod gitti). Hata olursa -1 döner ve errno ayarlanır.</p></div>
 
-<h3>2. ELF nasıl belleğe yerleşir?</h3>
-<p>Bir executable, başında bir header, ardından program header tablosu olan bir ELF dosyasıdır. Program header'lar çekirdeğe "şu baytları şu adrese, şu izinlerle eşle" talimatını verir. Önemli program header türleri:</p>
-<div class="deflist">
-<div><dt>PT_LOAD</dt><dd>Belleğe yüklenecek bir segment. Tipik olarak biri kod (text, R+X), biri veri (data, R+W). Çekirdek her birini <code>mmap</code> ile dosyadan eşler.</dd></div>
-<div><dt>PT_INTERP</dt><dd>Dinamik bağlı binary'lerde kullanılacak interpreter'ın (dynamic linker, ör. <code>/lib64/ld-linux-x86-64.so.2</code>) yolu.</dd></div>
-<div><dt>PT_DYNAMIC</dt><dd>Dynamic linker'ın ihtiyaç duyduğu bilgiler: hangi shared object'ler gerekli, sembol tabloları, relocation bilgileri.</dd></div>
-<div><dt>PT_GNU_STACK</dt><dd>Stack'in çalıştırılabilir olup olmayacağını belirler (NX koruması; genelde çalıştırılamaz).</dd></div>
+<h3>2. ELF dosyası: header, 64 baytta programın kimliği</h3>
+<p>Çalıştırılabilir dosya bir <strong>ELF</strong>'tir (Executable and Linkable Format). Dosya, sabit boyutlu bir <strong>ELF header</strong> (<code>Elf64_Ehdr</code>) ile başlar; çekirdek önce bu başlığı okuyup dosyanın gerçekten bir ELF olup olmadığını, hangi mimariye ait olduğunu ve nereye atlayacağını öğrenir. İlk 16 bayt <code>e_ident</code>'tir ve en başta sihirli sayı (magic) durur:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">0</span><span class="nm">0x7f</span></div>
+  <div class="bitcell k"><span class="r">1</span><span class="nm">'E'</span></div>
+  <div class="bitcell k"><span class="r">2</span><span class="nm">'L'</span></div>
+  <div class="bitcell k"><span class="r">3</span><span class="nm">'F'</span></div>
+  <div class="bitcell"><span class="r">4</span><span class="nm">EI_CLASS</span></div>
+  <div class="bitcell"><span class="r">5</span><span class="nm">EI_DATA</span></div>
+  <div class="bitcell"><span class="r">6</span><span class="nm">EI_VERSION</span></div>
+  <div class="bitcell"><span class="r">7</span><span class="nm">EI_OSABI</span></div>
+  <div class="bitcell wide"><span class="r">8:15</span><span class="nm">pad / EI_ABIVERSION</span></div>
+  <span class="legend">e_ident[16]: ilk dört bayt \\x7fELF sihirli sayısıdır; EI_CLASS=2 → 64-bit (ELFCLASS64), EI_DATA=1 → little-endian (ELFDATA2LSB).</span>
 </div>
-<div class="manpage"><div class="ref">2 execve · INTERPRETER</div><p class="orig">the interpreter named in the PT_INTERP segment is used to load the needed shared objects.</p><p>Dinamik bağlı bir programda çekirdek önce PT_INTERP'te adı geçen dynamic linker'ı yükler ve kontrolü ona verir. Dynamic linker gerekli shared object'leri (ör. <code>libc.so</code>) belleğe getirir, sembolleri çözer, sonra asıl programın entry point'ine atlar. Statik bağlı binary'lerde PT_INTERP yoktur; çekirdek doğrudan programa atlar.</p></div>
-<p>Dosya ELF değil de <code>#!</code> ile başlayan bir script ise, çekirdek ilk satırdaki interpreter'ı (ör. <code>/bin/sh</code>) çalıştırır ve script'i ona argüman olarak verir.</p>
+<div class="deflist">
+<div><dt>e_type</dt><dd>Dosya türü: <code>ET_EXEC</code> (2) sabit adresli klasik çalıştırılabilir, <code>ET_DYN</code> (3) konum-bağımsız (PIE) veya paylaşımlı nesne, <code>ET_REL</code> (1) ilişkilendirilebilir nesne (.o), <code>ET_CORE</code> (4) core dump. Bugünkü PIE binary'ler <code>ET_DYN</code>'dir — bu yüzden <code>file</code> çıktısında "shared object" görünürler.</dd></div>
+<div><dt>e_machine</dt><dd>Hedef mimari: x86-64 için <code>EM_X86_64</code> (62), AArch64 için <code>EM_AARCH64</code> (183). Çekirdek uymayan mimaride <code>ENOEXEC</code> döndürür.</dd></div>
+<div><dt>e_entry</dt><dd>Giriş noktası (entry point): yükleme bittikten sonra kontrolün atlayacağı sanal adres. PIE'de bu dosya-göreli bir ofsettir, çalışma anında yükleme tabanıyla toplanır.</dd></div>
+<div><dt>e_phoff / e_phnum / e_phentsize</dt><dd>Program header tablosunun dosya içindeki ofseti, giriş sayısı ve her girişin boyutu. Çekirdeğin "reçeteyi" nereden okuyacağını söyler.</dd></div>
+<div><dt>e_shoff / e_shnum</dt><dd>Section header tablosunun ofseti ve sayısı — bunlar <em>linker ve hata ayıklama</em> içindir; çalıştırma anında çekirdek bunlara bakmaz (aşağıdaki segment/section ayrımına bak).</dd></div>
+</div>
+<div class="manpage src-spec"><div class="ref">System V ABI · ELF · Elf64_Ehdr</div><p>ELF başlığı dosyanın başında sabit konumdadır ve nesnenin yorumlanması için bir "yol haritası" taşır: sihirli sayı + sınıf/veri kodlaması, <code>e_type</code>, <code>e_machine</code>, <code>e_entry</code> ve program/section header tablolarının konumları. Program header tablosu çalıştırma için, section header tablosu bağlama (linking) içindir.</p></div>
+<p>Mach-O dünyasında aynı rolü <code>mach_header_64</code> + load command'lar oynar; ELF'in program header'ları ile Mach-O'nun <code>LC_SEGMENT_64</code> komutları kavramsal olarak kardeştir. Karşılaştırma için: [[macos-macho]].</p>
 
-<h3>3. execve boyunca ne korunur, ne sıfırlanır?</h3>
+<h3>3. Program header'lar: segment ≠ section</h3>
+<p>Burada sık karıştırılan bir ayrım var. <strong>Section</strong>'lar (<code>.text</code>, <code>.data</code>, <code>.bss</code>, <code>.rodata</code>…) linker'ın ve debugger'ın gördüğü ince taneli bölümlerdir. <strong>Segment</strong>'ler ise program header'ların tanımladığı, çalışma anında belleğe eşlenen kaba bloklardır; bir segment birden çok section'ı aynı izin kümesi altında toplar. Çekirdek yüklerken yalnızca program header'lara (segment'lere) bakar, section'lara değil — bir binary'nin section header tablosu tamamen silinse bile çalışır. Çalıştırma için önemli program header türleri:</p>
+<div class="deflist">
+<div><dt>PT_LOAD (1)</dt><dd>Belleğe yüklenecek segment. Tipik bir PIE'de birkaç tane olur: ELF header + <code>.rodata</code> (R), kod (<code>.text</code>, R+X), salt-okunur relro verisi (R), veri+bss (R+W). Her birinin <code>p_flags</code> alanı <code>PF_R</code>/<code>PF_W</code>/<code>PF_X</code> bitlerini taşır; çekirdek bunları sayfa izinlerine çevirir.</dd></div>
+<div><dt>PT_INTERP (3)</dt><dd>Dinamik bağlı binary'lerde kullanılacak interpreter'ın (dynamic linker) yolu, ör. <code>/lib64/ld-linux-x86-64.so.2</code>. Çekirdek bu diziyi okuyup linker'ı da belleğe eşler.</dd></div>
+<div><dt>PT_DYNAMIC (2)</dt><dd>Dynamic linker'ın ihtiyaç duyduğu tablo: hangi shared object'ler gerekli (<code>DT_NEEDED</code>), sembol ve string tabloları, relocation dizileri. <code>.dynamic</code> section'ının çalışma-anı görünümü.</dd></div>
+<div><dt>PT_GNU_STACK</dt><dd>Yığının çalıştırılabilir olup olmayacağını <code>p_flags</code> ile belirler. Bayrakta <code>PF_X</code> <strong>yoksa</strong> yığın NX (çalıştırılamaz) olur — modern binary'lerde varsayılan budur ve shellcode'un yığında çalışmasını engeller.</dd></div>
+<div><dt>PT_GNU_RELRO</dt><dd>İlk relocation'lar yapıldıktan sonra salt-okunur yapılacak bölgeyi işaretler (GOT dahil). "Full RELRO" ile GOT yazılamaz hale gelir; bir GOT-overwrite saldırısını kapatır — bkz. [[offensive-mitigations]].</dd></div>
+<div><dt>PT_PHDR (6)</dt><dd>Program header tablosunun kendisinin bellekteki konumu. Linker bunu auxv'deki <code>AT_PHDR</code> ile birlikte kullanarak kendini yönlendirir.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">include/uapi/linux/elf.h — PT_* / PF_*</div><p>Çekirdek bu türleri <code>PT_LOAD</code>, <code>PT_INTERP</code>, <code>PT_DYNAMIC</code>, <code>PT_GNU_STACK</code>, <code>PT_GNU_RELRO</code> ve izin bitlerini <code>PF_R</code>=4, <code>PF_W</code>=2, <code>PF_X</code>=1 olarak tanımlar. <code>Elf64_Phdr</code>'daki alanlar: <code>p_type</code>, <code>p_flags</code>, <code>p_offset</code>, <code>p_vaddr</code>, <code>p_filesz</code>, <code>p_memsz</code>, <code>p_align</code> — <code>p_memsz &gt; p_filesz</code> olan fark, dosyada yer kaplamayan ama bellekte sıfırla doldurulan <code>.bss</code>'tir.</p></div>
+
+<h3>4. Çekirdek yolu: load_elf_binary()</h3>
+<p>execve syscall'ı sonunda uygun bir binary yükleyici seçer; ELF için bu <code>load_elf_binary()</code>'dir (<code>fs/binfmt_elf.c</code>). Fonksiyonun yaptığı iş sırayla:</p>
+<ol>
+<li>ELF header'ı doğrular (sihirli sayı, <code>e_type</code> <code>ET_EXEC</code>/<code>ET_DYN</code> mu, <code>e_machine</code> uyuyor mu).</li>
+<li>Program header tablosunu belleğe okur; <code>PT_INTERP</code> varsa interpreter'ın yolunu alır.</li>
+<li><code>begin_new_exec()</code> ile <strong>noktayı geçer</strong>: eski adres uzayını ve thread'leri yıkar, sinyal yerleşimlerini sıfırlar. Buradan sonra geri dönüş yoktur — hata artık süreci öldürür.</li>
+<li>Her <code>PT_LOAD</code> segmentini <code>elf_map()</code> (bir <code>mmap</code> sarmalayıcı) ile dosyadan belleğe eşler; izinleri <code>p_flags</code>'tan türetir, <code>.bss</code> için fazlalığı sıfırlar.</li>
+<li>PIE (<code>ET_DYN</code>) ise yükleme tabanını ASLR ile rastgele seçer.</li>
+<li>Interpreter varsa onu da <code>load_elf_interp()</code> ile eşler; girişi linker'ın giriş noktasına ayarlar.</li>
+<li><code>create_elf_tables()</code> ile yığına <code>argv</code>, <code>envp</code> ve auxv'yi yazar; <code>start_thread()</code> ile kullanıcı register'larını (RIP = entry) kurar.</li>
+</ol>
+<div class="manpage src-code"><div class="ref">fs/binfmt_elf.c — load_elf_binary()</div><p>ELF yükleyicisi <code>struct linux_binprm</code>'i alır; header ve program header'ları doğrulayıp <code>begin_new_exec()</code> çağırır (eski image'in yıkıldığı dönüşsüz nokta), <code>PT_LOAD</code>'ları <code>elf_map()</code> ile eşler, PIE için <code>load_bias</code>'ı ASLR ile belirler, <code>PT_INTERP</code> varsa <code>load_elf_interp()</code> ile linker'ı yükler ve son olarak <code>create_elf_tables()</code> ile başlangıç yığınını kurup <code>start_thread()</code>'e geçer.</p></div>
+
+<h3>5. Dynamic linker ve lazy binding (PLT/GOT)</h3>
+<p>Dinamik bağlı bir programda çekirdek asıl koda değil, önce <strong>dynamic linker</strong>'a (<code>ld.so</code> / <code>ld-linux-x86-64.so.2</code>) atlar. Linker, <code>PT_DYNAMIC</code>'teki <code>DT_NEEDED</code> girişlerini okuyup gerekli shared object'leri (<code>libc.so.6</code> gibi) belleğe getirir, relocation'ları uygular ve sonunda asıl programın entry point'ine geçer.</p>
+<p>Harici fonksiyon adreslerini çözmek pahalıdır, bu yüzden klasik yapı <strong>lazy binding</strong> kullanır: bir fonksiyon ilk kez <em>çağrıldığında</em> çözülür. Mekanizma iki tablodur — <strong>PLT</strong> (Procedure Linkage Table, kod tarafında küçük sıçrama saplamaları) ve <strong>GOT</strong> (Global Offset Table, veri tarafında adresler). İlk çağrıda PLT girişi, çözülmemiş adres yerine linker'ın çözücüsüne (<code>_dl_runtime_resolve</code>) atlar; çözücü gerçek adresi bulur, GOT'a yazar ve bir daha o fonksiyon için doğrudan GOT üzerinden gidilir. Bu, GOT'u bir saldırı hedefi yapar: GOT girişinin üzerine yazabilen biri kontrol akışını ele geçirebilir — bu yüzden <code>PT_GNU_RELRO</code> + "full RELRO" (ya da <code>LD_BIND_NOW</code> ile hepsini baştan çözme) önemlidir.</p>
+<div class="manpage"><div class="ref">8 ld.so · LD_BIND_NOW</div><p class="orig">If set to a nonempty string, causes the dynamic linker to resolve all symbols at program startup instead of deferring function call resolution to the point when they are first referenced.</p><p>Ortam değişkeni <code>LD_BIND_NOW</code> boş olmayan bir değere ayarlanırsa, dynamic linker tüm sembolleri başlangıçta çözer (eager binding); böylece GOT çalışma boyunca değişmez ve salt-okunur yapılabilir. Lazy binding varsayılan performans tercihidir; güvenlik için eager + full RELRO yeğlenir.</p></div>
+<p>Dosya ELF değil de <code>#!</code> ile başlayan bir script ise farklı bir yükleyici devreye girer (aşağıda, §9).</p>
+
+<h3>6. auxiliary vector (auxv): çekirdekten linker'a notlar</h3>
+<p>Çekirdek, yeni programa atlamadan önce yığının en üstüne bir anahtar-değer dizisi — <strong>auxiliary vector</strong> — koyar. Bunlar çekirdeğin dynamic linker'a (ve libc'ye) bıraktığı, başka türlü bilinemeyecek çalışma-anı bilgileridir. Her giriş bir <code>(a_type, a_val)</code> çiftidir ve dizi <code>AT_NULL</code> ile biter. Gerçek, en sık görülen <code>AT_*</code> türleri:</p>
+<div class="deflist">
+<div><dt>AT_PHDR / AT_PHENT / AT_PHNUM</dt><dd>Çalıştırılabilirin program header tablosunun bellekteki adresi, giriş boyutu ve sayısı. Linker kendini ve programı bununla konumlandırır (<code>PT_PHDR</code> yoksa bile).</dd></div>
+<div><dt>AT_ENTRY</dt><dd>Asıl programın giriş noktası. Çekirdek önce linker'a atladığı için, linker işi bitince nereye gideceğini buradan öğrenir.</dd></div>
+<div><dt>AT_BASE</dt><dd>Dynamic linker'ın (interpreter) yüklendiği taban adres.</dd></div>
+<div><dt>AT_PAGESZ</dt><dd>Sistemin sayfa boyutu (tipik olarak 4096). libc bunu <code>sysconf(_SC_PAGESIZE)</code> için kullanır — syscall'a bile gerek kalmaz.</dd></div>
+<div><dt>AT_RANDOM</dt><dd>Çekirdeğin sağladığı 16 rastgele baytın adresi. glibc bunu stack canary'nin ve bazı ASLR kullanımlarının tohumu yapar — her çalıştırmada farklıdır.</dd></div>
+<div><dt>AT_SECURE</dt><dd>1 ise program ayrıcalık değişimiyle çalışıyor (set-user-ID/set-group-ID veya capability). libc "güvenli mod"a geçer: <code>LD_PRELOAD</code>, <code>LD_LIBRARY_PATH</code> gibi tehlikeli ortam değişkenlerini yok sayar (§8, §9).</dd></div>
+<div><dt>AT_EXECFN / AT_SYSINFO_EHDR</dt><dd>Programı çalıştırmakta kullanılan yol dizesi; ve vDSO'nun adresi (hızlı <code>gettimeofday</code> gibi çağrılar için).</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">include/uapi/linux/auxvec.h — AT_*</div><p>Çekirdek bu türleri <code>AT_NULL</code>=0, <code>AT_PHDR</code>=3, <code>AT_PHENT</code>=4, <code>AT_PHNUM</code>=5, <code>AT_PAGESZ</code>=6, <code>AT_BASE</code>=7, <code>AT_ENTRY</code>=9, <code>AT_SECURE</code>=23, <code>AT_RANDOM</code>=25, <code>AT_EXECFN</code>=31 sabitleriyle tanımlar; <code>create_elf_tables()</code> dizini <code>NEW_AUX_ENT</code> makrosuyla doldurur. <code>LD_SHOW_AUXV=1 /bin/true</code> ile tüm dizi yazdırılabilir.</p></div>
+
+<h3>7. Başlangıç yığını: giriş anında RSP ne gösterir?</h3>
+<p>Çekirdek yeni yığını, System V ABI'nin tam olarak tarif ettiği bir düzende kurar. Program <code>_start</code>'a girdiğinde <strong>RSP doğrudan <code>argc</code>'yi gösterir</strong>; üstünde sırayla argv pointer'ları, envp pointer'ları, auxv ve en yukarıda string'ler durur. Düşük adresten (RSP) yüksek adrese:</p>
+<div class="stackmap">
+  <div class="cap">yüksek adres ↑ (yığın tepesi)</div>
+  <div class="srow mid"><span class="snm">string'ler + program adı</span><span class="sex">argv/envp'nin işaret ettiği metinler, AT_RANDOM 16 baytı, AT_EXECFN yolu</span></div>
+  <div class="srow"><span class="snm">(hizalama dolgusu)</span><span class="sad">16-bayt align</span></div>
+  <div class="srow"><span class="snm">auxv[]</span><span class="sex">(a_type, a_val) çiftleri</span><span class="sad">… AT_NULL</span></div>
+  <div class="srow"><span class="snm">envp[]</span><span class="sex">ortam değişkeni pointer'ları</span><span class="sad">… NULL</span></div>
+  <div class="srow"><span class="snm">argv[]</span><span class="sex">argüman pointer'ları</span><span class="sad">… NULL</span></div>
+  <div class="srow lo"><span class="snm">argc</span><span class="sex">argüman sayısı — RSP buraya işaret eder</span><span class="sad">← RSP</span></div>
+  <div class="cap">düşük adres ↓ (_start girişinde RSP)</div>
+</div>
+<p>Her iki pointer dizisi de bir <code>NULL</code> ile, auxv ise bir <code>AT_NULL</code> girişiyle sonlanır; işte libc'nin <code>main(argc, argv, envp)</code>'yi ve <code>__environ</code>/auxv'yi bu tek bloktan çıkarmasının yolu budur. C runtime (<code>_start</code> → <code>__libc_start_main</code>) RSP'den bu üç bölgeyi ayrıştırıp <code>main</code>'i çağırır.</p>
+<div class="manpage src-spec"><div class="ref">System V ABI x86-64 · Initial Process Stack</div><p>Program kontrol aldığında yığın; en düşük adreste argüman sayısını, ardından argüman pointer dizisini (NULL ile biten), ortam pointer dizisini (NULL ile biten) ve auxiliary vector'ü (AT_NULL ile biten) içerir; bunların işaret ettiği string'ler daha yüksek adreslerde bulunur. RSP, giriş anında argüman sayısını gösterir ve 16-bayt hizalıdır.</p></div>
+
+<h3>8. PIE vs non-PIE ve load base'in ASLR'si</h3>
+<p>Klasik <code>ET_EXEC</code> binary'ler <strong>sabit</strong> bir sanal adrese (ör. 0x400000) yüklenirdi: her çalıştırmada aynı yer. Bu, saldırgana gadget ve fonksiyon adreslerini bedava verir. <strong>PIE</strong> (Position-Independent Executable) binary'ler <code>ET_DYN</code> olarak derlenir ve konumdan bağımsız koda sahiptir; çekirdek bunları her exec'te rastgele bir tabana (load bias) yükler — bu, <strong>ASLR</strong>'nin çalıştırılabilir üzerindeki uygulamasıdır. Yığın, heap, mmap bölgeleri ve interpreter da ayrıca rastgeleleştirilir.</p>
+<p>Rastgeleliğin gücü, tabandaki entropi bitlerinin sayısıyla sınırlıdır ve 32-bit'te zayıftır; ayrıca tek bir adres sızıntısı (info leak) tüm modülün tabanını açığa çıkarır — ASLR bu yüzden tek başına değil, NX, stack canary, RELRO ve CFI ile birlikte anlam taşır. Bu korumaların nasıl kurulduğu ve nasıl aşıldığı: [[offensive-mitigations]]. Çeviri tabanının çekirdekte sayfa tablolarına nasıl oturduğu: [[linux-vm]].</p>
+<div class="manpage src-code"><div class="ref">fs/binfmt_elf.c — ELF_ET_DYN_BASE / load_bias</div><p><code>load_elf_binary()</code>, <code>e_type == ET_DYN</code> gördüğünde yükleme tabanını sabitlemez; <code>randomize_va_space</code> (bkz. <code>/proc/sys/kernel/randomize_va_space</code>) açıksa <code>ELF_ET_DYN_BASE</code> civarında rastgele bir <code>load_bias</code> seçer. <code>ET_EXEC</code> için <code>p_vaddr</code> mutlak adrestir ve rastgeleleştirilemez — PIE olmayan binary bu yüzden ASLR'den yoksundur.</p></div>
+
+<h3>9. Shebang (#!) ve exec'in ayrıcalık sınırı</h3>
+<p>execve yalnızca ELF yüklemez. Dosya <code>#!</code> iki baytıyla başlıyorsa çekirdek bunu bir <strong>script</strong> olarak tanır (<code>binfmt_script</code>): ilk satırdaki interpreter'ı (ör. <code>/bin/sh</code>, <code>/usr/bin/python3</code>) ve varsa tek bir isteğe bağlı argümanı okur, sonra asıl yürütmeyi <em>o interpreter'a</em> execve eder; script dosyasının yolu interpreter'a argüman olarak geçer. Shebang satırı çekirdeğin ilk-blok tamponuyla sınırlıdır, bu yüzden çok uzun yollar kırpılabilir.</p>
+<div class="manpage src-code"><div class="ref">fs/binfmt_script.c — load_script()</div><p><code>load_script()</code>, <code>linux_binprm-&gt;buf</code>'un ilk iki baytının <code>#!</code> olup olmadığına bakar; interpreter ve isteğe bağlı argümanı ayıklayıp <code>argv</code>'yi yeniden kurar ve yürütmeyi interpreter üzerinden sürdürür. Shebang satırı, çekirdeğin okuduğu ilk blok (<code>BINPRM_BUF_SIZE</code> — güncel çekirdeklerde 256 bayt; Kali 6.5'te <code>linux/binfmts.h</code>'tan doğrulandı) ile sınırlıdır; ötesi sessizce kırpılır.</p></div>
+<p><strong>exec bir ayrıcalık sınırıdır.</strong> Dosyada set-user-ID biti varsa (<code>chmod u+s</code>), execve sonrası effective UID dosyanın sahibine yükselir — <code>passwd</code>'ün normal kullanıcıyken gölge parola dosyasına yazabilmesinin yolu budur. Böyle bir durumda çekirdek auxv'de <code>AT_SECURE=1</code> işaretler; libc güvenli moda geçip <code>LD_PRELOAD</code>/<code>LD_LIBRARY_PATH</code> gibi değişkenleri yok sayar, aksi halde saldırgan kendi kütüphanesini ayrıcalıklı sürece enjekte edebilirdi. Güvenlik gereği script'ler için set-user-ID bir sorundur: Linux, shebang script'lerinde setuid'i (yarış koşulları yüzünden) etkisizleştirir. Bu yüzden exec, saldırı yüzeyinin yoğunlaştığı noktalardan biridir.</p>
+
+<h3>10. execve boyunca ne korunur, ne sıfırlanır — ve başlıca errno'lar</h3>
 <p>fork'un aksine execve bellek içeriğini tutmaz; ama sürece ait bazı öznitelikler korunur. Bunu bilmek "exec'ten sonra bu değer neden hâlâ duruyor / neden sıfırlandı?" sorusunu yanıtlar.</p>
-<h4>Korunanlar</h4>
 <div class="deflist">
-<div><dt>PID / PPID</dt><dd>Süreç kimliği değişmez; aynı süreçtir.</dd></div>
-<div><dt>open file descriptors</dt><dd>Varsayılan olarak açık kalır — bu yüzden shell, exec'ten önce kurduğu redirection'ların yeni programda da geçerli olmasını sağlayabilir.</dd></div>
-<div><dt>real UID / GID</dt><dd>Gerçek kullanıcı ve grup kimlikleri ile supplementary group'lar değişmez. (effective UID, set-user-ID binary ise değişebilir — aşağıda.)</dd></div>
-<div><dt>çalışma dizini, umask, rlimit</dt><dd>Devralınır.</dd></div>
+<div><dt>Korunur: PID/PPID, açık fd'ler, real UID/GID, cwd, umask, rlimit</dt><dd>Süreç kimliği ve çoğu çevresel durum devralınır. <code>FD_CLOEXEC</code> işaretli file descriptor'lar ise exec anında kapatılır — hassas fd'lerin alt programa sızmaması için standart yol.</dd></div>
+<div><dt>Sıfırlanır: bellek eşlemeleri, yakalanan sinyal yerleşimleri, atexit handler'ları</dt><dd>Eski tüm mmap bölgeleri kaldırılır; yakalanmış (caught) sinyaller default davranışa döner (ignored olanlar genelde ignored kalır); <code>atexit()</code> kayıtları silinir.</dd></div>
 </div>
-<div class="manpage"><div class="ref">2 execve · FILE DESCRIPTORS</div><p class="orig">By default, file descriptors remain open across an execve(). File descriptors that are marked close-on-exec are closed.</p><p>File descriptor'lar varsayılan olarak exec boyunca açık kalır. Bir fd'ye <code>FD_CLOEXEC</code> bayrağı konmuşsa (ör. <code>open(..., O_CLOEXEC)</code>), exec anında otomatik kapatılır. Bu, bir programın hassas dosya tanıtıcılarını exec ettiği alt programa sızdırmamasının standart yoludur — güvenlik açısından önemli bir detay.</p></div>
-<h4>Sıfırlananlar</h4>
-<div class="deflist">
-<div><dt>signal dispositions</dt><dd>Yakalanan (caught) sinyallerin handler'ları default davranışa döner — yeni programın eski programın handler'larını miras almaması için.</dd></div>
-<div><dt>memory mappings</dt><dd>Eski tüm eşlemeler (kod, heap, mmap bölgeleri) kaldırılır; yeni program temiz bir address space ile başlar.</dd></div>
-<div><dt>exit handlers</dt><dd><code>atexit()</code> ile kayıtlı fonksiyonlar korunmaz.</dd></div>
-</div>
-<div class="manpage"><div class="ref">2 execve · SIGNALS</div><p class="orig">The dispositions of any signals that are being caught are reset to the default</p><p>Eski programda bir handler'a bağlanmış sinyaller, exec sonrası default davranışına döner. Yok sayılan (ignored, SIG_IGN) sinyaller ise genelde yok sayılmaya devam eder.</p></div>
-
-<h3>4. Stack ve auxiliary vector (auxv)</h3>
-<p>Çekirdek yeni programa atlamadan önce yeni bir stack kurar ve en üste sırayla <code>argv</code>, <code>envp</code> ve <strong>auxiliary vector</strong>'ü (auxv) yerleştirir. auxv, çekirdeğin dynamic linker'a bıraktığı anahtar-değer notlarıdır: <code>AT_PHDR</code> (program header'ların adresi), <code>AT_ENTRY</code> (asıl entry point), <code>AT_RANDOM</code> (stack canary / ASLR için 16 rastgele bayt), <code>AT_PAGESZ</code> (sayfa boyutu) gibi. Dynamic linker bunları okuyarak işini yapar. (<code>LD_SHOW_AUXV=1 ./prog</code> ile görülebilir.)</p>
-
-<h3>5. Güvenlik: exec bir ayrıcalık sınırıdır</h3>
-<p>execve, ayrıcalıkların değişebildiği noktadır. Dosyada set-user-ID biti varsa (<code>chmod u+s</code>), execve sonrası effective UID dosyanın sahibine yükselir — <code>passwd</code> komutunun normal kullanıcıyken parola dosyasına yazabilmesinin yolu budur. Bu yüzden çekirdek exec anında birçok şeyi sıfırlar ve kontrol eder; exec sınırı, saldırı yüzeyinin yoğunlaştığı yerlerden biridir.</p>
-
-<h3>Başlıca hata kodları (errno)</h3>
+<div class="manpage src-posix"><div class="ref">2 execve · FILE DESCRIPTORS</div><p class="orig">By default, file descriptors remain open across an execve(). File descriptors that are marked close-on-exec are closed; see the description of FD_CLOEXEC in fcntl(2).</p><p>File descriptor'lar varsayılan olarak exec boyunca açık kalır; yalnızca <code>FD_CLOEXEC</code> işaretli olanlar otomatik kapatılır.</p></div>
+<p>Başlıca hata kodları (execve <code>-1</code> dönerse <code>errno</code>):</p>
 <ul>
 <li><code>ENOENT</code> — dosya, script veya ELF interpreter bulunamadı.</li>
 <li><code>ENOEXEC</code> — dosya tanınan bir formatta değil, yanlış mimari için veya bozuk.</li>
@@ -195,24 +282,28 @@ var MODULE = {
 </ul>`
   },
   underHood: {
-    html: '<p class="prose">Kullanıcı tarafındaki <code>execv</code> bir glibc sarmalayıcısıdır; <code>execve</code> syscall\'ına iner. Çekirdekte asıl iş ELF ikili yükleyicisinde (binary loader), <code>fs/binfmt_elf.c</code>\'de yapılır.</p>' +
+    html: '<p class="prose">Kullanıcı tarafındaki <code>execv</code> bir glibc sarmalayıcısıdır; <code>execve</code> syscall\'ına iner. Çekirdekte iş <code>fs/exec.c</code>\'deki ortak yoldan geçip ELF ikili yükleyicisine (<code>fs/binfmt_elf.c</code>) ulaşır. Elixir bağlantılarıyla gerçek çağrı zinciri (x86-64, Linux 6.x):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/execve.2.html" target="_blank" rel="noopener">execve()</a><span class="where">glibc</span><p>execve syscall\'ını yapar; başarılıysa geri dönmez.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/execve.2.html" target="_blank" rel="noopener">execve()</a><span class="where">glibc</span><p>argv/envp dizilerini hazırlar, <code>execve</code> syscall\'ını yapar; başarılıysa geri dönmez.</p></div></li>' +
       '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_execveat_common" target="_blank" rel="noopener">do_execveat_common()</a><span class="where">fs/exec.c</span><p><code>linux_binprm</code> kurar; dosyayı açar, ilk baytlarını okur, uygun yükleyiciyi arar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/load_elf_binary" target="_blank" rel="noopener">load_elf_binary()</a><span class="where">fs/binfmt_elf.c</span><p>ELF header\'ı doğrular, eski adres uzayını kaldırır (<code>begin_new_exec</code>), LOAD segmentlerini <code>mmap</code> ile yerleştirir, interpreter\'ı yükler.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/setup_arg_pages" target="_blank" rel="noopener">setup_arg_pages()</a><span class="where">fs/exec.c</span><p>Yeni yığını kurar; argv, envp ve auxv (auxiliary vector) buraya yazılır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/start_thread" target="_blank" rel="noopener">start_thread()</a><span class="where">arch/x86</span><p>Kullanıcı kaydedicilerini (registers) ayarlar; RIP\'i giriş noktasına koyar. Kullanıcı alanına dönüşte yeni program başlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_execveat_common" target="_blank" rel="noopener">do_execveat_common()</a><span class="where">fs/exec.c</span><p>Ortak giriş noktası. <code>alloc_bprm()</code> ile <code>struct linux_binprm</code>\'i kurar, dosyayı açar ve ilk bloğunu (<code>BINPRM_BUF_SIZE</code>) tampona okur, argv/envp\'yi sayar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bprm_execve" target="_blank" rel="noopener">bprm_execve()</a><span class="where">fs/exec.c</span><p>Dosyanın kimlik bilgilerini (set-user-ID dahil) hesaplar, argv/envp sayfalarını yeni yığına kopyalar, sonra yükleyici aramasını başlatır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/search_binary_handler" target="_blank" rel="noopener">search_binary_handler()</a><span class="where">fs/exec.c</span><p>Kayıtlı <code>binfmt</code> işleyicilerini sırayla dener: ilk baytlar <code>\\x7fELF</code> mı (binfmt_elf), <code>#!</code> mı (binfmt_script)? İlk kabul eden işleyiciyi çağırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/load_elf_binary" target="_blank" rel="noopener">load_elf_binary()</a><span class="where">fs/binfmt_elf.c</span><p>ELF header\'ı doğrular, <code>begin_new_exec()</code> ile eski adres uzayını yıkar (dönüşsüz nokta), <code>PT_LOAD</code>\'ları <code>elf_map()</code> ile yerleştirir, PIE için tabanı ASLR\'ler, <code>PT_INTERP</code> varsa <code>load_elf_interp()</code> ile linker\'ı yükler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/create_elf_tables" target="_blank" rel="noopener">setup_arg_pages() + create_elf_tables()</a><span class="where">fs/exec.c · fs/binfmt_elf.c</span><p><code>setup_arg_pages()</code> yığın bölgesini son adresine taşır; ardından <code>create_elf_tables()</code> başlangıç yığınını doldurur: argc, argv[], envp[] ve <code>NEW_AUX_ENT</code> makrosuyla auxiliary vector (AT_PHDR, AT_ENTRY, AT_RANDOM…).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/start_thread" target="_blank" rel="noopener">start_thread()</a><span class="where">arch/x86/kernel/process_64.c</span><p>Kullanıcı register\'larını ayarlar: RIP = giriş noktası (interpreter varsa onunki), RSP = yeni yığın tepesi (argc). Kullanıcı alanına dönüşte yeni program başlar.</p></div></li>' +
       '</ol>'
   },
   tryIt: {
     items: [
-      { h3: '1. Program header\'ları oku', p: 'Her <code>LOAD</code> satırı belleğe eşlenecek bir segmenti ve izinlerini (Flags: R, R E, RW) gösterir. Entry point en üstte.',
-        shells: [{ label: 'terminal', copy: 'readelf -l /bin/echo', pre: '<span class="c">$</span> readelf -l ./exec\nElf file type is DYN (Position-Independent Executable file)\n<span class="y">Entry point 0x10e0</span>\nProgram Headers:\n  Type   VirtAddr            Flags\n  INTERP 0x...318            R      [/lib64/ld-linux-x86-64.so.2]\n  <span class="g">LOAD   0x...1000           R E</span>    (.text)\n  <span class="g">LOAD   0x...3d98           RW</span>     (.data/.bss)' }] },
-      { h3: '2. Adres uzayını canlı gör', p: 'Çalışan bir sürecin segmentlerini ve izinlerini /proc üzerinden oku. İzin sütunu (r-xp, rw-p) program header\'lardaki bayraklarla örtüşür.',
-        shells: [{ label: 'terminal', copy: 'cat /proc/self/maps', pre: '<span class="c">$</span> cat /proc/self/maps\n558d...a4000-558d...a9000 <span class="g">r-xp</span> ... /usr/bin/cat   <span class="c"># kod</span>\n558d...ac000-558d...ad000 <span class="g">rw-p</span> ... /usr/bin/cat   <span class="c"># veri</span>\n558d...-...             rw-p ...          <span class="c"># [heap]</span>\n7eff...-...             r-xp ... libc.so.6' }] },
-      { h3: '3. execve\'yi ve mmap\'leri izle', p: 'strace ile execve çağrısını ve çekirdeğin segmentleri yerleştirmek için yaptığı mmap\'leri gör. İkinci execve, programın kendini echo\'ya çevirdiği an.',
-        shells: [{ label: 'terminal', copy: 'strace -f -e trace=execve,mmap ./exec', pre: '<span class="c">$</span> strace -e execve,mmap ./exec\n<span class="hi">execve("./exec", ["./exec"], ...) = 0</span>\nmmap(..., PROT_READ|PROT_EXEC, ...) = 0x...628000\n<span class="hi">execve("/bin/echo", ["/bin/echo","selam"], ...) = 0</span>\nselam' }] }
+      { h3: '1. ELF header\'ı oku', p: 'Deepdive\'daki alanları gerçek bir binary\'de gör: sihirli sayı, sınıf (ELF64), tür (burada DYN = PIE), giriş noktası ve program header tablosunun konumu/sayısı.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'readelf -h /bin/true', pre: '<span class="c">$</span> readelf -h /bin/true\nELF Header:\n  <span class="c">Magic:   7f 45 4c 46 02 01 01 00 00 00 00 00 00 00 00 00</span>\n  Class:                             <span class="y">ELF64</span>\n  Data:                              2\'s complement, little endian\n  OS/ABI:                            UNIX - System V\n  Type:                              <span class="y">DYN (Position-Independent Executable file)</span>\n  Machine:                           Advanced Micro Devices X86-64\n  <span class="g">Entry point address:               0x23d0</span>\n  Start of program headers:          64 (bytes into file)\n  Size of program headers:           56 (bytes)\n  Number of program headers:         <span class="y">13</span>' }] },
+      { h3: '2. Program header\'ları (segment\'leri) oku', p: 'Her <code>LOAD</code> satırı belleğe eşlenecek bir segmenti ve izinlerini (Flg: R, R E, RW) gösterir. INTERP satırı dynamic linker\'ı, GNU_STACK ise yığının çalıştırılamazlığını (NX) belgeler.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'readelf -l /bin/true', pre: '<span class="c">$</span> readelf -l /bin/true\nElf file type is DYN (Position-Independent Executable file)\n<span class="y">Entry point 0x23d0</span>\nThere are 13 program headers, starting at offset 64\n\nProgram Headers:\n  Type           Offset   VirtAddr           FileSiz  MemSiz   Flg Align\n  PHDR           0x000040 0x...0040          0x0002d8 0x0002d8 R   0x8\n  <span class="y">INTERP         0x000318 0x...0318          0x00001c 0x00001c R   0x1</span>\n      [Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]\n  LOAD           0x000000 0x...0000          0x000618 0x000618 R   0x1000\n  <span class="g">LOAD           0x001000 0x...1000          0x0051e5 0x0051e5 R E 0x1000</span>\n  LOAD           0x007000 0x...7000          0x0019d8 0x0019d8 R   0x1000\n  <span class="g">LOAD           0x009d20 0x...ad20          0x000560 0x000748 RW  0x1000</span>\n  DYNAMIC        0x009d30 0x...ad30          0x000200 0x000200 RW  0x8\n  <span class="y">GNU_STACK      0x000000 0x...0000          0x000000 0x000000 RW  0x10</span>\n  GNU_RELRO      0x009d20 0x...ad20          0x0002e0 0x0002e0 R   0x1' }] },
+      { h3: '3. execve\'yi canlı yakala', p: 'strace ile çekirdeğe giden execve çağrısını gör: pathname, argv dizisi, envp ve dönüş değeri 0. Dönüş 0 ama geri "dönüş yok" — çünkü artık yeni program çalışıyor.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'strace -e trace=execve ./exec', pre: '<span class="c">$</span> strace -e trace=execve ./exec\n<span class="hi">execve("./exec", ["./exec"], 0x7ffc7246a840 /* 23 vars */) = 0</span>\nmerhaba, pid=4931\n<span class="hi">execve("/bin/echo", ["/bin/echo", "selam"], 0x7fffcec18628 /* 23 vars */) = 0</span>\nselam\n+++ exited with 0 +++' }] },
+      { h3: '4. auxiliary vector\'ü (auxv) gör', p: 'Çekirdeğin yeni yığına koyduğu notları doğrudan oku: AT_PHDR, AT_ENTRY, AT_RANDOM, AT_SECURE, AT_PAGESZ… Deepdive\'daki §6 tablosunun gerçek çıktısı budur.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı (adresler ASLR ile değişir)', copy: 'LD_SHOW_AUXV=1 /bin/true', pre: '<span class="c">$</span> LD_SHOW_AUXV=1 /bin/true\nAT_SYSINFO_EHDR: 0x7ffd4b5f9000   <span class="c"># vDSO</span>\n<span class="g">AT_PAGESZ:       4096</span>\nAT_CLKTCK:       100\n<span class="g">AT_PHDR:         0x5612a3b4c040</span>\nAT_PHENT:        56\nAT_PHNUM:        13\nAT_BASE:         0x7f9c8d3e3000   <span class="c"># ld.so tabanı</span>\n<span class="g">AT_ENTRY:        0x5612a3b4e660</span>\nAT_UID:          1000\nAT_EUID:         1000\n<span class="g">AT_SECURE:       0</span>            <span class="c"># ayrıcalık yok</span>\n<span class="g">AT_RANDOM:       0x7ffd4b5f7b29</span>  <span class="c"># 16 rastgele bayt</span>\nAT_EXECFN:       /bin/true\nAT_PLATFORM:     x86_64' }] }
     ]
   },
   quiz: {
@@ -222,16 +313,23 @@ var MODULE = {
       { q: 'execve\'den sonra sürecin PID\'si ne olur?', opts: ['Değişir', 'Aynı kalır', 'Sıfırlanır'], answer: 'Aynı kalır',
         ok: 'Doğru. exec süreci değil, sürecin çalıştırdığı programı değiştirir. PID, açık dosyalar ve ebeveyn aynı kalır; yalnızca bellek görüntüsü yenilenir.', no: 'İpucu: exec yeni süreç yaratmaz; var olan sürecin içeriğini değiştirir.' },
       { q: 'ELF\'teki bir <code>LOAD</code> program header\'ı çekirdeğe ne söyler?', opts: ['Dosyanın adını', 'Hangi baytların nereye, hangi izinle eşleneceğini', 'Kaç thread açılacağını'], answer: 'Hangi baytların nereye, hangi izinle eşleneceğini',
-        ok: 'Doğru. Her LOAD segmenti bir ofset, sanal adres, boyut ve izin (R/W/E) taşır; çekirdek bunları mmap ile belleğe koyar.', no: 'İpucu: readelf -l çıktısındaki Flags sütununu (R E, RW) hatırla.' }
+        ok: 'Doğru. Her LOAD segmenti bir ofset, sanal adres, boyut ve izin (R/W/E) taşır; çekirdek bunları mmap ile belleğe koyar.', no: 'İpucu: readelf -l çıktısındaki Flags sütununu (R E, RW) hatırla.' },
+      { q: 'Program <code>_start</code>\'a girdiğinde RSP (yığın tepesi) ne gösterir?', opts: ['auxv dizisini', 'argc (argüman sayısı)', 'entry point adresini'], answer: 'argc (argüman sayısı)',
+        ok: 'Doğru. System V ABI\'ye göre en düşük adreste argc durur; üstünde argv[], envp[] ve auxv gelir. libc bu bloğu RSP\'den ayrıştırıp main\'i çağırır.', no: 'İpucu: yığının en altında (en düşük adreste) hangi tek sayı var? argv ve envp pointer\'larından önce gelen.' },
+      { q: 'auxv\'deki <code>AT_SECURE=1</code> ne anlama gelir ve libc ne yapar?', opts: ['Program şifrelenmiştir', 'Program ayrıcalık değişimiyle çalışıyor; libc LD_PRELOAD gibi değişkenleri yok sayar', 'ASLR kapalıdır'], answer: 'Program ayrıcalık değişimiyle çalışıyor; libc LD_PRELOAD gibi değişkenleri yok sayar',
+        ok: 'Doğru. set-user-ID / capability ile çalışan bir programda çekirdek AT_SECURE=1 koyar; libc güvenli moda geçip LD_PRELOAD/LD_LIBRARY_PATH gibi tehlikeli değişkenleri yok sayar.', no: 'İpucu: setuid bir programa saldırgan kendi kütüphanesini LD_PRELOAD ile enjekte edebilseydi ne olurdu?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 3', title: 'Sistem çağrıları', desc: 'execve dahil her syscall kullanıcı alanından çekirdeğe nasıl geçer? Register\'lar, syscall talimatı ve dağıtım tablosu.', href: 'linux-syscalls.html' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man2/execve.2.html', text: 'man 2 execve', note: 'davranış, argv/envp, auxv' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/binfmt_elf.c', text: 'fs/binfmt_elf.c', note: 'load_elf_binary — Elixir' },
-    { href: 'https://man7.org/linux/man-pages/man5/elf.5.html', text: 'man 5 elf', note: 'ELF header ve program header yapısı' },
-    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-api.pdf', text: 'OSTEP Bölüm 5: Process API', note: 'ücretsiz' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/', text: 'linux-insides', note: 'çekirdek kaynak gezintisi' }
+    { href: 'https://man7.org/linux/man-pages/man2/execve.2.html', text: 'man 2 execve', note: 'davranış, argv/envp, auxv, errno' },
+    { href: 'https://man7.org/linux/man-pages/man8/ld.so.8.html', text: 'man 8 ld.so', note: 'dynamic linker, LD_BIND_NOW, AT_SECURE' },
+    { href: 'https://man7.org/linux/man-pages/man5/elf.5.html', text: 'man 5 elf', note: 'ELF header, program header, PT_* türleri' },
+    { href: 'https://man7.org/linux/man-pages/man3/getauxval.3.html', text: 'man 3 getauxval', note: 'AT_* auxiliary vector türleri' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/binfmt_elf.c', text: 'fs/binfmt_elf.c', note: 'load_elf_binary, create_elf_tables — Elixir' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/exec.c', text: 'fs/exec.c', note: 'do_execveat_common, bprm_execve, search_binary_handler' },
+    { href: 'https://gitlab.com/x86-psABIs/x86-64-ABI', text: 'System V ABI (x86-64)', note: 'ELF yapısı + başlangıç yığını düzeni (birincil)' },
+    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-api.pdf', text: 'OSTEP Bölüm 5: Process API', note: 'ücretsiz' }
   ],
   pageTitle: 'exec() ve ELF'
 };

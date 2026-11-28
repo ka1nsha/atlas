@@ -28,8 +28,19 @@
 .verdict-pill { font-family: var(--f-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; justify-self: start; margin-top: 2px; }
 .verdict-pill.ok { background: var(--ok-soft); color: var(--ok); }
 .verdict-pill.wait { background: var(--sunk); color: var(--muted); }
+/* ZIP düzeni / imza bloğu bit şeritleri (linux-vm'den uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .v { font-family: var(--f-mono); font-size: 10.5px; color: var(--muted); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -38,7 +49,7 @@ var MODULE = {
   eyebrow: 'Modül 10 · Android · Paket yönetimi',
   titleHTML: 'Bir <code>APK</code> nasıl kurulur?',
   lede: 'Bir uygulama, sıkıştırılmış bir arşivden (APK) çalışan, kendi kimliği olan bir sürece dönüşene kadar bir dizi adımdan geçer: imza doğrulama (signature verification), manifest ayrıştırma, dosya kopyalama, UID atama ve kod optimizasyonu. Bu modül o yolculuğu izler.',
-  meta: ['~15 dk', 'ön koşul: DEX, kod imzalama', 'bağlam: AOSP'],
+  meta: ['~30 dk', 'ön koşul: DEX, kod imzalama', 'bağlam: AOSP', 'derinlik: AOSP + imza şeması + adb deneyi'],
   intuition: {
     paras: [
       'Bir <strong>APK</strong> (Android Package) aslında bir ZIP arşividir: içinde derlenmiş kod (<code>classes.dex</code>), insan-okunur-olmayan ikili manifest (<code>AndroidManifest.xml</code>), kaynaklar (<code>resources.arsc</code>, <code>res/</code>), yerel kütüphaneler (<code>lib/</code>) ve imza (<code>META-INF/</code> veya APK Signing Block) bulunur.',
@@ -115,85 +126,161 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: APK imzalama ve kurulum güvenliği",
-    html: `<p class="lead">Paket yönetiminin kalbinde tek bir soru vardır: bu kodun gerçekten iddia ettiği kişiden geldiğine ve kurulumdan sonra değişmediğine nasıl güveniriz? Yanıt, APK signature scheme'lerinin evrimi ve installd'in en az ayrıcalık (least privilege) ilkesidir. Bu bölüm AOSP belgelerine dayanır.</p>
+    heading: "Derinlemesine: APK yapısı, imzalama ve kurulumun güven zinciri",
+    html: `<p class="lead">Lab'daki beş adım hikâyenin iskeleti; asıl ayrıntı, APK'nin ZIP düzeninde, imza şemalarının (v1→v4) tam olarak neyi kapsadığında, bir APK Signing Block'un bayt yapısında, imza kimliğinin UID'ye nasıl bağlandığında ve PMS → installd ayrımının neden böyle kurulduğunda saklı. Paket yönetiminin tek sorusu şudur: bu kodun gerçekten iddia ettiği geliştiriciden geldiğine ve kurulumdan sonra değişmediğine nasıl güveniriz? Bu bölüm o güven zincirini AOSP belgeleri ve APK imza şeması spec'leri seviyesinde açar; doğrulanamayan noktaları ayrıca işaretler.</p>
 
-<h3>1. APK: imzalı bir ZIP arşivi</h3>
-<p>Bir <strong>APK</strong> standart bir ZIP arşividir; <code>unzip</code> ile açılır. Özel olan, içeriği ve ona eklenen imzadır. Başlıca entry'ler:</p>
+<h3>1. APK bir ZIP: dosya düzeni ve entry tablosu</h3>
+<p>Bir <strong>APK</strong> (Android Package) özel bir biçim değildir; standart bir ZIP arşividir ve <code>unzip</code> ile açılır. Bir ZIP üç bölgeden oluşur: arşivin başında sırayla <em>local file header + veri</em> çiftleri (her dosya için biri), sonunda dosyaların bir dizinini tutan <strong>central directory</strong>, ve en sonda bu dizinin nerede başladığını söyleyen <strong>EOCD</strong> (End Of Central Directory). ZIP'i okuyan araç dosyayı <em>sondan</em> okur: önce EOCD'yi bulur, oradan central directory'ye, oradan tek tek entry'lere gider. Bu "sondan okuma" ayrıntısı, imza şemalarının ve Janus gibi saldırıların kalbindedir (§2, §3).</p>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">0x00 →</span><span class="nm">ZIP entry'leri</span><span class="v">local file header + (sıkıştırılmış) veri · her dosya</span></div>
+  <div class="bitcell k"><span class="r">v2+</span><span class="nm">APK Signing Block</span><span class="v">buraya eklenir (§3)</span></div>
+  <div class="bitcell"><span class="r">CD</span><span class="nm">central directory</span><span class="v">dosya dizini: ad, ofset, boyut, CRC</span></div>
+  <div class="bitcell sec"><span class="r">son</span><span class="nm">EOCD</span><span class="v">→ central directory ofseti</span></div>
+  <span class="legend">Araç ZIP'i sondan okur: EOCD → central directory → entry'ler. APK Signing Block, entry'lerle central directory arasına sokulur ve EOCD'nin CD ofseti ona göre güncellenir.</span>
+</div>
+<p>Bir APK'nin kökündeki başlıca entry'ler sabittir; her biri kurulumun bir aşamasında okunur:</p>
 <div class="deflist">
-<div><dt>AndroidManifest.xml</dt><dd>Binary XML olarak derlenmiş manifest: package name, istenen permission'lar, component'ler (activity/service/receiver/provider), target SDK.</dd></div>
-<div><dt>classes.dex</dt><dd>Derlenmiş DEX bytecode (bkz. DEX modülü). Büyük uygulamalarda classes2.dex, classes3.dex (multidex).</dd></div>
-<div><dt>resources.arsc</dt><dd>Derlenmiş kaynak tablosu (string, layout, drawable referansları); <code>res/</code> ham kaynakları tutar.</dd></div>
-<div><dt>lib/&lt;abi&gt;/</dt><dd>Mimariye özel native kütüphaneler (örn. <code>arm64-v8a/*.so</code>).</dd></div>
-<div><dt>META-INF/ + APK Signing Block</dt><dd>v1 imzası <code>META-INF/</code> içindedir; v2+ imzası ZIP ile central directory arasına eklenen APK Signing Block'ta durur.</dd></div>
+<div><dt>AndroidManifest.xml</dt><dd>Binary XML (AXML) olarak derlenmiş manifest — düz metin değil, string havuzlu ikili bir ağaç. Package name, <code>uses-permission</code>, bileşenler (activity/service/receiver/provider), <code>minSdk</code>/<code>targetSdk</code>, uygulama UID paylaşım bayrakları burada. Bileşenlerin anlamı ve yaşam döngüsü: [[android-app]].</dd></div>
+<div><dt>classes.dex, classes2.dex…</dt><dd>Derlenmiş DEX bytecode. Birden çok olması MultiDex'tir (64K metot sınırı); formatın tamamı [[android-dex]].</dd></div>
+<div><dt>resources.arsc</dt><dd>Derlenmiş <em>kaynak tablosu</em> (compiled resource table): string, boyut, renk, drawable/layout referansları ve her birinin dil/yoğunluk/ABI'ye göre varyantlarını eşleyen bir indeks. Genellikle sıkıştırılmadan (<code>STORED</code>) ve hizalı tutulur ki mmap ile doğrudan okunabilsin. Ham kaynaklar <code>res/</code> altında.</dd></div>
+<div><dt>lib/&lt;abi&gt;/</dt><dd>Mimariye özel native kütüphaneler (<code>arm64-v8a/*.so</code>, <code>x86_64/*.so</code>). Hangi ABI'nin kurulacağını cihaz belirler; App Bundle ile yalnızca eşleşen ABI iner (§10).</dd></div>
+<div><dt>assets/</dt><dd>Ham, derlenmemiş dosyalar; <code>AssetManager</code> ile byte olarak okunur.</dd></div>
+<div><dt>META-INF/</dt><dd>v1 (JAR) imzasının yaşadığı yer: <code>MANIFEST.MF</code>, <code>CERT.SF</code>, <code>CERT.RSA</code> (§2). v2+ imzası burada <em>değil</em>, ZIP yapısının içindeki Signing Block'tadır.</dd></div>
+</div>
+<p><strong>zipalign:</strong> paketleme bitince APK <code>zipalign</code> ile 4 baytlık sınırlara hizalanır (yeni cihazlarda <code>.so</code>'lar için 16 KB sayfa hizası gündemde); amaç, çalışma zamanında <code>resources.arsc</code> ve native kütüphanelerin kopyalanmadan doğrudan eşlenebilmesidir. Kritik sıralama: hizalama imzalamadan <em>önce</em> yapılmalıdır, çünkü v2+ imzası dosyanın baytlarını kapsar — sonradan hizalamak imzayı bozar.</p>
+
+<h3>2. v1 — JAR signing: META-INF ve zayıflıkları</h3>
+<p>İlk şema, Java'nın imzalı JAR mekanizmasıdır ve üç dosyaya dayanır. <code>MANIFEST.MF</code> arşivdeki her entry için bir digest (ör. SHA-256) tutar. <code>CERT.SF</code> (signature file), <code>MANIFEST.MF</code>'in ve onun her satırının digest'ini tutar — yani digest'lerin digest'i. <code>CERT.RSA</code> ise <code>CERT.SF</code>'in asıl kriptografik imzasını ve imzalayanın sertifikasını (public key) içerir. Doğrulama zinciri: sertifika → <code>CERT.SF</code> imzası → <code>MANIFEST.MF</code> digest'leri → her dosyanın digest'i.</p>
+<div class="manpage src-aosp"><div class="ref">APK Signing · v1 (JAR signing)</div><p class="orig">v1 signatures don't protect some parts of the APK, such as the ZIP metadata. The APK verifier needs to process untrusted data structures before applying the signature, and discard data not covered by the signatures.</p><p>v1'in temel zayıflığı kapsamıdır: imza yalnızca entry'lerin <em>içeriğini</em> korur, ZIP'in yapısal metadata'sını (sıralama, local header alanları, central directory, ekstra alanlar) değil. Üstelik doğrulayıcı, imzayı uygulamadan önce güvenilmeyen veri yapılarını ayrıştırmak ve imzanın kapsamadığı kısımları atmak zorundadır — bu da saldırı yüzeyi demektir.</p></div>
+<div class="manpage src-aosp"><div class="ref">APK Signing · v1 maliyeti</div><p class="orig">To validate the APK, the APK verifier must uncompress all compressed entries, consuming more time and memory.</p><p>Pratik maliyet: v1 doğrulaması için her sıkıştırılmış entry'nin açılıp hash'lenmesi gerekir — büyük APK'lerde yavaş ve bellek yoğun.</p></div>
+<p><strong>Somut istismarlar.</strong> v1'in "yapısal metadata korunmuyor" açığı iki ünlü saldırıya yol açtı:</p>
+<div class="deflist">
+<div><dt>Master Key (2013)</dt><dd>Bir ZIP'te aynı ada sahip iki entry bulunması durumunda doğrulayıcı (imza kontrolü) ile yükleyici (çalıştırma) farklı kopyayı seçiyordu — böylece imza bozulmadan kod değiştirilebiliyordu. Bir ZIP-ayrıştırma tutarsızlığı açığıydı.</dd></div>
+<div><dt>Janus (CVE-2017-13156)</dt><dd>Bir dosya aynı anda hem geçerli bir DEX hem geçerli bir APK (ZIP) olabilir: ART dosyayı <em>baştan</em> DEX olarak okur, v1 doğrulayıcı ise ZIP'i <em>sondan</em> okur. Saldırgan imzalı bir APK'nin önüne kötü amaçlı bir DEX ekleyerek v1 imzasını bozmadan çalışan kodu değiştirebiliyordu. v2 bunu kapatır çünkü whole-file hash dosyanın başına eklenen baytları da kapsar.</dd></div>
 </div>
 
-<h3>2. İmza şemaları: v1'den v4'e evrim</h3>
-<p>İmza doğrulama (signature verification) Android güvenliğinin temel taşıdır ve dört kuşaktan geçti. Her kuşak bir öncekinin zayıflığını kapatır.</p>
-<div class="manpage src-aosp"><div class="ref">APK Signing · v1 (JAR signing)</div><p class="orig">v1 signatures don't protect some parts of the APK, such as ZIP metadata.</p><p>Orijinal şema, imzalı JAR'a dayanır: her entry tek tek hash'lenir. Zayıflığı, ZIP metadata gibi bazı kısımları korumaması ve doğrulama için her entry'nin ayrı ayrı açılıp hash'lenmesidir.</p></div>
-<div class="manpage src-aosp"><div class="ref">APK Signing · v1 maliyeti</div><p class="orig">the APK verifier must uncompress all compressed entries, consuming more time and memory.</p><p>v1 doğrulaması pahalıdır çünkü verifier tüm sıkıştırılmış entry'leri açmak zorundadır — hem yavaş hem bellek yoğun.</p></div>
-<div class="manpage src-aosp"><div class="ref">APK Signing · v2 (Android 7.0+)</div><p class="orig">The contents of the APK are hashed and signed, then the resulting APK signing block is inserted into the APK.</p><p>v2, tüm dosyayı tek bir blob olarak hash'leyip imzalar ve sonucu APK Signing Block'a koyar. Böylece <strong>whole-file hash</strong> elde edilir; doğrulama çok daha hızlıdır çünkü entry'leri tek tek açmaya gerek kalmaz.</p></div>
-<div class="manpage src-aosp"><div class="ref">APK Signing · v3 (Android 9)</div><p class="orig">v2 scheme was updated to v3 in Android 9 to include additional information in the signing block</p><p>v3, v2'nin doğrulama yöntemini korur ama signing block'a ek bilgi ekler — başlıca <strong>key rotation</strong>: bir uygulamanın imza anahtarını, eski anahtarın yenisini onayladığı bir zincirle güvenli şekilde değiştirebilmesi. v4 ise (Android 11) incremental installation için dosyanın tamamı inmeden doğrulamaya izin veren ayrı bir imza üretir.</p></div>
-<div class="deflist">
-<div><dt>v1 (JAR)</dt><dd>Entry bazlı; ZIP metadata korunmaz; yavaş. Tek başına artık yetersiz.</dd></div>
-<div><dt>v2 (Signing Block)</dt><dd>Whole-file hash; hızlı; dosyadaki her değişikliği yakalar.</dd></div>
-<div><dt>v3 (key rotation)</dt><dd>v2 + imza anahtarını zincirle değiştirebilme.</dd></div>
-<div><dt>v4 (incremental)</dt><dd>Parça parça (streaming) kurulumda doğrulama.</dd></div>
+<h3>3. v2 — APK Signature Scheme v2: whole-file hash ve Signing Block</h3>
+<p>Android 7.0 (API 24) ile gelen v2, imzayı ZIP entry düzeyinden <em>dosya düzeyine</em> taşır. Entry'ler ile central directory arasına yeni bir bölge, <strong>APK Signing Block</strong>, eklenir ve imza bu bloğun içinde durur. Blok bir ZIP yapısı değildir ama ZIP araçlarını bozmaz: EOCD'nin "central directory ofseti" alanı bloğun ardına kaydırılır, dolayısıyla <code>unzip</code> bloğu görmezden gelip arşivi normal okur.</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">0</span><span class="nm">size of block</span><span class="v">uint64 (baştaki)</span></div>
+  <div class="bitcell k"><span class="r">id=0x7109871a</span><span class="nm">v2 Signature Block</span><span class="v">signer'lar, imzalar, public key</span></div>
+  <div class="bitcell"><span class="r">id=0xf05368c0</span><span class="nm">v3 Signature Block</span><span class="v">(§4) + proof-of-rotation</span></div>
+  <div class="bitcell"><span class="r">…</span><span class="nm">ID-value pairs</span><span class="v">bilinmeyen ID'ler yok sayılır (ileri uyum)</span></div>
+  <div class="bitcell"><span class="r">n</span><span class="nm">size of block</span><span class="v">uint64 (tekrar)</span></div>
+  <div class="bitcell sec"><span class="r">magic</span><span class="nm">"APK Sig Block 42"</span><span class="v">16 bayt · bloğu sondan bulma işareti</span></div>
+  <span class="legend">Blok, uint64 boy + (ID,value) çiftleri + tekrar boy + 16 baytlık magic'ten oluşur. Araç bloğu, magic'i ve boyu kullanarak central directory'den geriye doğru bulur.</span>
 </div>
+<div class="manpage src-spec"><div class="ref">APK Signature Scheme v2 · integrity-protected contents</div><p class="orig">Integrity is protected by covering the contents of the APK, the APK Signing Block, and the ZIP Central Directory and ZIP End of Central Directory.</p><p>v2 imzası APK'yi üç bölge olarak hash'ler: (1) entry'lerin durduğu dosyanın başı (Signing Block hariç), (2) central directory, (3) EOCD. Hesaplama sırasında EOCD'nin "central directory ofseti" alanı Signing Block'un başlangıcına normalize edilir — yoksa bloğu eklemek bu alanı değiştirip imzayı kendi kendine bozardı.</p></div>
+<div class="manpage src-spec"><div class="ref">APK Signature Scheme v2 · chunked digest</div><p class="orig">The APK is split into a series of 1 MB chunks. The digest of each chunk is computed, and then a top-level digest is computed over the concatenation of the chunk digests.</p><p>Verim için dosya 1 MB'lık parçalara bölünür, her parçanın digest'i alınır, sonra tüm parça digest'leri üzerinden tek bir üst-düzey digest hesaplanır (iki seviyeli bir ağaç). Bu, hem paralel hesaplamaya izin verir hem de v4'ün streaming doğrulamasının temelini atar.</p></div>
+<div class="manpage src-aosp"><div class="ref">APK Signing · integrity</div><p class="orig">Any modification to the APK, including ZIP metadata modifications, invalidates the APK signature.</p><p>Sonuç: v2+ altında APK'de — kodda, kaynakta, hatta ZIP metadata'sında — tek bir bayt değişikliği imzayı geçersiz kılar. Üstelik v2 imzalı bir APK'den imza bloğunu "soyup" (strip) eski v1 doğrulamasına <em>düşürme</em> (downgrade) de reddedilir: sistem v2 imzası bekliyorsa onu arar.</p></div>
 
-<h3>3. Bütünlük garantisi: tek bir bayt bile</h3>
-<p>v2+ şemasının gücü, korumasının kapsamındadır. İmza bloğu dışındaki herhangi bir değişiklik — kodda, kaynakta, hatta ZIP metadata'sında — imzayı geçersiz kılar.</p>
-<div class="manpage src-aosp"><div class="ref">APK Signing · integrity</div><p class="orig">Any modification to the APK, including ZIP metadata modifications, invalidates the APK signature.</p><p>Bu yüzden bir saldırgan imzalı bir APK'yi açıp içine kod ekleyemez: imza tutmaz. Ayrıca v2+ imzası "soyulmuş" (stripped) bir APK de reddedilir — yani eski v1 doğrulamasına düşürme (downgrade) denemesi engellenir.</p></div>
+<h3>4. v3 ve v3.1 — anahtar rotasyonu (key rotation)</h3>
+<p>Android 9 (API 28) ile gelen v3, v2'nin doğrulama yöntemini aynen korur ama Signing Block'a bir <strong>proof-of-rotation</strong> (rotasyon kanıtı) ekler. Sorun şudur: imza anahtarı bir uygulamanın kalıcı kimliğidir (§6), ama bir anahtar sızarsa ya da eskirse onu değiştirmek, "aynı anahtarla güncelle" kuralı yüzünden imkânsız görünür. v3 bunu bir <em>soyağacı</em> (lineage) ile çözer: eski anahtar yeni anahtarı imzalayarak "bu benim halefimdir" der; zincir birden çok rotasyonla uzayabilir (A→B→C). Cihaz, kurulu uygulamanın eski anahtarını bu zincirde bulursa yeni anahtarla imzalı güncellemeyi kabul eder.</p>
+<div class="manpage src-spec"><div class="ref">APK Signature Scheme v3 · proof-of-rotation</div><p class="orig">The v3 scheme adds information about the supported SDK versions and a proof-of-rotation struct to the APK signing block. ... a singly-linked list, with each node containing a set of signing certificates used to sign previous versions of the app.</p><p>v3 bloğu, desteklenen SDK sürüm aralığını ve bir <strong>proof-of-rotation</strong> yapısını taşır: her düğümü bir önceki sürümü imzalayan sertifikayı ve bir sonrakine izin veren imzayı tutan tek-yönlü bağlı bir liste (lineage). Böylece anahtar değişimi kriptografik olarak kanıtlanır; her anahtar bir sonrakine yetki devreder.</p></div>
+<p>Rotasyonun ince yanı geriye uyumdur: eski Android sürümleri v3'ü anlamaz ve yalnızca orijinal anahtarı görür. Bu yüzden <strong>v3.1</strong> (Android 13, API 33) <em>rotation targeting</em> ekler — rotasyonu yalnızca belirli SDK'lardan itibaren uygulamaya izin verir, böylece geliştirici eski cihazlarda eski anahtarı, yeni cihazlarda yeni anahtarı kullanabilir. <code>apksigner</code> bu zinciri bir <code>SigningCertificateLineage</code> dosyasıyla yönetir.</p>
 
-<h3>4. Kurulum akışı ve en az ayrıcalık</h3>
-<p>Kurulumun üç aktörü vardır ve ayrıcalık dağılımı bilinçlidir. Kullanıcı-alanındaki <code>PackageInstaller</code> yalnızca onay akışını yürütür. Ayrıcalıklı <strong>PackageManagerService (PMS)</strong> kararı verir: imzayı doğrular, manifest'i ayrıştırır, UID atar, permission'ları kaydeder. Ama PMS dosya sistemine <strong>dokunmaz</strong>; bunu ayrı bir root'a yakın daemon olan <code>installd</code>'e devreder. Bu ayrım, PMS'teki bir hatanın doğrudan dosya sistemi yazmasına dönüşmesini engeller (least privilege).</p>
+<h3>5. v4 — incremental: Merkle ağacı ve yan dosya</h3>
+<p>Android 11 (API 30) ile gelen v4, APK'nin <em>tamamı inmeden</em> doğrulanıp çalıştırılmaya başlanabilmesi için tasarlandı (ADB incremental install, Play'in streaming kurulumu). v4, bağımsız bir şema değildir: v2/v3 imzasının üstüne eklenir ve ona bağlanır.</p>
+<div class="manpage src-spec"><div class="ref">APK Signature Scheme v4</div><p class="orig">The v4 signature is based on the Merkle hash tree calculated over all bytes of the APK. ... It is stored in a separate file, apkname.apk.idsig. It requires a complementary v2 or v3 signature.</p><p>v4 imzası, APK'nin tüm baytları üzerinde hesaplanan bir <strong>Merkle hash tree</strong>'ye (fs-verity uyumlu) dayanır. İmza APK'nin içinde değil, yanında ayrı bir <code>apkname.apk.idsig</code> dosyasında durur ve tamamlayıcı bir v2/v3 imzası gerektirir. Ağaç yapısı sayesinde kurulum, her sayfayı indikçe o sayfanın hash'ini köke kadar doğrulayabilir — tüm dosyayı beklemeden.</p></div>
+<p>Pratik sonuç: büyük bir oyunun ilk sayfaları doğrulanır doğrulanmaz uygulama başlayabilir; geri kalan arka planda akarken çekirdek (fs-verity) her okunan bloğu Merkle ağacına karşı denetler. Böylece "streaming" kurulum bütünlükten ödün vermez.</p>
+
+<h3>6. İmza = uygulamanın güvenlik kimliği</h3>
+<p>APK imzasının asıl rolü yalnızca "bütünlük" değildir; imzalayan sertifika uygulamanın <strong>kalıcı güvenlik kimliğidir</strong>. Bundan birkaç temel kural doğar:</p>
 <div class="deflist">
-<div><dt>PackageInstaller</dt><dd>Kullanıcı onayı + install session. En az ayrıcalıklı katman.</dd></div>
-<div><dt>PackageManagerService</dt><dd>İmza doğrulama, manifest parse, UID atama, permission kaydı. Karar verici.</dd></div>
-<div><dt>installd</dt><dd>Veri dizinlerini doğru UID/izinle oluşturur, dex2oat çalıştırır. Dosyaya dokunan tek bileşen.</dd></div>
+<div><dt>Aynı anahtarla güncelleme</dt><dd>PMS, kurulu bir uygulamanın güncellemesinin aynı imza kimliğini (ya da §4'teki rotasyon zincirinde onun halefini) taşımasını şart koşar. Böylece başka biri senin <code>com.ornek.app</code> paket adını alıp üzerine kötü amaçlı bir sürüm kuramaz — spoofing engellenir.</dd></div>
+<div><dt>Signature permission'lar</dt><dd><code>protectionLevel="signature"</code> olan bir izin yalnızca onu <em>tanımlayan</em> uygulamayla <em>aynı anahtarla</em> imzalı uygulamalara verilir. Aynı yayıncının uygulama ailesi birbirinin özel API'sine böyle güvenli erişir; üçüncü taraf erişemez çünkü anahtarı yoktur.</dd></div>
+<div><dt>sharedUserId (tarihsel)</dt><dd>Aynı anahtarla imzalı iki uygulama, manifest'te aynı <code>sharedUserId</code>'yi belirterek <em>aynı UID'yi</em> paylaşıp birbirinin verisine erişebilirdi. Güçlü bağımlılık yarattığı için artık yeni uygulamalarda önerilmez (deprecated) ama imza kimliğinin UID'ye nasıl bağlandığını iyi gösterir.</dd></div>
 </div>
+<p>UID'nin kendisi kurulumda atanır ve kum havuzunun (sandbox) sınırını çizer: her uygulama kendi UID'si ile izole edilir, <code>/data/data/&lt;pkg&gt;</code> dizini o UID'ye aittir ve SELinux ile <code>app_data_file</code> gibi bir etikete bağlanır. İmza kimliği → UID → sandbox zincirinin tamamı [[android-sandbox]] ve etiket tarafı [[android-selinux]] modüllerinde.</p>
 
-<h3>5. İzinler: install-time vs runtime</h3>
-<p>Manifest'teki her <code>uses-permission</code> iki sınıftan birine düşer. <strong>Install-time permission</strong>'lar (normal/signature) kurulumda otomatik verilir; signature permission'lar yalnızca aynı anahtarla imzalı uygulamalara. <strong>Runtime permission</strong>'lar (dangerous — kamera, konum, kişiler) Android 6.0'dan beri çalışma anında kullanıcıya sorulur ve istenildiği an geri alınabilir. Bu, "kurulumda hepsini kabul et" modelinin terk edilmesidir.</p>
+<h3>7. Kurulum aktörleri: PackageInstaller, PMS, installd ve en az ayrıcalık</h3>
+<p>Kurulumun üç aktörü vardır ve ayrıcalık dağılımı bilinçlidir (least privilege). Modern kurulum <strong>oturum tabanlıdır</strong> (session-based): <code>PackageInstaller.Session</code> açılır, APK parçaları (base + split'ler) oturuma yazılır (<code>streamed</code>), sonra <code>commit()</code> edilir. Bu, çok dosyalı (split APK) kurulumu atomik yapar.</p>
+<div class="deflist">
+<div><dt>PackageInstaller</dt><dd>Kullanıcı-alanı; onay ekranını gösterir, oturumu yönetir, parçaları yazar. En az ayrıcalıklı katman; karar vermez.</dd></div>
+<div><dt>PackageManagerService (PMS)</dt><dd><code>system_server</code> içinde çalışan ayrıcalıklı servis ve <em>karar verici</em>: imzayı doğrular (<code>ApkSignatureVerifier</code>), binary manifest'i ayrıştırır, UID atar, izinleri kaydeder, kaydı <code>/data/system/packages.xml</code>'e yazar. Ama dosya sistemine <em>kendisi dokunmaz</em>.</dd></div>
+<div><dt>installd</dt><dd>Ayrıcalıklı (root yetkili) native daemon; kendi SELinux alanında (<code>installd</code> domain) çalışır. Dosyaya dokunan <em>tek</em> bileşen: veri dizinlerini doğru UID/GID ve izinle oluşturur (<code>chown</code> app UID), APK'yi <code>/data/app</code>'e taşır, <code>dex2oat</code>'ı çağırır. PMS ona Binder üzerinden emir verir.</dd></div>
+</div>
+<p>Ayrımın mantığı: PMS karmaşık, saldırı yüzeyi geniş bir Java servisidir; bir hatası doğrudan dosya sistemi yazmasına dönüşmemelidir. Dosya işlemlerini dar, denetlenmiş bir arayüzle (installd) ayırmak, PMS'teki bir açığın etkisini sınırlar. installd'in ayrı bir SELinux alanında olması da onu bir kez daha kutular: ne yapabileceği politikayla sınırlıdır.</p>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals — paket kurulumu</div><p>Kullanıcı-alanı <code>PackageInstaller</code> yalnızca akışı sürdürür; asıl ayrıcalıklı iş <code>system_server</code> içindeki PMS'te ve ayrı bir daemon olan installd'de yapılır. PMS kararı verir (imza, izin, UID), installd ise dosya sistemi tarafını (dizin oluşturma, dexopt) üstlenir — böylece ayrıcalık en dar bileşende toplanır. (Levin, Android Internals; paraphrase.)</p></div>
 
-<h3>6. Güncelleme güvenliği: key continuity</h3>
-<p>Bir güncelleme kurulurken PMS, yeni APK'nin imza sertifikasının mevcut sürümle eşleştiğini kontrol eder (<strong>key continuity</strong>). Eşleşmezse güncelleme reddedilir — böylece başka biri senin <code>com.ornek.app</code>'inin üzerine kötü amaçlı bir sürüm kuramaz. Ayrıca <strong>rollback protection</strong>, bilinen güvenlik açığı olan eski bir sürüme düşürmeyi engeller (v3'te sürüm damgası signing block'tadır).</p>`
+<h3>8. Kurulum düzeni: /data/app, /data/data ve dexopt</h3>
+<p>İmza ve manifest doğrulandıktan sonra installd fiziksel yerleşimi kurar:</p>
+<div class="deflist">
+<div><dt>/data/app/&lt;pkg&gt;-&lt;random&gt;/base.apk</dt><dd>APK buraya yerleşir. Dizin adındaki rastgele ek (modern sürümlerde iki katmanlı rastgele ad) yol tahmin edilebilirliğini kırar. Split APK'ler aynı dizinde <code>split_config.*.apk</code> olarak durur.</dd></div>
+<div><dt>/data/data/&lt;pkg&gt;/</dt><dd>Uygulamanın özel veri dizini; sahibi uygulamanın UID'sidir, izinleri yalnızca ona açar. Sandbox'ın dosya sistemi tarafı budur.</dd></div>
+<div><dt>oat/&lt;isa&gt;/base.odex (+ .vdex, .art)</dt><dd><code>dex2oat</code>'ın ürettiği optimize/doğrulanmış çıktılar; APK yanındaki <code>oat/</code> altında durur.</dd></div>
+<div><dt>/data/system/packages.xml</dt><dd>PMS'in paket kayıt veritabanı: paket adı, kod yolu, atanmış UID, imza özetleri, verilmiş izinler. Önyüklemede PMS bu dosyadan durumu geri yükler.</dd></div>
+</div>
+<p>Son adımda installd <code>dex2oat</code>'ı bir <em>derleme filtresiyle</em> (<code>verify</code>, <code>speed-profile</code>, …) çağırır: DEX doğrulanır ve kısmen/ tamamen native'e derlenir. Bu artefaktların üretimi, profil güdümlü AOT/JIT akışı [[android-art]] modülünde. Uygulama ancak kayıt tamamlanınca başlatılabilir — ve başlatma, Zygote'tan fork edilip bu UID'ye specialize edilerek olur.</p>
+
+<h3>9. İzinler: install-time, runtime ve özel izinler</h3>
+<p>Manifest'teki her <code>uses-permission</code>, tanımındaki <code>protectionLevel</code>'a göre ele alınır:</p>
+<div class="deflist">
+<div><dt>normal (install-time)</dt><dd>Düşük riskli (ör. <code>INTERNET</code>, titreşim). Kurulumda otomatik verilir, kullanıcıya sorulmaz.</dd></div>
+<div><dt>signature (install-time)</dt><dd>Yalnızca izni tanımlayan uygulamayla aynı anahtarla imzalı uygulamalara verilir (§6). Sistem/OEM uygulama ailelerinin iç API'leri böyle korunur.</dd></div>
+<div><dt>dangerous (runtime)</dt><dd>Kullanıcının mahremiyetine dokunan izinler (kamera, konum, kişiler, mikrofon). Android 6.0'dan (API 23) beri <em>çalışma anında</em> kullanıcıya sorulur ve istenildiği an Ayarlar'dan geri alınabilir. "Kurulumda hepsini kabul et" modelinin terki budur.</dd></div>
+<div><dt>özel (custom) izinler</dt><dd>Bir uygulama kendi <code>&lt;permission&gt;</code>'ını tanımlayıp bileşenlerini onunla koruyabilir; başka uygulamalar o izni <code>uses-permission</code> ile ister. <code>signature</code> seviyesinde tanımlanırsa yalnızca aynı anahtarlı uygulamalar erişir.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">Permissions on Android · protection levels</div><p class="orig">Install-time permissions give your app limited access to restricted data or let your app perform restricted actions that minimally affect the system or other apps. Runtime permissions, also known as dangerous permissions, give your app additional access to restricted data.</p><p>Belgelerin ayrımı: install-time izinler sınırlı erişim verir ve kurulumda tanınır; runtime (dangerous) izinler kullanıcı verisine daha geniş erişim ister ve çalışma anında açıkça onay gerektirir. PMS, manifest'i ayrıştırırken her izni bu sınıflardan birine yerleştirir ve tehlikeli olanları "çalışma anında sorulacak" diye işaretler.</p></div>
+
+<h3>10. Split APK, App Bundle ve kurulumda doğrulama</h3>
+<p>Modern dağıtımda geliştirici tek bir dev APK değil, bir <strong>Android App Bundle (AAB)</strong> yükler. AAB yayınlanabilir bir biçim değildir; Google Play (veya <code>bundletool</code>) ondan her cihaza özel <strong>split APK</strong> kümesi üretir: bir <em>base</em> APK + yapılandırma split'leri (cihazın ABI'si, ekran yoğunluğu, dili). Cihaz yalnızca kendine uyanları indirir — indirme küçülür. Aynı mekanizma <strong>dynamic feature</strong> modüllerini de taşır: bir özellik ilk kullanıldığında ayrı bir split olarak sonradan kurulur. Tüm split'ler base ile <em>aynı anahtarla</em> imzalıdır ve oturum tabanlı kurulumda birlikte doğrulanır (§7).</p>
+<p>Son bir güven katmanı kurulum anında değil, uygulama tarafından istendiğinde devreye girer: <strong>Play Integrity</strong>. Uygulama, cihazın ve kendi APK'sinin "tanınan, Play'den gelen, kurcalanmamış" olduğuna dair imzalı bir karar (verdict) ister; bu karar donanım destekli attestation'a dayanır. Kurulumun imza doğrulaması "APK değişmedi mi" sorusunu yanıtlar; Play Integrity "bu gerçekten benim dağıttığım, güvenilir bir ortamda mı çalışıyor" sorusunu. Attestation'ın donanım tarafı ve doğrulama zinciri [[android-attestation]] modülünde.</p>
+<div class="manpage src-docs"><div class="ref">Play Integrity API</div><p class="orig">The Play Integrity API helps you check that interactions and server requests are coming from your genuine app binary running on a genuine Android device.</p><p>Play Integrity, sunucuna gelen isteklerin gerçekten senin <em>değiştirilmemiş</em> uygulama ikilinden ve gerçek bir Android cihazından geldiğini doğrulamaya yarar. İmza doğrulamasını tamamlar: biri kurulumda bütünlüğü, diğeri çalışma anında ortamın güvenilirliğini kontrol eder.</p></div>`
   },
   underHood: {
-    html: '<p class="prose">Kurulum, kullanıcı-alanındaki başlatıcıdan ayrıcalıklı servise ve oradan installd artalan sürecine iner. Kaynak AOSP\'ta cs.android.com üzerinden okunabilir.</p>' +
+    html: '<p class="prose">Bir <code>pm install</code> (ya da mağaza akışı) kullanıcı-alanındaki başlatıcıdan ayrıcalıklı servise, oradan Binder üzerinden installd daemon\'una iner. Kritik nokta sıralamadır: imza <em>en başta</em> doğrulanır; geçersizse hiçbir dosya diske yazılmaz. AOSP kaynağı cs.android.com üzerinden okunabilir.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PackageInstaller</span><span class="where">packages/apps</span><p>Kullanıcıya onay ekranını gösterir, oturumu (session) açar, APK\'yi PMS\'e devreder.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/pm/" target="_blank" rel="noopener">PackageManagerService</a><span class="where">services/core</span><p>İmzayı doğrular (ApkSignatureVerifier), manifest\'i ayrıştırır, UID atar, izinleri kaydeder.</p></div></li>' +
-      '<li class="boundary"><div>Binder · system_server → installd</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/cmds/installd/" target="_blank" rel="noopener">installd</a><span class="where">frameworks/native</span><p>Ayrıcalıklı artalan süreci: veri dizinlerini doğru UID/izinle oluşturur, dex2oat ile optimize eder. PMS kendisi dosya sistemine dokunmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/pm/PackageInstallerSession.java" target="_blank" rel="noopener">PackageInstaller.Session</a><span class="where">packages/apps + services/pm</span><p>Oturum açılır; base + split APK\'ler oturuma yazılır (streamed), kullanıcı onayı alınır ve <code>commit()</code> edilir. Henüz hiçbir şey kurulu değil.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/android/util/apk/" target="_blank" rel="noopener">ApkSignatureVerifier</a><span class="where">core/java/android/util/apk</span><p><strong>İmza doğrulama — önce bu gelir.</strong> En yüksek şemadan başlar (v3.1 → v3 → v2 → v1), Signing Block\'u bulur, whole-file digest\'i doğrular, sertifikayı ve rotasyon zincirini çıkarır. Başarısızsa kurulum burada <code>INSTALL_PARSE_FAILED_NO_CERTIFICATES</code> gibi bir hatayla durur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/pm/" target="_blank" rel="noopener">PackageManagerService</a><span class="where">services/core/.../pm</span><p>Binary manifest\'i ayrıştırır; güncellemeyse yeni imza kimliğini kayıtlıyla karşılaştırır (aynı anahtar / rotasyon zinciri). UID atar, izinleri çözer, kaydı <code>packages.xml</code>\'e yazar. Dosya sistemine kendisi dokunmaz.</p></div></li>' +
+      '<li class="boundary"><div>Binder · system_server → installd (ayrı SELinux alanı)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/cmds/installd/" target="_blank" rel="noopener">installd</a><span class="where">frameworks/native/cmds/installd</span><p>Ayrıcalıklı daemon: <code>/data/app/&lt;pkg&gt;-&lt;random&gt;/</code>\'a APK\'leri yerleştirir, <code>/data/data/&lt;pkg&gt;</code>\'yi atanan UID sahipliğiyle oluşturur, <code>dex2oat</code>\'ı derleme filtresiyle çağırır. Dosyaya dokunan tek bileşen.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Güvenlik notu: PMS dosyaları doğrudan yazmaz; ayrıcalıklı işi installd\'e devreder (en az ayrıcalık / least privilege). İmza doğrulama her şeyden önce gelir ve güncellemede anahtar tutarlılığı (key continuity) zorunludur — bu, başka birinin senin uygulamanın üzerine kötü amaçlı bir güncelleme kurmasını engeller.</p>'
+      '<p class="prose" style="margin-top:14px">Güvenlik notu: ayrıcalık bilinçli olarak dağıtılır (least privilege). PackageInstaller karar vermez; PMS karar verir ama dosya yazmaz; installd dosya yazar ama kendi SELinux alanında sınırlıdır. İmza doğrulama her şeyin önünde gelir ve güncellemede imza kimliğinin tutarlılığı (aynı anahtar ya da v3 rotasyon zinciri) zorunludur — bu, başka birinin senin uygulamanın üzerine kötü amaçlı bir güncelleme kurmasını engeller.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Kurulu paketleri listele', p: 'Her satır bir paket adı (package name); bu ad, UID ve veri dizini uygulamanın kimliğidir.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell pm list packages -U | head', pre: '<span class="c">$</span> adb shell pm list packages -U | head\npackage:com.ornek.app <span class="g">uid:10234</span>\npackage:com.android.settings uid:1000\npackage:com.android.chrome uid:10198' }] },
-      { h3: '2. Bir paketin kaydını dök', p: 'dumpsys package, PMS\'in o paket için tuttuğu her şeyi gösterir: imza, izinler, kod yolu, UID.',
-        shells: [{ label: 'adb', copy: 'adb shell dumpsys package com.ornek.app', pre: '<span class="c">$</span> adb shell dumpsys package com.ornek.app\n<span class="c"># codePath=/data/app/..., userId=10234</span>\n<span class="c"># requested/granted permissions, signatures</span>' }] },
-      { h3: '3. APK\'nin dışını incele', p: 'aapt, bir APK\'nin manifest özetini (paket adı, sürüm, izinler) imzasını doğrulamadan gösterir — statik inceleme için.',
-        shells: [{ label: 'terminal', copy: 'aapt dump badging ornek.apk', pre: '<span class="c">$</span> aapt dump badging ornek.apk\n<span class="c"># package: name=\'com.ornek.app\' versionCode=\'12\'</span>\n<span class="c"># uses-permission: android.permission.INTERNET</span>' }] }
+      { h3: '1. Kurulu paketleri ve UID\'lerini listele', p: 'Her satır bir paket adı (package name) ve atanmış UID; bu ikili uygulamanın kimliğidir. Cihaz/emülatör gerektirir (adb).',
+        shells: [{ label: 'adb · cihaz · temsilî çıktı', copy: 'adb shell pm list packages -U | head', pre: '<span class="c">$</span> adb shell pm list packages -U | head\npackage:com.ornek.app <span class="g">uid:10234</span>\npackage:com.android.settings uid:1000\npackage:com.android.chrome uid:10198' }] },
+      { h3: '2. Paketin APK yolunu bul ve ZIP\'i aç', p: 'pm path kurulu APK\'nin diskteki yerini verir; APK bir ZIP olduğu için unzip -l içeriğini listeler. Split APK varsa birden çok yol döner. adb (cihaz) + host (unzip).',
+        shells: [
+          { label: 'adb · cihaz · temsilî', copy: 'adb shell pm path com.ornek.app', pre: '<span class="c">$</span> adb shell pm path com.ornek.app\npackage:/data/app/<span class="c">~~a1B2../</span>com.ornek.app-<span class="c">xQ9../</span>base.apk\npackage:/data/app/~~a1B2../com.ornek.app-xQ9../split_config.arm64_v8a.apk' },
+          { label: 'host · temsilî (çekilmiş APK)', copy: 'unzip -l base.apk', pre: '<span class="c">$</span> unzip -l base.apk\n   Length      Name\n   ------      ----\n     3812      AndroidManifest.xml\n  1284400      classes.dex\n   540220      resources.arsc\n        0      res/\n   210880      lib/arm64-v8a/libnative.so\n     1140      META-INF/CERT.RSA   <span class="c"># v1 imza izi</span>\n<span class="c"># APK Signing Block (v2/v3) unzip\'te görünmez — ZIP yapısının dışında</span>' }
+        ] },
+      { h3: '3. İmza şemalarını doğrula (apksigner)', p: 'apksigner verify -v, bir APK\'nin hangi imza şemalarıyla (v1/v2/v3) imzalandığını ve imzalayan sertifikayı gösterir — kurulumun ilk adımının host karşılığı. Android SDK build-tools gerektirir; host.',
+        shells: [{ label: 'host · apksigner · temsilî', copy: 'apksigner verify -v --print-certs ornek.apk', pre: '<span class="c">$</span> apksigner verify -v --print-certs ornek.apk\nVerifies\nVerified using v1 scheme (JAR signing): <span class="g">false</span>\nVerified using v2 scheme (APK Signature Scheme v2): <span class="g">true</span>\nVerified using v3 scheme (APK Signature Scheme v3): <span class="g">true</span>\nVerified using v4 scheme (APK Signature Scheme v4): false\nNumber of signers: 1\nSigner #1 certificate SHA-256 digest: 9f2c...e1a4\n<span class="c"># v2+ true → whole-file hash korumalı; v1 false → downgrade yüzeyi yok</span>' }] },
+      { h3: '4. APK\'nin manifest özetini çıkar (aapt)', p: 'aapt dump badging bir APK\'nin manifest özetini (paket adı, sürüm, istenen izinler, hedef SDK) imzasını doğrulamadan gösterir — statik inceleme. Host (build-tools).',
+        shells: [{ label: 'host · aapt · temsilî', copy: 'aapt dump badging ornek.apk', pre: '<span class="c">$</span> aapt dump badging ornek.apk\npackage: name=\'com.ornek.app\' versionCode=\'12\' versionName=\'1.3\'\nsdkVersion:\'24\'  targetSdkVersion:\'34\'\nuses-permission: name=\'android.permission.INTERNET\'\nuses-permission: name=\'android.permission.CAMERA\'   <span class="c"># dangerous → runtime\'da sorulur</span>' }] },
+      { h3: '5. PMS\'in paket kaydını dök (dumpsys)', p: 'dumpsys package, PMS\'in o paket için tuttuğu her şeyi gösterir: kod yolu, UID, imza özeti, istenen/verilen izinler. Çekirdekteki kaydın canlı hali. adb (cihaz).',
+        shells: [{ label: 'adb · cihaz · temsilî', copy: 'adb shell dumpsys package com.ornek.app', pre: '<span class="c">$</span> adb shell dumpsys package com.ornek.app\n  codePath=/data/app/~~a1B2../com.ornek.app-xQ9..\n  <span class="g">userId=10234</span>\n  signatures=[...] <span class="c"># imza özeti</span>\n  requested permissions: INTERNET, CAMERA\n  install permissions: android.permission.INTERNET: granted=true\n  runtime permissions: android.permission.CAMERA: granted=false' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Bir APK dosyası aslında nedir?', opts: ['Özel ikili biçim', 'İmzalı bir ZIP arşivi', 'Tek bir DEX dosyası'], answer: 'İmzalı bir ZIP arşivi',
-        ok: 'Doğru. APK bir ZIP\'tir: manifest, classes.dex, kaynaklar, lib ve imza içerir. unzip ile açılabilir.', no: 'İpucu: APK\'yi unzip ile açabilirsin. İçinde ne var?' },
-      { q: 'PMS kurulum sırasında imzayı ne zaman doğrular?', opts: ['Dosyaları kopyaladıktan sonra', 'Hiçbir şey kurmadan en başta', 'Uygulama ilk açıldığında'], answer: 'Hiçbir şey kurmadan en başta',
-        ok: 'Doğru. İmza geçersizse kurulum hiç başlamaz; dosyalar ancak imza doğrulandıktan sonra kopyalanır.', no: 'İpucu: geçersiz imzalı bir APK\'nin dosyaları diske yazılmalı mı?' },
-      { q: 'Dosyaları diske yazan ve UID\'e göre izin veren asıl bileşen hangisidir?', opts: ['PackageManagerService', 'installd', 'PackageInstaller'], answer: 'installd',
-        ok: 'Doğru. PMS kararı verir ama dosya sistemine dokunmaz; ayrıcalıklı işi installd yapar (en az ayrıcalık).', no: 'İpucu: PMS kararı verir ama dosyaya dokunmaz. Ayrıcalıklı işi kim yapar?' }
+      { q: 'Bir APK dosyası aslında nedir?', opts: ['Özel ikili biçim', 'Bir ZIP arşivi (imza eklenmiş)', 'Tek bir DEX dosyası'], answer: 'Bir ZIP arşivi (imza eklenmiş)',
+        ok: 'Doğru. APK bir ZIP\'tir: manifest, classes.dex, resources.arsc, lib ve imza içerir. unzip ile açılabilir; v2+ imzası ZIP yapısı içindeki Signing Block\'tadır.', no: 'İpucu: APK\'yi unzip ile açabilirsin. İçinde ne var?' },
+      { q: 'v2 (APK Signature Scheme v2), v1\'e (JAR) göre temel olarak neyi değiştirir?', opts: ['Her entry\'yi ayrı imzalar', 'Tüm dosyayı (whole-file) hash\'leyip Signing Block\'a koyar', 'İmzayı META-INF\'e taşır'], answer: 'Tüm dosyayı (whole-file) hash\'leyip Signing Block\'a koyar',
+        ok: 'Doğru. v2 entry\'leri tek tek değil, dosyanın tamamını (entry\'ler + central directory + EOCD) hash\'ler ve imzayı APK Signing Block\'a koyar. ZIP metadata dahil tek bayt değişikliği imzayı bozar; Janus gibi downgrade\'leri kapatır.', no: 'İpucu: v1 entry bazlıydı ve ZIP metadata\'yı korumuyordu. v2 neyi kapsar?' },
+      { q: 'v3 şemasının eklediği başlıca yetenek nedir?', opts: ['Incremental (streaming) kurulum', 'Anahtar rotasyonu (proof-of-rotation)', 'Daha hızlı doğrulama'], answer: 'Anahtar rotasyonu (proof-of-rotation)',
+        ok: 'Doğru. v3, Signing Block\'a bir proof-of-rotation lineage ekler: eski anahtar yeni anahtarı onaylayarak güvenli anahtar değişimine izin verir. (Incremental olan v4\'tür.)', no: 'İpucu: v3 "key rotation" ile anılır. v4 ise incremental.' },
+      { q: 'Bir güncelleme neden orijinalle aynı anahtarla (ya da rotasyon zinciriyle) imzalı olmak zorundadır?', opts: ['Dosya boyutu aynı kalsın diye', 'İmza kimliği uygulamanın güvenlik kimliğidir; spoofing\'i engeller', 'Google Play öyle istiyor diye'], answer: 'İmza kimliği uygulamanın güvenlik kimliğidir; spoofing\'i engeller',
+        ok: 'Doğru. İmzalayan sertifika uygulamanın kalıcı kimliğidir ve UID ile sandbox\'a bağlıdır. Aynı anahtar şartı, başkasının senin paket adının üzerine kötü amaçlı sürüm kurmasını engeller.', no: 'İpucu: imza yalnızca bütünlük değil, uygulamanın kimliğidir. UID\'e bağlanır.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 11', title: 'Uygulama anatomisi', desc: 'Activity, Service, Receiver, Provider ve Looper/Handler/MessageQueue nasıl çalışır?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt II, Bölüm 3' },
-    { href: 'https://source.android.com/docs/security/features/apksigning', text: 'AOSP — APK imzalama (v2/v3)' },
-    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/pm/', text: 'PackageManagerService', note: 'AOSP kaynağı' }
+    { href: 'https://source.android.com/docs/security/features/apksigning', text: 'AOSP — Application Signing', note: 'genel bakış (birincil)' },
+    { href: 'https://source.android.com/docs/security/features/apksigning/v2', text: 'APK Signature Scheme v2', note: 'Signing Block + whole-file hash (spec)' },
+    { href: 'https://source.android.com/docs/security/features/apksigning/v3', text: 'APK Signature Scheme v3', note: 'key rotation / proof-of-rotation (spec)' },
+    { href: 'https://source.android.com/docs/security/features/apksigning/v4', text: 'APK Signature Scheme v4', note: 'incremental / Merkle tree (spec)' },
+    { href: 'https://developer.android.com/tools/apksigner', text: 'Android Developers — apksigner', note: 'imza doğrulama aracı' },
+    { href: 'https://developer.android.com/guide/topics/permissions/overview', text: 'Android Developers — Permissions', note: 'install-time vs runtime' },
+    { href: 'https://developer.android.com/guide/app-bundle', text: 'Android Developers — App Bundle', note: 'AAB / split APK' },
+    { href: 'https://developer.android.com/google/play/integrity/overview', text: 'Android Developers — Play Integrity', note: 'kurulum/çalışma doğrulaması' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt II (paraphrase)' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/pm/', text: 'PackageManagerService', note: 'AOSP kaynağı' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/cmds/installd/', text: 'installd', note: 'AOSP kaynağı' }
   ],
   pageTitle: 'Paket Yönetimi'
 };

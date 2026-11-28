@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Process injection teknikleri (kavramsal)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.inj { display: grid; gap: 8px; }
+.inj .step { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 12px; opacity: .45; transition: opacity .15s, border-color .15s, background .15s; }
+.inj .step.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.inj .step .api { font-family: var(--f-mono); font-size: 12px; font-weight: 700; }
+.inj .step .d { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+.inj .step .sig { font-size: 11.5px; color: var(--bad); margin-top: 4px; }
+.inj .step.on .d { color: var(--ink); }
+/* teknik → API izi → telemetri sinyali kataloğu */
+.tcat { display: grid; gap: 6px; margin: 14px 0; }
+.tcat .row { display: grid; grid-template-columns: 1fr 1.15fr 1.25fr; gap: 10px; border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 11px; background: var(--surface); min-width: 0; align-items: start; }
+.tcat .row.head { background: var(--track-soft); border-color: var(--track); }
+.tcat .row .tk { font-family: var(--f-mono); font-size: 12px; font-weight: 700; color: var(--fg); min-width: 0; overflow-wrap: anywhere; }
+.tcat .row.head .tk { color: var(--track); }
+.tcat .row .ap { font-family: var(--f-mono); font-size: 11px; color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+.tcat .row .tl { font-size: 11.5px; color: var(--bad); min-width: 0; }
+.tcat .row.head .ap, .tcat .row.head .tl { color: var(--track); font-family: var(--f-display); font-weight: 700; font-size: 12px; }
+@media (max-width: 560px) { .tcat .row { grid-template-columns: 1fr; gap: 3px; } }
+/* bit şeridi (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'windows',
+  crumbs: 'windows › process injection › modül 11',
+  eyebrow: 'Modül 11 · Windows · Kavramsal + savunma',
+  titleHTML: 'Process injection: kod başka bir sürece nasıl taşınır?',
+  lede: 'Process injection, bir sürecin kodunu başka bir sürecin adres uzayında çalıştırma tekniklerinin genel adıdır. Meşru kullanımları da (hata ayıklama, uyumluluk shim\'leri, erişilebilirlik araçları) vardır, ama kötü amaçlı yazılımın gizlenme ve ayrıcalık devşirme için en sevdiği yöntemdir. Bu modül tekniklerin tamamını tek bir çerçeveyle anlatır: her teknik, dokunduğu API izi ve o izi yakalayan EDR sensörüyle birlikte. Odak silahlandırma değil, savunmadır — "bu teknik hangi telemetride görünür?" sorusudur.',
+  meta: ['~34 dk', 'ön koşul: süreç iç yapısı, kernel callbacks', 'kaynak: Microsoft Learn + MITRE ATT&CK + Hand, Evading EDR', 'derinlik: docs + kitap + savunma deneyi'],
+  ethic: 'Burada teknikler yüksek seviyede, savunma/tespit perspektifiyle anlatılır; silahlandırılmış kod, çalışır bir injector ya da shellcode verilmez. Amaç, bir EDR\'ın bu davranışları neden ve nasıl yakaladığını anlamaktır — her teknik, bıraktığı iz üzerinden okunur. Deneyler yalnızca kendi laboratuvarında, sahibi olduğun süreçler üzerinde ve salt-gözlemdir.',
+  intuition: {
+    paras: [
+      'Bir süreç normalde yalnızca kendi kodunu çalıştırır. Process injection, bu sınırı aşıp <b>B sürecinin içinde A\'nın kodunu</b> çalıştırmanın yollarıdır. Kötü amaçlı yazılım bunu üç nedenle ister: <b>gizlenme</b> (güvenilir bir süreç, örn. <code>explorer.exe</code> içinde çalışıp dosya+ağ etkinliğini onun adına yürütmek), <b>ayrıcalık/erişim</b> (başka sürecin token\'ına, oturumuna veya ağ bağlantılarına yaklaşmak) ve <b>süreç-başı kontrolleri atlatmak</b>. Motivasyonun tamamı zararlı yazılım taksonomisiyle bağlanır ([[malware-taxonomy]]).',
+      'Klasik yöntem üç adımdır: hedef süreçte bellek ayır, oraya kod/DLL yaz, sonra orada bir yürütme başlat. Her adım belirli Windows API\'lerine dokunur — ve işte savunmanın tuttuğu yer burasıdır: bu API dizisi, özellikle <b>başka bir sürece</b> uygulandığında, güçlü bir şüphe sinyalidir. EDR\'lar tam bu çağrı desenlerini ve bıraktıkları izleri (RWX bellek, modülsüz thread, image-backed olmayan yürütülebilir bellek) kernel callback\'ler ve ETW ile izler ([[win-callbacks]], [[malware-edr]]).'
+    ],
+    ideas: [
+      { b: 'Sınırı aşmak', span: 'Injection\'ın tamamı bir süreç izolasyon sınırını delmekle ilgilidir; bu yüzden hedef süreci açmak (OpenProcess) yeterli erişim ve çoğu zaman cross-process bir handle gerektirir.' },
+      { b: 'API deseni = iz', span: 'VirtualAllocEx → WriteProcessMemory → CreateRemoteThread dizisi başka bir süreçte görülürse, tek başına güçlü bir tespit sinyalidir.' },
+      { b: 'Savunma = görünürlük', span: 'EDR bu davranışı kernel callback, ETW-TI ve bellek taramasıyla görür. Daha sessiz bir primitif arayışı genellikle yeni bir iz bırakır.' }
+    ]
+  },
+  lab: {
+    heading: 'Klasik DLL injection ve bıraktığı izler',
+    intro: 'En bilinen yöntem olan uzak thread ile DLL injection\'ı adım adım izle. Her adımda hangi API\'ye dokunulduğunu ve savunmanın orada ne gördüğünü not et. Bu bir şema; çalışır kod değil.',
+    codeLabel: 'kavramsal adımlar',
+    cmd: '(lab · kendi hedefin)',
+    foot: 'Her adım bir tespit sinyali bırakır. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// 1) hedefi aç (yeterli erişimle)</span>' },
+      { t: 'h = OpenProcess(PROCESS_VM_*, hedefPID)' },
+      { t: '<span class="c">// 2) hedefte bellek ayır</span>' },
+      { t: 'p = VirtualAllocEx(h, RW, ...)' },
+      { t: '<span class="c">// 3) DLL yolunu yaz</span>' },
+      { t: 'WriteProcessMemory(h, p, "evil.dll")' },
+      { t: '<span class="c">// 4) uzak thread başlat</span>' },
+      { t: 'CreateRemoteThread(h, LoadLibrary, p)' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Hedefi aç', on: 0,
+        text: 'Saldırgan hedef süreci <code>OpenProcess</code> ile açar — ama bu, hedefin security descriptor\'ına karşı bir <b>access check</b> gerektirir. Korunan süreçler (PPL) ve yeterli ayrıcalığın olmaması burada durdurabilir.',
+        term: ['OpenProcess(hedefPID) → handle', 'erişim: PROCESS_VM_OPERATION | WRITE'] },
+      { pc: [3,4], title: 'Bellek ayır', on: 1,
+        text: 'Hedefte <code>VirtualAllocEx</code> ile bellek ayrılır. Eğer bu bellek sonradan çalıştırılabilir (RX/RWX) yapılırsa, bu <b>yabancı, modül-destekli olmayan yürütülebilir bellek</b> güçlü bir sinyaldir — EDR tam bunu tarar.',
+        term: ['VirtualAllocEx: yeni bölge', 'uyarı: başka süreçte yazılabilir bellek'] },
+      { pc: [5,6], title: 'Kod/yol yaz', on: 2,
+        text: '<code>WriteProcessMemory</code> ile DLL yolu (veya doğrudan kod) hedefe yazılır. <b>Bir sürecin başka bir sürecin belleğine yazması</b> nadir ve şüphelidir; kernel callback\'ler bunu kaydeder.',
+        term: ['WriteProcessMemory: içerik yazıldı', 'sinyal: cross-process yazma'] },
+      { pc: [7,8], title: 'Yürütmeyi başlat', on: 3,
+        text: '<code>CreateRemoteThread</code> hedefte <code>LoadLibrary</code>\'yi çağıracak bir thread başlatır; DLL yüklenir ve kod artık güvenilir sürecin içinde çalışır. Ama yeni thread\'in başlangıç adresi <b>hiçbir yüklü modüle ait değildir</b> — bu "modülsüz thread" klasik bir tespit kuralıdır.',
+        term: ['CreateRemoteThread → yeni thread', 'tespit: thread başlangıcı modüle ait değil'] }
+    ],
+    render: function (s, el, u) {
+      var steps = [
+        { api: 'OpenProcess', d: 'hedefe handle al (access check gerekir)', sig: 'izi: korunan sürece erişim denemesi' },
+        { api: 'VirtualAllocEx', d: 'hedefte bellek ayır', sig: 'izi: yabancı yürütülebilir bellek (RWX)' },
+        { api: 'WriteProcessMemory', d: 'kod/yol yaz', sig: 'izi: cross-process yazma' },
+        { api: 'CreateRemoteThread', d: 'uzak yürütme başlat', sig: 'izi: modülsüz (unbacked) thread' }
+      ];
+      el.innerHTML = '<p class="lab-label">API dizisi ve tespit sinyalleri</p><div class="inj">' +
+        steps.map(function (x, i) {
+          var on = (i === s.on) ? ' on' : '';
+          return '<div class="step' + on + '"><div class="api">' + x.api + '</div><div class="d">' + x.d +
+            '</div><div class="sig">▸ ' + x.sig + '</div></div>';
+        }).join('') + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: teknik ailesi ve bıraktığı telemetri',
+    html: `<p class="lead">Lab tek bir yöntemi (uzak thread + DLL) gösterdi; asıl zenginlik, tüm teknik ailesini <i>tek bir eksende</i> okumaktır: her teknik = bir API ayak izi + o izi yakalayan bir sensör. Aşağıdaki çerçeve MITRE ATT&CK T1055 taksonomisini ve Matt Hand\'in <i>Evading EDR</i> kitabının sensör-merkezli bakışını izler; API davranışları Microsoft Learn dokümantasyonuna, tespit mantığı ise kamuya açık savunma araştırmasına (Elastic/Sysmon düzeyinde, kavramsal) dayanır. Hiçbir çalışır injector ya da payload içermez — verilen yalnızca <b>tespit mantığıdır</b>.</p>
+
+<h3>1. Neden enjeksiyon? Saldırganın üç motivasyonu</h3>
+<p>Enjeksiyonun kendisi bir amaç değil, bir <i>konumlanma</i> yöntemidir. Saldırgan kodunu başka bir sürecin adres uzayına taşıyarak üç şey kazanır:</p>
+<div class="deflist">
+<div><dt>Gizlenme (stealth)</dt><dd>Kod artık ayrı bir süreç olarak değil, güvenilen bir sürecin (<code>explorer.exe</code>, <code>svchost.exe</code>) içinde çalışır. Dışa giden ağ bağlantısı, dosya yazımı ve registry değişikliği o sürecin adına görünür; basit süreç-adı/itibar denetimlerini aşar.</dd></div>
+<div><dt>Ayrıcalık ve bağlam devşirme</dt><dd>Hedef süreç, saldırganın doğrudan sahip olmadığı bir token\'a, oturuma, açık handle\'lara veya ağ oturumlarına sahip olabilir. İçeri girmek, o bağlamı miras almaktır — bu, süreç iç yapısı modülündeki token/handle modeliyle doğrudan bağlanır ([[win-process]], [[win-security-model]]).</dd></div>
+<div><dt>Süreç-başı kontrolleri atlatma</dt><dd>Bazı korumalar (uygulama kontrolü, kullanıcı-modu API hook\'ları, bazı politikalar) süreç bazında uygulanır. Zaten "izinli" sayılan bir sürece geçmek, o süreç için gevşek olan politikanın arkasına geçmektir.</dd></div>
+</div>
+<p>Kritik nokta şudur: enjeksiyon çoğu zaman bir <b>bellek güvenliği zafiyeti sömürüsü değildir</b>. VirtualAllocEx, WriteProcessMemory, CreateRemoteThread hepsi <i>meşru, belgelenmiş</i> API\'lerdir — hata ayıklayıcılar ve uyumluluk katmanları bunları kullanır. Zararlı olan API değil, <i>dizilişi ve bağlamı</i>dır. Bu yüzden onu durduran da bir yama değil, davranış görünürlüğüdür — ve bu modülün tüm mantığı buradan doğar.</p>
+<div class="manpage src-book"><div class="ref">Hand · Evading EDR — bakış açısı</div>
+<p>Kitabın temel tezi, bir EDR\'ın "sihir" değil, belirli <b>sensörlerin</b> toplamı olduğudur: kullanıcı-modu API hook\'ları, kernel callback\'ler (süreç/thread/imaj yükleme bildirimleri), ETW sağlayıcıları ve bellek taraması. Her injection tekniği bu sensörlerden en az birini tetikler. Savunmayı anlamanın yolu "hangi teknik hangi sensörde görünür" eşlemesini kurmaktır. — Bu özet kavramsaldır.</p></div>
+
+<h3>2. Klasik primitifler: API üçlüsü (CRT injection)</h3>
+<p>Enjeksiyonun kanonik biçimi dört adımlı dizidir — kısaca <b>CRT injection</b> (CreateRemoteThread tabanlı). Her adım meşru bir API, ama her adım aynı zamanda gürültülü bir savunma sinyalidir. Tablo, adımı, işini ve savunmanın o anda gördüğü izi eşler:</p>
+<div class="tcat">
+  <div class="row head"><span class="tk">adım · API</span><span class="ap">ne yapar</span><span class="tl">savunmanın gördüğü iz</span></div>
+  <div class="row"><span class="tk">OpenProcess</span><span class="ap">hedefe VM_WRITE / CREATE_THREAD erişimli handle</span><span class="tl">ObRegisterCallbacks: hassas sürece (örn. lsass) güçlü handle talebi</span></div>
+  <div class="row"><span class="tk">VirtualAllocEx</span><span class="ap">hedefte uzak bellek ayır</span><span class="tl">ETW-TI: cross-process ayırma; sonradan RX/RWX olursa daha güçlü</span></div>
+  <div class="row"><span class="tk">WriteProcessMemory</span><span class="ap">kod/DLL yolunu yaz</span><span class="tl">cross-process yazma: nadir, bağlama göre yüksek skor</span></div>
+  <div class="row"><span class="tk">CreateRemoteThread</span><span class="ap">uzak yürütme başlat</span><span class="tl">PsSetCreateThreadNotifyRoutine: başka sürecin başlattığı thread, modülsüz başlangıç</span></div>
+</div>
+<p>Native karşılıkları (<code>NtAllocateVirtualMemory</code>, <code>NtWriteVirtualMemory</code>, <code>NtProtectVirtualMemory</code>, <code>NtCreateThreadEx</code>) kullanıcı-modu Win32 sarmalayıcısını atlasa bile, işlem sonunda çekirdeğe iner; orada callback\'ler ve ETW-TI yine tetiklenir. Yani bu üçlüyü "daha alçak seviyeden" çağırmak, çekirdek görünürlüğünü sıfırlamaz — yalnızca kullanıcı-modu hook katmanını atlar ([[malware-edr]]).</p>
+<div class="manpage src-docs"><div class="ref">docs · CreateRemoteThread</div><p class="orig">Creates a thread that runs in the virtual address space of another process.</p><p>API\'nin tanımı tam da tespit mantığını açıklar: thread <i>başka</i> bir sürecin adres uzayında koşar. Meşru kullanım (ör. debugger\'ın hedefe thread enjekte etmesi) seyrektir; bu yüzden olay, kaynak ve hedef sürecin farklı olduğu her durumda kaydedilmeye değer bir sinyaldir. (Paraphrase.)</p></div>
+
+<h3>3. DLL injection ve shellcode/PE injection farkı</h3>
+<p>İki büyük "ne yazıyoruz?" tercihi vardır ve ikisi farklı iz bırakır:</p>
+<div class="deflist">
+<div><dt>DLL injection (LoadLibrary tabanlı) — T1055.001</dt><dd>Hedefe yalnızca bir <i>yol dizesi</i> yazılır; uzak thread <code>LoadLibrary</code>\'yi o yolla çağırır. DLL diskten normal yoldan yüklendiği için düzgün bir modül olarak haritalanır — ama tam da bu yüzden <code>PsSetLoadImageNotifyRoutine</code> bir <b>image-load olayı</b> üretir: "şu sürece şu DLL yüklendi". Diskte bir dosya kalır; imza/itibar denetimine ve image-load telemetrisine takılır.</dd></div>
+<div><dt>Shellcode / PE injection — T1055.002</dt><dd>Diske dosya yazmamak için saldırgan ham kod (shellcode) veya bütün bir PE imajını doğrudan belleğe yazıp orada çalıştırır. Image-load olayı <i>yoktur</i> (çünkü hiçbir modül "yüklenmez"); ama bu sefer kod <b>image-backed olmayan</b>, özel (private) yürütülebilir bellekte durur — bellek taramasının klasik hedefi. Bir iz kapanırken diğeri açılır.</dd></div>
+</div>
+<p>Bu zıtlık modülün ana dersidir: enjeksiyon teknikleri bir izi azaltmak için diğerini büyütür. "Diske yazma" (DLL yolu + LoadLibrary) image-load telemetrisi bırakır; "bellekte kal" (reflective) bellek artefaktı bırakır. Mükemmel sessizlik yoktur, yalnızca iz türünü değiştirmek vardır.</p>
+
+<h3>4. Teknik kataloğu: her yöntem → API izi → telemetri</h3>
+<p>Aşağıdaki katalog ailenin başlıca üyelerini aynı eksende dizer. Her satır kavramsaldır (tetikleyici API ve bıraktığı sinyal), çalışır bir reçete değil:</p>
+<div class="tcat">
+  <div class="row head"><span class="tk">teknik</span><span class="ap">tipik API izi</span><span class="tl">savunmanın gördüğü sinyal</span></div>
+  <div class="row"><span class="tk">CRT / DLL injection<br>T1055.001</span><span class="ap">OpenProcess · VirtualAllocEx · WriteProcessMemory · CreateRemoteThread · LoadLibrary</span><span class="tl">cross-process yazma + modülsüz uzak thread + image-load olayı</span></div>
+  <div class="row"><span class="tk">APC injection<br>T1055.004</span><span class="ap">OpenThread · QueueUserApc / NtQueueApcThread (hedef thread\'in APC kuyruğuna)</span><span class="tl">beklenmeyen APC + alertable-wait anında yabancı belleğe sapan yürütme</span></div>
+  <div class="row"><span class="tk">Thread hijacking<br>T1055.003</span><span class="ap">SuspendThread · GetThreadContext · SetThreadContext (RIP\'i yeniden yönlendir) · ResumeThread</span><span class="tl">SetThreadContext ile başlangıç/dönüş adresinin yabancı belleğe kayması</span></div>
+  <div class="row"><span class="tk">Process hollowing (RunPE)<br>T1055.012</span><span class="ap">CreateProcess(SUSPENDED) · NtUnmapViewOfSection · VirtualAllocEx · WriteProcessMemory · SetThreadContext · ResumeThread</span><span class="tl">askıdaki süreç + orijinal imajın unmap\'i + disk/bellek imaj uyuşmazlığı</span></div>
+  <div class="row"><span class="tk">Reflective / manual mapping<br>T1620</span><span class="ap">LoadLibrary kullanmadan imajı elle haritalama (allocate + copy + reloc + protect)</span><span class="tl">image-load olayı YOK → boşluğu bellek taraması + ETW-TI protection-change doldurur</span></div>
+  <div class="row"><span class="tk">Early-bird / thread-pool</span><span class="ap">süreç henüz tam başlamadan APC kuyruğuna erken iş; thread-pool yapılarının kötüye kullanımı</span><span class="tl">süreç başlangıcında anormal erken yürütme; süreç-oluşturma callback\'i bağlamı verir</span></div>
+  <div class="row"><span class="tk">Atom bombing (kavramsal)</span><span class="ap">global atom tablosu + APC teslimi (klasik WriteProcessMemory\'siz yazma denemesi)</span><span class="tl">APC + atom tablosu erişiminin olağandışı birleşimi; yine çekirdek yürütme izinde görünür</span></div>
+</div>
+<p>Dikkat: bu tekniklerin çoğu "daha az gürültülü bir yol" iddiasıyla ortaya çıkar (ör. atom bombing, klasik <code>WriteProcessMemory</code> olmadan yazmayı amaçlar). Ama hemen hepsi bir noktada <b>başka bir sürecin thread\'ine veya belleğine</b> dokunur — ve o nokta, çekirdeğin görebildiği yerdir.</p>
+
+<h3>5. Process hollowing (RunPE): meşru kabuk, kötü içerik</h3>
+<p>Process hollowing, gizlenmenin zarif biçimidir: saldırgan meşru bir programı (<code>svchost.exe</code> gibi) <code>CREATE_SUSPENDED</code> bayrağıyla başlatır — süreç kurulur ama ilk thread hiç koşmaz. Sonra orijinal imaj <i>unmap</i> edilir (<code>NtUnmapViewOfSection</code>) ve yerine başka bir imaj haritalanıp thread\'in bağlamı yeni giriş noktasına çevrilir (<code>SetThreadContext</code>), ardından <code>ResumeThread</code>. Dışarıdan bakan için süreç adı ve yolu meşrudur; içindeki kod değildir.</p>
+<p><b>Savunmanın gördüğü:</b> (1) askıya alınmış başlatılan bir süreç + hemen ardından o sürecin belleğine cross-process yazma, nadir bir birleşimdir; (2) daha güçlüsü, <b>disk imajı ile bellek imajının uyuşmaması</b>dır — sürecin bellekteki kod sayfaları, diskteki EXE\'nin imzalı içeriğiyle eşleşmez. Bellek tarayıcıları ve bazı EDR\'lar tam bu "image mismatch" durumunu arar. Askıya alınmış süreç oluşturma olayı zaten süreç-oluşturma callback\'inde görünür ([[win-callbacks]]).</p>
+<div class="manpage src-docs"><div class="ref">docs · CREATE_SUSPENDED (Process Creation Flags)</div><p class="orig">The primary thread of the new process is created in a suspended state, and does not run until the ResumeThread function is called.</p><p>Bayrak meşrudur (hata ayıklayıcılar bir süreci koşmadan önce ayarlamak için kullanır), ama "askıda yarat → belleğine yaz → bağlamı değiştir → devam ettir" dizisi hollowing\'in imzasıdır. Savunma tek bayrağı değil, bu <i>sırayı</i> arar. (Paraphrase.)</p></div>
+
+<h3>6. Reflective loading ve unbacked bellek: EDR\'ın kör noktası ve kapanışı</h3>
+<p>Image-load telemetrisinden kaçmak için en etkili kavram, <code>LoadLibrary</code>\'yi hiç çağırmamaktır: saldırgan bir DLL\'i elle haritalar — belleği ayırır, bölümleri kopyalar, yer değiştirmeleri (relocations) uygular, importları çözer ve sayfaları çalıştırılabilir yapar. Çekirdek bunu bir "modül yüklendi" olayı olarak <i>görmez</i>, çünkü yükleyici (loader) devrede değildir. Buna <b>reflective DLL loading</b> veya daha genel adıyla <b>manual mapping</b> denir (MITRE T1620, Reflective Code Loading). Loader\'ın PEB modül listesine hiçbir giriş eklenmez — yani [[win-process]] modülündeki PEB.Ldr zincirinde bu kod görünmez.</p>
+<p>Peki EDR gerçekten kör mü kalır? Hayır — bir kapı kapanırken iki kapı açılır:</p>
+<div class="deflist">
+<div><dt>Bellek taraması (unbacked executable)</dt><dd>Elle haritalanan kod, hiçbir disk dosyasına dayanmayan (<b>unbacked</b> / private) yürütülebilir bellektedir. Bir tarayıcı, sürecin yürütülebilir sayfalarını gezip "bu RX/RWX bölge hangi modüle ait?" diye sorar; cevabı olmayan (floating) kod güçlü bir göstergedir.</dd></div>
+<div><dt>ETW-TI protection-change</dt><dd>Kodun en sonunda <i>çalıştırılabilir</i> yapılması gerekir (<code>NtProtectVirtualMemory</code> ile RW→RX/RWX). Microsoft-Windows-Threat-Intelligence sağlayıcısı bu koruma değişimini çekirdekten raporlayabilir — manual mapping image-load\'u atlar ama bu çekirdek olayını kolayca atlamaz ([[malware-edr]]).</dd></div>
+<div><dt>Call-stack analizi</dt><dd>Bir API çağrısı yapıldığında çağrı yığınının (call stack) bir çerçevesi unbacked belleğe işaret ediyorsa, çağıranın meşru bir modül olmadığı anlaşılır. Modern savunma, "bu syscall\'ı kim çağırdı, dönüş adresi bir modülde mi?" sorusunu sorar.</dd></div>
+</div>
+<p>Ders tekrar aynı: reflective loading image-load izini siler, ama yürütülebilir-yapma anını ve unbacked bellek artefaktını silemez. Görünürlük bir katmandan diğerine kayar.</p>
+
+<h3>7. EDR bunu neden görebilir: telemetri yüzeyi (savunmanın çekirdeği)</h3>
+<p>Buraya kadarki her teknik, aynı küçük "gözlenebilir davranışlar" kümesinden en az birine dokundu. Savunmanın tüm gücü bu kümededir; bunları bilmek, hangi tekniğin nerede görüneceğini okumaktır:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">davranış</span><span class="nm">cross-process ayırma/yazma</span></div>
+  <div class="bitcell sec"><span class="r">davranış</span><span class="nm">uzak thread / APC</span></div>
+  <div class="bitcell sec"><span class="r">bellek</span><span class="nm">RWX / unbacked exec</span></div>
+  <div class="bitcell sec"><span class="r">bellek</span><span class="nm">image mismatch</span></div>
+  <div class="bitcell k"><span class="r">çekirdek</span><span class="nm">PsSetCreateThreadNotifyRoutine</span></div>
+  <div class="bitcell k"><span class="r">çekirdek</span><span class="nm">PsSetLoadImageNotifyRoutine</span></div>
+  <div class="bitcell k wide"><span class="r">çekirdek · PPL</span><span class="nm">ETW-TI (ayırma, protection-change, uzak thread)</span></div>
+  <span class="legend">kırmızı = saldırganın bıraktığı gözlemlenebilir iz · mavi = o izi çekirdekten gören sensör. Her injection tekniği bu kırmızılardan en az birine dokunur, o da en az bir maviyi tetikler.</span>
+</div>
+<p>Dört gözlemlenebilir davranış ve onları yüzeye çıkaran sensörler:</p>
+<div class="deflist">
+<div><dt>Cross-process bellek operasyonları</dt><dd>Bir sürecin başka bir sürecte bellek ayırması/yazması olağandışıdır. ETW-TI ve (yazma handle\'ı için) <code>ObRegisterCallbacks</code> bunu görür ([[win-callbacks]]).</dd></div>
+<div><dt>Uzak thread oluşturma</dt><dd><code>PsSetCreateThreadNotifyRoutine</code> her thread doğumunu bildirir; kaynak ve hedef süreç farklıysa, veya başlangıç adresi modülsüzse, bu klasik injection imzasıdır.</dd></div>
+<div><dt>RWX ve unbacked yürütülebilir bellek</dt><dd>Hem yazılabilir hem çalıştırılabilir (RWX) bölgeler meşru kodda nadirdir; disk dosyasına dayanmayan yürütülebilir bellek daha da şüphelidir. Bellek taraması bunu arar.</dd></div>
+<div><dt>Şüpheli API dizileri</dt><dd>Tek başına masum çağrılar (ayır → yaz → koru → thread) belirli bir sırada ve cross-process bağlamında görülürse, korelasyon motoru bunu bir davranış olarak puanlar — IOC değil, IOB (davranış göstergesi) mantığı ([[malware-edr]]).</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">docs · Microsoft-Windows-Threat-Intelligence (ETW-TI)</div><p>ETW-TI sağlayıcısı, kullanıcı-modu API izlemenin kaçırabileceği hassas çekirdek işlemlerini (uzak süreçte bellek ayırma, bellek koruma değişimi, uzak thread oluşturma, sürücü yükleme) doğrudan raporlar. Tüketimi ayrıcalıklıdır: yalnızca PPL olarak çalışan anti-malware süreçleri okuyabilir, bu da sağlayıcıyı kullanıcı-modu hook\'lardan çok daha güvenilir kılar. (Paraphrase; ayrıntı: [[win-integrity]].)</p></div>
+
+<h3>8. Bellek artefaktları: bir tarayıcı neye bakar?</h3>
+<p>Enjekte edilmiş kod bir yerde durmak zorundadır; o "yer" kendi başına bir kanıttır. Windows\'ta her bellek bölgesini çekirdek bir <b>VAD</b> (Virtual Address Descriptor) ağacında izler: her düğüm bölgenin aralığını, korumasını (RW/RX/RWX) ve <i>neye dayandığını</i> (bir dosyaya mı — image/mapped — yoksa hiçbir şeye mi — private) tutar. Bir bellek adli-analizi/EDR taraması tam bu alanlara bakar:</p>
+<div class="deflist">
+<div><dt>Image-backed vs private</dt><dd>Meşru yürütülebilir kod neredeyse her zaman bir dosyaya (EXE/DLL) dayanır — image-backed. <b>Private</b> (hiçbir dosyaya dayanmayan) <i>ve</i> yürütülebilir bir bölge, floating code adayıdır.</dd></div>
+<div><dt>RWX / sonradan X yapılmış bölgeler</dt><dd>RWX bölgeler meşru kodda enderdir. Ayrıca RW olarak ayrılıp sonra RX\'e çevrilmiş (<code>NtProtectVirtualMemory</code>) bir bölge, "önce yaz sonra çalıştır" deseninin izidir.</dd></div>
+<div><dt>Image mismatch</dt><dd>Hollowing\'de olduğu gibi, bellekteki kod sayfaları diskteki imzalı imajla eşleşmiyorsa, bir şey sayfaları çalışma anında değiştirmiştir.</dd></div>
+<div><dt>Modülsüz thread başlangıçları</dt><dd>Bir thread\'in başlangıç adresi (StartAddress) hiçbir yüklü modülün aralığına düşmüyorsa, o thread büyük olasılıkla enjekte edilmiş koddan doğmuştur.</dd></div>
+</div>
+<p>Pratikte Sysinternals <b>VMMap</b> bir sürecin bölgelerini Private/Mapped/Image olarak ayırıp gösterir; <b>Process Explorer</b> thread\'lerin başlangıç adreslerini ve modül listesini verir. Savunmacı, bu araçlarla "image-backed olmayan yürütülebilir bellek var mı?" sorusunu salt-gözlemle sorabilir (aşağıdaki deneyler).</p>
+
+<h3>9. Kaçış silahlanma yarışı (savunmacı bakış)</h3>
+<p>Burada <i>reçete değil, dinamik</i> anlatılır. Saldırgan tarafının genel eğilimi, her yeni sensör karşısında "daha sessiz bir primitif" aramaktır; savunma tarafı da her sessizleşme denemesine yeni bir görünürlük katmanıyla cevap verir. Üç tipik gerilim:</p>
+<div class="deflist">
+<div><dt>Unbacked bellekten kaçınma → bellek taramasının derinleşmesi</dt><dd>Floating RWX kod yakalandıkça, saldırgan kodunu meşru bir modülün sayfalarının üzerine bindirip (module stomping) "image-backed" gibi göstermeye çalışır. Savunma cevabı: yalnızca "dosyaya dayanıyor mu" değil, <b>sayfalar diskteki imzalı içerikle eşleşiyor mu</b> sorusunu da sormak (image-mismatch taraması).</dd></div>
+<div><dt>Kullanıcı-modu hook atlama → çekirdeğe demirleme</dt><dd>Saldırgan <code>ntdll</code> hook\'larını atlayıp doğrudan syscall yapmaya yönelebilir. Ama syscall çekirdeğe iner; orada callback ve ETW-TI hâlâ oradadır. Savunma cevabı: görünürlüğü kullanıcı-moddan çekirdeğe kaydırmak — bu yüzden olgun EDR asla yalnızca hook\'a güvenmez ([[malware-edr]]).</dd></div>
+<div><dt>Çağrı kaynağını gizleme → call-stack analizi</dt><dd>Saldırgan çağrının hangi bellekten geldiğini gizlemeye çalışsa da, savunma çağrı yığınını inceleyip dönüş adreslerinin bir modüle ait olup olmadığını denetler. "Kim çağırdı?" sorusu, "ne çağrıldı?"dan daha dayanıklı bir sinyaldir.</dd></div>
+</div>
+<p>Yarışın asimetrisi savunma lehinedir: her sessizleşme bir izi azaltırken genellikle başka bir izi büyütür, ve savunma bağımsız katmanlar tuttuğu sürece tek bir baypas hepsini birden kör edemez. "Telemetri çeşitliliği" ilkesi burada da geçerlidir. Sömürü-geliştirme tarafıyla bağ: [[win-exploit-dev]].</p>
+
+<h3>10. Azaltmalar ve platformlar arası karşılaştırma</h3>
+<p>Tespit tek savunma değildir; Windows bazı enjeksiyon sınıflarını <i>önleyici</i> olarak da kesebilir. Bunlar süreç başına ayarlanan "process mitigation policy" bayraklarıdır:</p>
+<div class="deflist">
+<div><dt>CIG — Code Integrity Guard</dt><dd>Sürece yalnızca Microsoft tarafından (veya izin verilen imzalayanlarca) imzalanmış imajların yüklenmesine izin verir. İmzasız bir DLL\'in LoadLibrary ile yüklenmesini engeller — DLL injection ve side-loading yüzeyini daraltır ([[win-process]]).</dd></div>
+<div><dt>ACG — Arbitrary Code Guard</dt><dd>Sürecin çalıştırılabilir belleği değiştirmesini ya da veri belleğini çalıştırılabilir yapmasını yasaklar (RW→RX geçişini engeller, RWX\'e izin vermez). Reflective loading ve shellcode gibi <i>dinamik kod</i> tekniklerini doğrudan keser. Tarayıcılar ve sertleştirilmiş uygulamalar bunu açar.</dd></div>
+<div><dt>Binary signature policy + PPL</dt><dd>İmzasız DLL yüklemeyi bloklamak ve yüksek değerli süreçleri (lsass, anti-malware) PPL ile korumak, cross-process yazma/enjeksiyon kapısını yükseltir. BYOVD gibi çekirdek yolları bunu hâlâ aşabilir — kesin sınır değil, maliyet yükseltmesidir ([[win-integrity]], [[win-defense]]).</dd></div>
+<div><dt>ASR kuralları</dt><dd>Saldırı yüzeyi azaltma kuralları, sık kötüye kullanılan davranışları (ör. Office\'in alt süreç/enjeksiyon davranışı) politikayla engelleyebilir.</dd></div>
+</div>
+<p>Platformlar arası resim tanıdık: fikir üç dünyada da aynı — başka bir sürecin adres uzayına kod koymak — ama kapılar farklıdır. macOS\'ta Mach <b>task port</b> dizisi (<code>task_for_pid</code> → <code>mach_vm_write</code> → <code>thread_create_running</code>) Windows\'un remote-thread üçlüsünün birebir karşılığıdır; ama Apple imza zorlamasını (hardened runtime, library validation) kullanarak birçok vektörü <i>önleyici</i> kapatır, böylece iş tespitten önce engellemeye kayar ([[macos-injection]]). Windows tarihsel olarak <i>tespit</i> ağırlıklıdır (EDR: callback, ETW-TI, bellek tarama) ve CIG/ACG ile son yıllarda önleyici tarafı güçlendirmiştir. İki felsefe de aynı yerde buluşur: hiçbir önleme bir çekirdek zafiyetine karşı tam değildir, bu yüzden davranış görünürlüğü her zaman gereklidir. Dinamik analiz izi: [[malware-dynamic]].</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir enjeksiyonun tespit zinciri (API adımı → sensör)',
+    html: '<p class="prose">Lab\'daki klasik dizinin <i>savunma tarafını</i> açalım. Aşağıdaki zincir bir injector değildir: her halka, saldırganın bir API adımını ve o adımın çekirdekte hangi callback\'i veya ETW olayını tetiklediğini — yani EDR\'ın ne gördüğünü — gösterir. Katmanlar bağımsızdır: üstteki kullanıcı-modu hook körleştirilse bile alttaki çekirdek sensörü olayı yine görür ([[win-callbacks]], [[malware-edr]]).</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">OpenProcess → handle</span><span class="where">sensör: ObRegisterCallbacks</span><p>Saldırgan hedefe VM_WRITE/CREATE_THREAD erişimli handle ister. Kayıtlı object callback, handle açma anında bu erişim maskesini görür ve (örn. lsass gibi korunan bir süreç için) kısabilir. İlk sinyal: "kim, hangi hassas sürece, hangi hakla handle istedi?"</p></div></li>' +
+      '<li class="boundary"><div>sınır · kullanıcı-modu çağrı → çekirdek telemetrisi</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">VirtualAllocEx / NtAllocateVirtualMemory</span><span class="where">sensör: ETW-TI (ayırma)</span><p>Hedefte uzak bellek ayrılır. ETW Threat-Intelligence sağlayıcısı cross-process ayırmayı çekirdekten raporlayabilir. Henüz tek başına kesin değil; bağlam için saklanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">WriteProcessMemory / NtWriteVirtualMemory</span><span class="where">sensör: ETW-TI + davranış korelasyonu</span><p>Başka sürecin belleğine içerik yazılır. "Ayırma + aynı hedefe yazma" ikilisi, korelasyon motorunda skoru belirgin yükseltir — cross-process yazma nadirdir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NtProtectVirtualMemory (RW→RX)</span><span class="where">sensör: ETW-TI (protection-change)</span><p>Yazılan bölge çalıştırılabilir yapılır. Reflective/manual-mapping image-load olayını atlasa bile bu protection-change\'i kolayca atlayamaz; "önce yaz, sonra çalıştırılabilir yap" deseni burada görünür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CreateRemoteThread / NtCreateThreadEx</span><span class="where">sensör: PsSetCreateThreadNotifyRoutine</span><p>Hedefte yürütme başlar. Çekirdek thread doğumunu bildirir; kaynak≠hedef ve/veya başlangıç adresi modülsüz (unbacked) ise, bu klasik injection imzasıdır. Çoğu kuralın tetiklendiği an.</p></div></li>' +
+      '<li class="boundary"><div>çekirdek olayları → EDR ajanı (PPL) → korelasyon</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">korelasyon + ATT&CK eşleme</span><span class="where">EDR motoru</span><p>Ayırma + cross-process yazma + protection-change + modülsüz uzak thread, aynı süreç soyu içinde birleşir; risk skoru eşiği aşar ve olay <a class="fn" href="https://attack.mitre.org/techniques/T1055/" target="_blank" rel="noopener">T1055 Process Injection</a> tekniğine eşlenir. Yanıt (sonlandır/izole) politikaya bağlanır.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Dikkat: bir üst katmanı (ör. kullanıcı-modu ntdll hook\'u) atlamak, alttaki çekirdek sensörlerini kör etmez. Zincirin dayanıklılığı bu bağımsızlıktan gelir — modülün tek cümlelik özeti budur.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (Windows · salt-gözlem, savunmacı gözüyle)',
+    items: [
+      { h3: '1. Bir sürecin yüklü modüllerini listele', p: 'Windows · PowerShell. Meşru yürütülebilir kod modüllere (image-backed) dayanır. Bir sürecin yüklü modül listesini gör — enjekte edilmiş reflective kod bu listede görünmez, çünkü loader ona hiç giriş eklememiştir (§6). Bu, "beklenen modüller bunlar" temelini kurar.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: 'Get-Process -Id $PID -Module | Select-Object ModuleName, FileName -First 6', pre: '<span class="c">PS&gt;</span> Get-Process -Id $PID -Module |\n     Select ModuleName,FileName -First 6\n\nModuleName     FileName\n----------     --------\npowershell.exe C:\\Windows\\...\\powershell.exe\nntdll.dll      C:\\Windows\\System32\\ntdll.dll\nkernel32.dll   C:\\Windows\\System32\\kernel32.dll\nkernelbase.dll C:\\Windows\\System32\\KernelBase.dll\n<span class="c"># hepsi diskteki bir dosyaya dayanır (image-backed)</span>' }] },
+      { h3: '2. Thread\'lerin başlangıç adreslerini oku', p: 'Windows · PowerShell. Her thread bir ETHREAD\'tir ve bir başlangıç adresi taşır (§8). Meşru thread\'ler bir modül aralığından başlar; modülsüz (unbacked) bir başlangıç adresi enjeksiyon şüphesidir. Burada yalnızca kendi sürecinin thread\'lerini salt-gözlemle incele.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: '(Get-Process -Id $PID).Threads | Select-Object Id, StartAddress, ThreadState -First 5', pre: '<span class="c">PS&gt;</span> (Get-Process -Id $PID).Threads |\n     Select Id,StartAddress,ThreadState -First 5\n\n   Id  StartAddress      ThreadState\n   --  ------------      -----------\n 6120  140697... (ntdll)  Wait\n 6124  140697... (ntdll)  Wait\n<span class="c"># savunma sorusu: bir başlangıç adresi HİÇBİR</span>\n<span class="c"># yüklü modül aralığına düşmüyor mu? → şüpheli</span>' }] },
+      { h3: '3. Process Explorer: bellek ve thread incelemesi', p: 'Windows · Sysinternals Process Explorer (salt-gözlem). Bir sürecin Properties penceresinde Threads sekmesi her thread\'in Start Address\'ini "modül!fonksiyon" olarak ya da çıplak adres olarak gösterir — çıplak (modülsüz) adres bir enjeksiyon işaretidir. Alt panelde (Ctrl+H) açık handle\'lar, Ctrl+D ile DLL listesi görülür.',
+        shells: [{ label: 'not (Windows) · gözlem adımları', copy: '# Process Explorer > sürece sağ tık > Properties > Threads', pre: '<span class="c">#</span> Properties &gt; Threads: her thread\'in Start Address\'i\n<span class="c">#</span>   modül!fonksiyon  → image-backed (normal)\n<span class="c">#</span>   0x1f2a0000       → modülsüz (şüpheli, incele)\n<span class="c">#</span> Ctrl+D: yüklü DLL\'ler · Ctrl+H: açık handle\'lar\n<span class="c">#</span> yalnızca GÖZLEM — hiçbir şey değiştirme' }] },
+      { h3: '4. VMMap: image-backed olmayan yürütülebilir bellek', p: 'Windows · Sysinternals VMMap (salt-gözlem). VMMap bir sürecin bölgelerini Image / Mapped / Private olarak ayırır ve her birinin korumasını (RW/RX/RWX) gösterir. Savunmacı sorusu: "Private + Executable (özellikle RWX) bir bölge var mı?" — floating code bu kategoride görünür (§8).',
+        shells: [{ label: 'not (Windows) · gözlem adımları', copy: '# VMMap > süreç seç > tür/koruma sütunlarını incele', pre: '<span class="c">#</span> VMMap kategori sütunu:\n<span class="c">#</span>   Image    → bir EXE/DLL\'e dayanır (beklenen kod)\n<span class="c">#</span>   Private  → hiçbir dosyaya dayanmaz\n<span class="c">#</span> savunma sorusu: Private + Execute/RWX bölge?\n<span class="c">#</span>   → unbacked yürütülebilir bellek adayı' }] },
+      { h3: '5. Sysmon ile enjeksiyon telemetrisi', p: 'Windows · Sysmon (ücretsiz, Sysinternals). Sysmon EDR benzeri olayları Event Log\'a yazar; injection için en ilgili olanlar: ID 8 (CreateRemoteThread), ID 10 (ProcessAccess — örn. lsass handle talebi), ID 25 (process tampering/hollowing göstergesi). Bu, callback telemetrisinin açık bir tadımıdır ([[malware-edr]]).',
+        shells: [{ label: 'not (Windows) · olay kimlikleri', copy: '# Event Viewer > ...\\Sysmon\\Operational', pre: '<span class="c">#</span> ID 8  = CreateRemoteThread (uzak thread → injection habercisi)\n<span class="c">#</span> ID 10 = ProcessAccess (hangi süreç hangi sürece erişti)\n<span class="c">#</span> ID 25 = ProcessTampering (hollowing/herpaderping işareti)\n<span class="c">#</span> her olay: SourceImage → TargetImage eşlemesini oku' }] },
+      { h3: '6. Bir tekniği ATT&CK ile eşle', p: 'Tarayıcı. Katalogdaki her tekniği (CRT, APC, thread hijacking, hollowing, reflective) MITRE alt-tekniğiyle eşle ve "bu hangi sensörde görünür?" sorusunu düşün. Taksonomiyi tespit haritasına çevirmek, savunma tasarımının özüdür.',
+        shells: [{ label: 'tarayıcı', copy: 'https://attack.mitre.org/techniques/T1055/', pre: '<span class="c">#</span> T1055.001 DLL injection   → image-load + modülsüz thread\n<span class="c">#</span> T1055.003 thread hijack    → SetThreadContext izi\n<span class="c">#</span> T1055.004 APC              → beklenmeyen APC\n<span class="c">#</span> T1055.012 hollowing        → image mismatch\n<span class="c">#</span> T1620     reflective load   → unbacked exec + protection-change' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Klasik uzak-thread DLL injection\'da "modülsüz (unbacked) thread" neden güçlü bir tespit sinyalidir?', opts: ['Thread çok CPU kullandığı için', 'Yeni thread\'in başlangıç adresi diskteki hiçbir yüklü modüle ait olmadığı için', 'Thread\'in adı boş olduğu için'], answer: 'Yeni thread\'in başlangıç adresi diskteki hiçbir yüklü modüle ait olmadığı için',
+        ok: 'Doğru. Meşru kod yüklü modüllerden çalışır; modülsüz bellekten başlayan bir thread, enjekte edilmiş kodun klasik izidir — PsSetCreateThreadNotifyRoutine bu başlangıcı görür.', no: 'İpucu: meşru thread\'ler nereden başlar — modüllerden mi, yoksa serbest bellekten mi?' },
+      { q: 'Process injection genellikle ne tür bir "kusuru" kullanır?', opts: ['Bir bellek güvenliği zafiyetini (UAF/overflow)', 'Meşru API\'lerin kötü niyetli bir diziliş halinde kullanılmasını', 'Bir şifreleme hatasını'], answer: 'Meşru API\'lerin kötü niyetli bir diziliş halinde kullanılmasını',
+        ok: 'Doğru. Bu yüzden çözüm bir yama değil, davranışsal görünürlüktür; VirtualAllocEx/WriteProcessMemory API\'lerinin kendisi meşrudur — sorun dizilişleridir.', no: 'İpucu: bu API\'ler meşrudur; sorun hangi sırada ve hangi bağlamda çağrıldıklarıdır.' },
+      { q: 'Reflective (manual mapping) DLL loading, LoadLibrary tabanlı injection\'a göre hangi izi ortadan kaldırır — ve bunun karşılığında hangi iz belirir?', opts: ['Hiçbir iz bırakmaz, tamamen görünmezdir', 'Image-load olayını ortadan kaldırır; karşılığında unbacked yürütülebilir bellek + protection-change izi belirir', 'Yalnızca ağ trafiği bırakır'], answer: 'Image-load olayını ortadan kaldırır; karşılığında unbacked yürütülebilir bellek + protection-change izi belirir',
+        ok: 'Doğru. Loader devrede olmadığı için image-load (PsSetLoadImageNotifyRoutine) tetiklenmez, ama kod disk dosyasına dayanmayan yürütülebilir bellekte durur ve çalıştırılabilir yapılması ETW-TI protection-change\'i tetikler. Bir iz kapanırken diğeri açılır.', no: 'İpucu: LoadLibrary çağrılmazsa "modül yüklendi" olayı olmaz — ama kod nerede durur ve nasıl çalıştırılabilir yapılır?' },
+      { q: 'Process hollowing\'de (RunPE) savunmanın en güçlü sinyali hangisidir?', opts: ['Sürecin çok bellek kullanması', 'Diskteki imzalı imaj ile bellekteki kod sayfalarının uyuşmaması (image mismatch)', 'Sürecin adının uzun olması'], answer: 'Diskteki imzalı imaj ile bellekteki kod sayfalarının uyuşmaması (image mismatch)',
+        ok: 'Doğru. Hollowing meşru bir süreci askıda başlatıp imajını değiştirir; süreç adı/yolu meşru görünse de bellekteki kod diskteki imzalı içerikle eşleşmez. Askıda-başlatma + cross-process yazma dizisi de ek sinyaldir.', no: 'İpucu: süreç meşru görünür ama içindeki kod değişmiştir — tarayıcı neyi neyle karşılaştırır?' },
+      { q: 'Saldırgan kullanıcı-modu ntdll hook\'larını atlayıp doğrudan syscall yaparsa EDR injection\'a tamamen kör mü kalır?', opts: ['Evet, tüm görünürlük kaybolur', 'Hayır; syscall çekirdeğe iner ve orada kernel callback\'ler ile ETW-TI olayı yine görebilir — telemetri çeşitliliği tam bunun için vardır', 'Hayır, çünkü doğrudan syscall imkansızdır'], answer: 'Hayır; syscall çekirdeğe iner ve orada kernel callback\'ler ile ETW-TI olayı yine görebilir — telemetri çeşitliliği tam bunun için vardır',
+        ok: 'Doğru. Kullanıcı-modu hook körleştirmek görünürlüğü azaltır, sıfırlamaz: uzak thread ve bellek-koruma olayları çekirdekten hâlâ raporlanabilir. Bu yüzden olgun savunma görünürlüğü çekirdeğe demirler.', no: 'İpucu: syscall sonunda nereye gider ve orada hangi bağımsız sensörler vardır?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Windows Modül 12', title: 'Kernel bütünlük korumaları', desc: 'PatchGuard, DSE, PPL, VBS/HVCI: çekirdeğin ve EDR\'ın kendi sensörlerini koruyan katmanlar — enjeksiyonu önleyen ve telemetriyi güvence altına alan taban.' },
+  sources: [
+    { href: 'https://attack.mitre.org/techniques/T1055/', text: 'MITRE ATT&CK — T1055: Process Injection', note: 'teknik taksonomisi ve alt-teknikler' },
+    { href: 'https://attack.mitre.org/techniques/T1620/', text: 'MITRE ATT&CK — T1620: Reflective Code Loading', note: 'image-load\'suz yükleme' },
+    { href: 'https://nostarch.com/evading-edr', text: 'Matt Hand — Evading EDR (No Starch)', note: 'sensör-merkezli bakış (paraphrase)' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createremotethread', text: 'Microsoft Learn — CreateRemoteThread', note: 'uzak thread API tanımı' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualallocex', text: 'Microsoft Learn — VirtualAllocEx', note: 'uzak bellek ayırma' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/procthread/process-security-and-access-rights', text: 'Microsoft Learn — Process erişim hakları', note: 'OpenProcess sınırları' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secbp/process-mitigation-policy', text: 'Microsoft Learn — Process Mitigation Policy (CIG/ACG)', note: 'önleyici azaltmalar' },
+    { href: 'https://learn.microsoft.com/en-us/sysinternals/downloads/sysmon', text: 'Sysinternals — Sysmon', note: 'ID 8/10/25 enjeksiyon telemetrisi' },
+    { href: 'https://www.elastic.co/security-labs', text: 'Elastic Security Labs', note: 'bellek-içi tespit araştırması (kavramsal)' }
+  ],
+  pageTitle: 'Process injection teknikleri (kavramsal)'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

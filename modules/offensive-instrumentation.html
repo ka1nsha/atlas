@@ -8,7 +8,21 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: trambolin (trampoline) hook şeridi — linux-vm .bitstrip'ten uyarlandı */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; align-content: start; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .arrow { align-self: center; font-family: var(--f-mono); font-size: 14px; color: var(--muted); padding: 0 2px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -16,12 +30,12 @@ var MODULE = {
   crumbs: 'ofansif › dinamik enstrümantasyon › modül 13',
   eyebrow: 'Ofansif izlek · Modül 13 · Dinamik enstrümantasyon',
   titleHTML: 'Çalışan koda müdahale: <code>dynamic instrumentation</code>',
-  lede: 'Bir uygulama çalışırken içine girip bir fonksiyonu yakalamak (hook), argümanlarını okumak, dönüş değerini gözlemlemek — kaynak kod olmadan. Bu modül, güvenlik testinin en güçlü aracı olan dinamik enstrümantasyonun nasıl çalıştığını ve bir uygulamanın buna karşı kendini nasıl savunduğunu kavramsal olarak anlatır.',
-  meta: ['~20 dk', 'ön koşul: tersine mühendislik temeli', 'bağlam: iOS / Android / native'],
-  ethic: '<b>İlke.</b> Dinamik enstrümantasyon meşru bir güvenlik testi, hata ayıklama ve uyumluluk aracıdır. Bu modül yalnızca mekanizmayı ve savunma tarafını kavramsal olarak anlatır; çalışır bir bypass script\'i içermez. Tüm çalışma <b>kendine ait ya da açık izinli (yetkili) hedeflerde</b> yapılır.',
+  lede: 'Bir uygulama çalışırken içine girip bir fonksiyonu yakalamak (hook), argümanlarını okumak, dönüş değerini gözlemlemek — kaynak kod olmadan. Bu modül, güvenlik testinin en güçlü araçlarından biri olan dinamik enstrümantasyonun — fonksiyon kancalamadan (hooking) dinamik ikili enstrümantasyona (DBI: Frida, DynamoRIO, Intel Pin, Valgrind, QEMU) kadar — nasıl çalıştığını, bir sürece nasıl tutunduğunu ve bir uygulamanın buna karşı kendini nasıl savunduğunu kavramsal olarak, araç belgeleri seviyesinde anlatır.',
+  meta: ['~30 dk', 'ön koşul: tersine mühendislik temeli, süreç/bellek', 'bağlam: Linux · Android · iOS · native', 'derinlik: araç belgeleri + deney'],
+  ethic: '<b>İlke.</b> Dinamik enstrümantasyon meşru bir güvenlik testi, hata ayıklama ve uyumluluk aracıdır. Bu modül yalnızca mekanizmayı ve savunma tarafını kavramsal olarak anlatır; çalışır bir bypass script\'i içermez. Tüm gözlem ve kancalar yalnızca <b>kendine ait ya da açık izinli (yetkili) hedeflerde</b> yapılır. Kapsam dışı: telif/DRM kırma, lisans koruması atlatma ve silahlandırılmış kancalar. Burada bir programın <em>davranışını nasıl gözlemleyeceğini</em> öğrenirsin; bir korumayı <em>nasıl kıracağını</em> değil.',
   intuition: {
     paras: [
-      'Statik analiz bir ikiliyi çalıştırmadan okur; ama bazı şeyler ancak program koşarken belli olur: şifresi çözülmüş bir değer, bir sunucudan gelen yanıt, bir dalın gerçekte hangi yöne gittiği. İşte <strong>dynamic instrumentation</strong> (dinamik enstrümantasyon) tam da bunun için vardır — çalışan bir sürecin davranışını canlı gözlemlemek ve gerekirse değiştirmek.',
+      'Statik analiz bir ikiliyi çalıştırmadan okur; ama bazı şeyler ancak program koşarken belli olur: şifresi çözülmüş bir değer, bir sunucudan gelen yanıt, bir dalın gerçekte hangi yöne gittiği. İşte <strong>dynamic instrumentation</strong> (dinamik enstrümantasyon) tam da bunun için vardır — çalışan bir sürecin davranışını canlı gözlemlemek ve gerekirse değiştirmek. Statik tersine mühendislik tarafı [[offensive-re]] ve [[reverse-static]], debugger\'ın perde arkası ise [[reverse-dynamic]] modüllerindedir; bu modül o resmin <em>canlı müdahale</em> katmanıdır.',
       'Temel fikir şudur: hedef sürecin içine küçük bir kod parçası (ve çoğu zaman bir script motoru) yerleştirilir. Bu parça, ilgilenilen fonksiyonun girişine bir <strong>hook</strong> (kanca) takar. Fonksiyon her çağrıldığında önce senin kodun çalışır: argümanları okur, loglar, isterse dönüş değerini gözler. Kaynak kod gerekmez; bu yüzden kapalı kaynak uygulamaları anlamakta çok güçlüdür.'
     ],
     ideas: [
@@ -87,65 +101,182 @@ var MODULE = {
   },
   deepDive: {
     heading: 'Derinlemesine: çalışan koda müdahalenin mekaniği',
-    html: `<p class="lead">Dinamik enstrümantasyon (dynamic instrumentation), çalışan bir sürecin davranışını — kaynak kod olmadan — gözlemlemeyi ve değiştirmeyi sağlayan tekniktir. Mobil güvenlik testinin merkezinde durur: bir uygulamanın gerçekte ne yaptığını, ağ katmanının altında, çalışma anında görürsün. Bu bölüm Frida'nın resmî belgelerine dayanır ve mekanizmayı kavramsal anlatır; amaç bir koruma kırma tarifi değil, çalışma-anı davranışını denetleyebilme becerisidir.</p>
+    html: `<p class="lead">Dinamik enstrümantasyon (dynamic instrumentation), çalışan bir sürecin davranışını — kaynak kod olmadan — gözlemlemeyi ve değiştirmeyi sağlayan tekniktir. Mobil ve native güvenlik testinin merkezinde durur: bir uygulamanın gerçekte ne yaptığını, ağ katmanının altında, çalışma anında görürsün. Bu bölüm, fonksiyon kancalamadan (hooking) dinamik ikili enstrümantasyona (DBI) kadar olan yelpazeyi — kod-cache modelini, trambolin kancayı, Frida'nın iç yapısını, ptrace/attach mekaniğini ve savunma tarafını — araç belgeleri seviyesinde kavramsal olarak açar. Amaç bir koruma kırma tarifi değil, çalışma-anı davranışını denetleyebilme becerisidir; her şey kendi ya da izinli hedef üzerinde.</p>
 
 <h3>1. Enstrümantasyon nedir, neden "dinamik"?</h3>
-<p>Statik analiz ikiliyi çalıştırmadan okur (bir önceki modül). Ama şifre çözülmüş değerler, sunucu yanıtları ve koşullu dalların gerçek sonucu ancak program koşarken belli olur. Dinamik enstrümantasyon bu boşluğu doldurur: hedef sürecin içine küçük bir ajan yerleştirip canlı gözlem yapar. En yaygın araç olan Frida kendini tek cümlede şöyle tanımlar.</p>
+<p>Statik analiz ikiliyi çalıştırmadan okur (bir fotoğraf): hangi fonksiyonlar var, hangi dallar mümkün. Ama şifre çözülmüş değerler, sunucu yanıtları, bir anahtarın bellekteki hâli ve koşullu dalların gerçek sonucu ancak program koşarken belli olur (bir film). Dinamik enstrümantasyon bu boşluğu doldurur: hedef sürecin içine küçük bir ajan yerleştirip canlı gözlem yapar. Zafiyet avında statik "ne olabilir"i daraltır, dinamik "ne oldu"yu kanıtlar — ikisi bir döngü kurar ([[offensive-re]]). En yaygın araç olan Frida kendini tek cümlede şöyle tanımlar.</p>
 <div class="manpage src-docs"><div class="ref">Frida · docs</div><p class="orig">a dynamic code instrumentation toolkit — Greasemonkey for native apps.</p><p>Frida bir dynamic code instrumentation araç takımıdır; belgeler onu "native uygulamalar için Greasemonkey" diye tanımlar. Yani tarayıcıda bir sayfaya kullanıcı script'i enjekte etmek gibi, çalışan bir uygulamaya da küçük script'ler enjekte edip davranışını gözlemleyip yönlendirebilirsin — kaynak kod gerekmeden.</p></div>
+<p>Enstrümantasyonu bir <strong>spektrum</strong> olarak düşün: bir ucunda ucuz, dışarıdan gözlem (<code>strace</code>/<code>ltrace</code> syscall/kütüphane sınırını izler); ortada fonksiyon kancalama (belli bir fonksiyonu yakala); diğer ucunda <strong>dinamik ikili enstrümantasyon (DBI)</strong> — her komutu/temel bloğu gözleyebilecek kadar ince taneli, ama en pahalı. Doğru aracı seçmek, istediğin granülerlik ile kabul edebileceğin yavaşlama arasındaki dengedir (başlık 10).</p>
 
-<h3>2. Mimari: hedefe bir script motoru enjekte etmek</h3>
-<p>Frida'nın çekirdeği native koddur ve hedef sürece bir JavaScript motoru yerleştirir; senin script'in o motorda, hedefin bellek alanına tam erişimle çalışır. Belgelerin kendi ifadesi bunu nettir.</p>
+<h3>2. Dinamik ikili enstrümantasyon (DBI): kod-cache ve JIT modeli</h3>
+<p>Fonksiyon kancalama belli noktalara dokunur; bazen istediğin şey <em>her</em> komutu görmektir — hangi kod yolları yürüdü, bir değer nereye aktı, hangi branch alındı. İşte <strong>DBI (dynamic binary instrumentation)</strong>: motor, hedefin makine kodunu çalışırken yeniden yazar/yeniden derler (JIT) ve araya analiz geri-çağrıları (callback) ekler. Bunu doğrudan orijinal kod üzerinde değil, bir <strong>code cache</strong> (kod önbelleği) üzerinde yapar.</p>
+<p>Model şöyle işler: motor hedefin kodunu <em>temel blok (basic block)</em> granülerliğinde okur, araya kendi enstrümantasyonunu dokuyarak yeni bir sürüm üretir ve bu sürümü kod önbelleğine yazar; artık orijinal yerine önbellekteki enstrümante sürüm çalışır. Bir blok ilk görüldüğünde çevrilir (çevirme maliyeti bir kerelik), sonraki geçişlerde önbellekten çalışır. Başlıca motorlar ve dayandıkları fikir:</p>
+<div class="deflist">
+<div><dt>DynamoRIO</dt><dd>Açık kaynak DBI çatısı. Uygulama kodunu temel blok temel blok code cache'e kopyalayıp oradan çalıştırır; "client" adı verilen eklentilerin her komut/blok/dal için callback eklemesine izin verir. Kapsam (coverage) ölçen <code>drcov</code> client'ı bunun klasik örneğidir.</dd></div>
+<div><dt>Intel Pin</dt><dd>Intel'in DBI çatısı; "Pintool" adlı eklentilerle JIT ile araya kod enjekte eder. Komut, iz (trace), rutin ve imaj düzeyinde enstrümantasyon noktaları sunar — mimari araştırması, profil çıkarma ve taint izleme için yaygın.</dd></div>
+<div><dt>Valgrind (çekirdeği)</dt><dd>DBI'ın "ağır ama derin" ucu: kodu bir ara temsile (VEX IR) çözer, enstrümante eder ve yeniden sentezler (disassemble-and-resynthesize). Memcheck gibi araçlar bunun üstünde gölge-bellek (shadow memory) ile her baytın tanımlı/tanımsızlığını izler. Fidelite yüksek, yavaşlama büyüktür (tipik 10–50×).</dd></div>
+<div><dt>QEMU TCG</dt><dd>QEMU'nun Tiny Code Generator'ı konuk komutları ana makine komutlarına dinamik çevirir (dynamic binary translation). <code>qemu-user</code> modu farklı bir mimarinin (ör. ARM) ikilisini x86 üzerinde çalıştırır; enstrümantasyon ve fuzzing (ör. AFL++ QEMU modu) bu çeviri katmanına kanca koyar.</dd></div>
+</div>
+<p>DBI'ın gücü şudur: debugger "durdur-bak-devam et" ritmindeyken DBI "akışı hiç durdurmadan araya gir" mantığındadır — milyonlarca olayı (her blok, her komut) düşük birim maliyetiyle toplayabilir. Bedeli, çeviri + önbellek yönetimi + enjekte edilen callback'lerin toplam yükü ve bellek ayak izidir. Bu yüzden DBI, kapsam toplama ve taint izleme gibi "çok sayıda küçük olay" işlerinde debugger'a göre açık ara üstündür.</p>
+
+<h3>3. Fonksiyon kancalama (hooking): temel ilkel</h3>
+<p>Enstrümantasyonun kalbi <strong>hook</strong>'tur: bir fonksiyonun giriş noktasını kendi işleyicine (handler) yönlendirmek, gözlemini yapıp (isteğe bağlı) orijinali çağırmak. Bunu kurmanın birkaç yolu vardır ve hangisinin kullanıldığını bilmek, hem analizi hem savunma tarafını anlamayı sağlar:</p>
+<div class="deflist">
+<div><dt>Inline hook / trambolin (trampoline)</dt><dd>En güçlü ve en yaygın native teknik: fonksiyonun ilk baytlarını (prolog) bir atlama komutuyla (<code>jmp handler</code>) <strong>üzerine yazarsın</strong>. Ezilen orijinal baytlar bir <em>trambolin</em>e kaydedilir; trambolin, orijinal prologu çalıştırıp fonksiyonun geri kalanına geri atlar. Böylece hem araya girer hem orijinali koruyabilirsin. Her mimaride (x86/ARM) çalışır ama kod belleğini değiştirir — tespit edilebilir.</dd></div>
+<div><dt>PLT/GOT hook</dt><dd>Dinamik bağlı ELF'lerde dış fonksiyon çağrıları <strong>GOT (Global Offset Table)</strong> içindeki bir işaretçi üzerinden gider. O işaretçiyi kendi fonksiyonunla değiştirmek, fonksiyonun kodunu hiç dokunmadan tüm çağrıları yönlendirir. Fonksiyon gövdesini kirletmez; yalnızca <em>dışarıdan</em> yapılan çağrıları yakalar (modül-içi doğrudan çağrıları değil).</dd></div>
+<div><dt>Import-table hook</dt><dd>Aynı fikrin Windows PE karşılığı: <strong>IAT (Import Address Table)</strong> girişlerini değiştirmek. Bir sürecin ithal ettiği API'lerin (ör. <code>CreateFileW</code>) adres tablosuna yazarak çağrıları sarar — enjeksiyon tekniklerinin klasik ortağı ([[win-injection]]).</dd></div>
+<div><dt>Breakpoint tabanlı (debugger)</dt><dd>Fonksiyon girişine bir yazılım breakpoint'i (x86'da <code>0xCC</code>/INT3) koyup her tetiklenişte debugger'da işini görmek. Esnek ve her yere konabilir ama her vuruş bir çekirdek–debugger gidiş-gelişi demektir (yavaş) ve belleği değiştirir. Ayrıntısı [[reverse-dynamic]]'te.</dd></div>
+</div>
+<p>Bir trambolin kancanın anatomisi — fonksiyon girişinden handler'a, oradan trambolin aracılığıyla orijinal gövdeye ve geri handler'a akış:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">fonksiyon girişi (hooklu)</span><span class="nm">E9 &lt;rel32&gt; → jmp handler</span></div>
+  <span class="arrow">→</span>
+  <div class="bitcell sec"><span class="r">handler · onEnter</span><span class="nm">argümanları oku / logla</span></div>
+  <span class="arrow">→</span>
+  <div class="bitcell wide"><span class="r">trambolin (trampoline)</span><span class="nm">kaydedilen orijinal prolog + jmp geri</span></div>
+  <span class="arrow">→</span>
+  <div class="bitcell ok"><span class="r">orijinal gövde</span><span class="nm">fonksiyon normal çalışır</span></div>
+  <span class="arrow">→</span>
+  <div class="bitcell sec"><span class="r">handler · onLeave</span><span class="nm">dönüş değerini gözle</span></div>
+  <span class="legend">Trambolin hook: ilk baytlar bir jmp ile ezilir (mavi); çağrı handler'a sapar (kırmızı), argümanlar okunur; trambolin ezilen orijinal baytları + geri jmp ile orijinal gövdeyi (yeşil) çalıştırır; dönüşte onLeave sonucu gözler. Orijinal davranış korunur, araya yalnızca gözlem girer.</span>
+</div>
+<p>Frida'nın <code>Interceptor.attach</code>'ı kavramsal olarak bu trambolin modelini kullanır (mimariye göre inline redirect); <code>Interceptor.replace</code> ise fonksiyonu tümüyle kendi uygulamanla değiştirir ve istersen orijinali ayrı bir çağrılabilir olarak saklar.</p>
+
+<h3>4. Frida: gum motoru ve enjekte edilen JS runtime</h3>
+<p>Frida'nın çekirdeği native koddur (<strong>frida-gum</strong> / "Gum" kütüphanesi) ve hedef sürece bir JavaScript motoru yerleştirir; senin script'in o motorda, hedefin bellek alanına tam erişimle çalışır. Belgelerin kendi ifadesi bunu nettir.</p>
 <div class="manpage src-docs"><div class="ref">Frida · docs</div><p class="orig">Frida's core is written in C and injects QuickJS into the target processes, where your JS gets executed with full access to memory, hooking functions...</p><p>Frida'nın çekirdeği C ile yazılmıştır ve hedef süreçlere QuickJS (bir JavaScript motoru) enjekte eder; JS kodun orada, belleğe tam erişimle ve fonksiyonları hook'layarak çalışır. Script ile ana tarafın arasında çift yönlü bir iletişim kanalı (bi-directional channel) vardır — gözlem sonuçları dışarı, komutlar içeri akar.</p></div>
+<p>Frida'nın JS API'si birkaç temel yapı taşına dayanır; hepsi aynı Gum motorunun üstünde durur:</p>
 <div class="deflist">
-<div><dt>frida-server</dt><dd>Jailbreak'li/root'lu bir cihazda arka planda çalışan ajan; dışarıdan (USB/ağ) gelen enstrümantasyon isteklerini karşılar. Cihazın tümünde süreçlere bağlanabilir.</dd></div>
-<div><dt>Frida Gadget</dt><dd>Jailbreak gerektirmeyen senaryoda uygulamanın içine gömülen paylaşımlı kütüphane. Ajanı sürecin kendisiyle birlikte taşır — test edilebilir yapılar için.</dd></div>
-<div><dt>QuickJS motoru</dt><dd>Hedefe enjekte edilen küçük JS motoru. Script'in burada çalışır; <code>Module</code>, <code>Interceptor</code>, <code>Memory</code> gibi API'lerle belleği ve fonksiyonları ele alır.</dd></div>
+<div><dt>Module.getExportByName(modül, isim)</dt><dd>Bir sembolün (ör. <code>open</code>, <code>objc_msgSend</code>) bellekteki adresini export/import tablosundan çözer; modül <code>null</code> ise tüm yüklü modüllerde arar. Enstrümantasyonun ilk adımı: "neyi kancalayacağım?" sorusunun adrese çevrilmesi.</dd></div>
+<div><dt>Interceptor.attach(adres, {onEnter, onLeave})</dt><dd>Bir fonksiyonun giriş/çıkışına kanca koyar: <code>onEnter</code> argümanları çalışmadan önce, <code>onLeave</code> dönüş değerini sonra verir (ve değiştirilmesine izin verir). Native hook'un yüksek seviyeli yüzü.</dd></div>
+<div><dt>Interceptor.replace(adres, yeniFonksiyon)</dt><dd>Fonksiyonu tümüyle kendi uygulamanla değiştirir; orijinali bir <code>NativeFunction</code> olarak saklayıp içeriden çağırabilirsin. "Sar ve yönlendir" deseninin net biçimi.</dd></div>
+<div><dt>Stalker</dt><dd>Komut/temel-blok düzeyinde iz sürme motoru: <span class="mono">Stalker.follow(threadId)</span> bir thread'in çalıştırdığı her bloğu izler. Frida'nın DBI tarafı budur — kapsam (coverage) çıkarmak ve hangi yolların yürüdüğünü görmek için ([[offensive-fuzzing]]).</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">Frida · JavaScript API</div><p class="orig">Interceptor.attach(target, callbacks): intercept calls to function at target.</p><p><code>Interceptor.attach</code>, <code>target</code> adresindeki fonksiyona yapılan çağrıları yakalar (intercept eder). <strong>Hooking</strong> belirli bir fonksiyona odaklanır; <strong>tracing</strong> ise hangi fonksiyonların hangi sırayla çağrıldığını geniş ölçekte dökerek davranışın haritasını çıkarır (<code>frida-trace</code> bunu otomatikler).</p></div>
+<p>Frida'nın iki çalışma modu vardır. <strong>Enjekte mod</strong>: root'lu/jailbreak'li bir cihazda <code>frida-server</code> ajanı arka planda çalışır ve dışarıdan (USB/ağ) gelen isteklerle süreçlere bağlanır. <strong>Gömülü (Gadget) mod</strong>: jailbreak gerektirmeyen senaryoda <strong>Frida Gadget</strong> paylaşımlı kütüphanesi uygulamanın içine gömülür ve ajanı sürecin kendisiyle taşır — kendi test yapılarında kullanışlıdır. Frida çok-platformludur (Linux, Windows, macOS, Android, iOS) ve yönetilen runtime köprüleri sunar: iOS'ta <code>ObjC</code> köprüsüyle bir metodun IMP'sini sarmak ([[macos-objc-re]]), Android'de <code>Java</code> köprüsüyle bir sınıf metodunu kancalamak ([[reverse-mobile]], [[offensive-mobile-app]]) mümkündür.</p>
+
+<h3>5. Neden yönetilen runtime'lar enstrümantasyona açık?</h3>
+<p>iOS'un Objective-C/Swift ve Android'in Java/Kotlin runtime'ları, çalışma anında zengin <strong>metadata</strong> taşır: sınıf adları, metod imzaları, metod tabloları. Objective-C'nin mesajlaşma modeli (<code>objc_msgSend</code>) ve ART'ın metod çözümü, bir metodu adıyla bulup araya girmeyi kolaylaştırır — native, sembolü silinmiş (stripped) C koduna göre çok daha şeffaftır. Bu, native kancalamadan (trambolin, GOT) farklı bir ilkeldir: isme dayalı dağıtım tablosunu değiştirmek.</p>
+<div class="deflist">
+<div><dt>Objective-C / Swift</dt><dd>Dinamik mesajlaşma ve runtime introspection sayesinde sınıf/metod adları çalışırken erişilebilir; metod yer değiştirme (swizzling: <code>method_exchangeImplementations</code>) zaten dilin bir özelliğidir. Mekaniğin tamamı [[macos-objc-re]]'de.</dd></div>
+<div><dt>Java / Kotlin (ART)</dt><dd>Yönetilen metodlar ART içinde çözülür; metod tabloları üzerinden hook takmak yapısal olarak mümkündür. Bu yüzden Android enstrümantasyonu da olgun araçlara sahiptir (Frida Java köprüsü, Xposed/LSPosed benzeri çerçeveler).</dd></div>
 </div>
 
-<h3>3. Hooking ve tracing: iki temel işlem</h3>
-<p>Enstrümantasyonun kalbi <strong>hook</strong>'tur: bir fonksiyonun giriş/çıkışına kendi kodunu iliştirmek. Frida'da bunu <code>Interceptor</code> yapar; API referansı işlevini tek satırda özetler.</p>
-<div class="manpage src-docs"><div class="ref">Frida · JavaScript API</div><p class="orig">Interceptor.attach(target, callbacks): intercept calls to function at target.</p><p><code>Interceptor.attach</code>, <code>target</code> adresindeki fonksiyona yapılan çağrıları yakalar (intercept eder). <code>onEnter</code> ile argümanları fonksiyon çalışmadan önce, <code>onLeave</code> ile dönüş değerini sonra okursun. <strong>Hooking</strong> belirli bir fonksiyona odaklanır; <strong>tracing</strong> ise hangi fonksiyonların hangi sırayla çağrıldığını geniş ölçekte dökerek davranışın haritasını çıkarır.</p></div>
-<p>Daha düşük seviyede, Frida'nın <code>Stalker</code> API'si bir iş parçacığını (thread) komut komut izleyebilir: <span class="mono">Stalker.follow(threadId)</span> "belirtilen thread'i izlemeye başlar". Bu, hangi kod yollarının gerçekte yürüdüğünü komut düzeyinde görmeyi sağlar — kapsam (coverage) tabanlı analiz ve fuzzing ile doğrudan bağlanır.</p>
-
-<h3>4. Neden yönetilen runtime'lar enstrümantasyona açık?</h3>
-<p>iOS'un Objective-C/Swift ve Android'in Java/Kotlin runtime'ları, çalışma anında zengin <strong>metadata</strong> taşır: sınıf adları, metod imzaları, metod tabloları. Objective-C'nin mesajlaşma modeli (<code>objc_msgSend</code>) ve ART'ın metod çözümü, bir metodu adıyla bulup araya girmeyi kolaylaştırır — native, sembolü silinmiş (stripped) C koduna göre çok daha şeffaftır.</p>
+<h3>6. Kullanım alanları: gözlemden kapsam toplamaya</h3>
+<p>Enstrümantasyonun meşru kullanım yelpazesi geniştir; hepsi "çalışan programı anlamak ve test etmek" ekseninde döner:</p>
 <div class="deflist">
-<div><dt>Objective-C / Swift</dt><dd>Dinamik mesajlaşma ve runtime introspection sayesinde sınıf/metod adları çalışırken erişilebilir; metod yer değiştirme (swizzling) zaten dilin bir özelliğidir.</dd></div>
-<div><dt>Java / Kotlin (ART)</dt><dd>Yönetilen metodlar ART içinde çözülür; metod tabloları üzerinden hook takmak yapısal olarak mümkündür. Bu yüzden Android enstrümantasyonu da olgun araçlara sahiptir.</dd></div>
+<div><dt>API/çağrı izleme (tracing)</dt><dd>Hangi fonksiyonun hangi argümanla çağrıldığını dökmek. Bir uygulamanın hangi dosyaya/sokete dokunduğunu, hangi kripto fonksiyonunu hangi anahtarla çağırdığını saniyeler içinde gösterir — davranış haritası.</dd></div>
+<div><dt>Argüman/dönüş loglama</dt><dd>Bir sink'e (ör. <code>memcpy</code>) giren boyutu ya da bir doğrulama fonksiyonunun gerçek dönüşünü canlı okumak. Zafiyet avında statik hipotezi doğrular ([[offensive-re]], [[offensive-bugclasses]]).</dd></div>
+<div><dt>Analiz için davranış yamalama</dt><dd>Bir kod yolunu kapalı hâlde incelemek için bir dalı geçici değiştirmek (yalnızca kendi/izinli hedefte, analiz amaçlı). Bu, bir korumayı silahlandırmak değil, bir davranışı izole edip anlamaktır.</dd></div>
+<div><dt>Hata enjeksiyonu (fault injection)</dt><dd>Bir çağrının bilerek hata döndürmesini sağlayıp programın hatalı yollarını (error handling) test etmek — sağlamlık (robustness) testinin klasik yöntemi.</dd></div>
+<div><dt>Fuzzing için kapsam toplama</dt><dd>DBI (DynamoRIO <code>drcov</code>, Frida Stalker, Pin) hangi temel blokların yürüdüğünü ölçer; fuzzer bu geri bildirimle yeni yollara yönelir. Kapsam-güdümlü fuzzing'in kalbidir ([[offensive-fuzzing]]).</dd></div>
 </div>
+<p><strong>Savunma dersi.</strong> Enstrümantasyonun en çarpıcı gösterdiği şey, <em>istemci (client) tarafındaki kontrollerin kırılganlığıdır</em>: bir "premium mı?", "jailbreak var mı?", "lisans geçerli mi?" kontrolü istemcide çalışıyorsa, o kararı veren fonksiyon bir kancayla gözlenebilir ve (yetkili testte) değiştirilebilir. Çıkarım saldırgan için değil savunan içindir: <strong>kritik kararlar sunucuda doğrulanmalı</strong>, istemci kontrolü yalnızca ek sürtünme katmanı olarak görülmelidir.</p>
 
-<h3>5. Savunma tarafı: tespit bir duvar değil, yavaşlatıcıdır</h3>
-<p>Uygulama bu müdahaleye karşı savunmasız değildir. Tipik önlemler: kendi kod bölgelerinin <strong>integrity check</strong>'i (checksum değişti mi — hook iz bırakır), bilinen enstrümantasyon araçlarının izlerini arama (yüklü kütüphane adları, açık portlar, bellekteki imzalar) ve anti-debug kontrolleri. Bunların hepsi saldırganın maliyetini artırır. Ama güvenlik mühendisliğinin değişmez ilkesi burada da geçerlidir: istemci (client) tarafında çalışan hiçbir kontrol mutlak değildir, çünkü enstrümantasyon tam da o kontrolü çalıştıran ortama müdahale edebilir. Bu yüzden client-side tespit <strong>defense in depth</strong>'in bir katmanıdır — asıl güven sunucu tarafı doğrulamasında ve en baştan hassas mantığı istemciye koymamakta olmalıdır.</p>
-<p>Savunmacı için dersin özü nettir: enstrümantasyonu imkânsız kılamazsın, ama pahalı ve gürültülü kılabilirsin; kritik kararları (yetki, ödeme, lisans) yalnızca istemciye bırakmazsın. Enstrümantasyon tespiti, jailbreak/root tespitiyle (sonraki modül) birlikte katmanlı bir caydırıcılık oluşturur.</p>`
+<h3>7. ptrace ve işletim sistemi mekaniği: bağlanma nasıl olur?</h3>
+<p>Bir ajanı hedef sürece koymak ve belleğini okuyup yazmak işletim sisteminin iznini gerektirir. Bu, enstrümantasyonun görünmeyen alt katmanıdır:</p>
+<div class="deflist">
+<div><dt>Linux / Android · ptrace</dt><dd>Bir sürecin başka bir süreci gözlemesi ve kontrol etmesi <code>ptrace</code> ile olur: <code>PTRACE_ATTACH</code>/<code>SEIZE</code> ile bağlan, register/bellek oku-yaz, durdur-devam ettir. Frida Linux/Android'de ajanını enjekte etmek için tipik olarak ptrace kullanır. Bir süreç aynı anda yalnızca <em>tek</em> bir tracer'a sahip olabilir — anti-debug'ın dayanağı budur. Tüm perde arkası (INT3, single-step, Yama <code>ptrace_scope</code>) [[reverse-dynamic]]'te.</dd></div>
+<div><dt>macOS / iOS · task_for_pid</dt><dd>Apple'da başka bir sürecin belleğine erişmenin anahtarı, o sürecin <strong>Mach task port</strong>'unu almaktır: <code>task_for_pid</code> bu portu döndürür ve <code>mach_vm_read/write</code> ile adres uzayına erişim sağlar. Ancak bu güçlü yetenek <strong>sıkı kısıtlıdır</strong>: kök/özel yetki (entitlement) ve kod imzası gerektirir; bu yüzden iOS'ta enstrümantasyon çoğu zaman jailbreak ister. Enjeksiyon mekaniği [[macos-injection]]'da.</dd></div>
+</div>
+<p>İki durumda da ilişki bir <strong>tracer–tracee</strong> (izleyen–izlenen) ilişkisidir: izleyen, izlenenin yürütmesini durdurabilir, belleğini okuyup yazabilir. DBI motorları (DynamoRIO/Pin) ise farklı bir yol izler — hedefi <em>kendi içinden</em> çalıştırırlar (ajan süreçle aynı adres uzayındadır), bu yüzden her olay için çekirdek sınırını geçmezler; hız farkının bir kaynağı budur.</p>
+
+<h3>8. Anti-enstrümantasyon ve anti-debug: kedi-fare (savunma çerçevesi)</h3>
+<p>Uygulama bu müdahaleye karşı savunmasız değildir. Analistin işi bu kontrolleri <em>tanımak</em>, savunanın işi onları <em>katmanlamak</em>tır. Başlıca teknikler ve neden çalıştıkları:</p>
+<div class="deflist">
+<div><dt>Frida tespiti — iz tarama</dt><dd>Uygulama kendi adres haritasında (<code>/proc/self/maps</code>) ya da yüklü modüllerde "frida"/"gum"/"gadget" dizelerini, Frida'nın tipik thread adlarını (<code>gmain</code>, <code>gum-js-loop</code>) veya bellekteki trambolin/breakpoint izlerini arar. Enjekte edilen ajan bir iz bırakır; tarama bu izi yakalar.</dd></div>
+<div><dt>Frida tespiti — port/handshake</dt><dd><code>frida-server</code> varsayılan olarak bilinen bir portu (27042) dinler; uygulama bu porta bağlanmayı ya da Frida'nın D-Bus benzeri el sıkışmasını deneyerek bir ajanın varlığını yoklayabilir.</dd></div>
+<div><dt>ptrace self-attach</dt><dd>Program kendi kendine <code>ptrace(PTRACE_TRACEME)</code> çağırır; tek tracer slotu dolduğu için sonradan bağlanmak isteyen araç <code>EPERM</code> alır. Ayrıca <code>/proc/self/status</code>'taki <code>TracerPid</code> alanını okuyarak izlenip izlenmediğini doğrudan görebilir.</dd></div>
+<div><dt>Bütünlük (integrity) kontrolü</dt><dd>Program kendi kod baytlarının checksum'unu hesaplar: inline hook/0xCC belleği değiştirdiği için checksum tutmaz. Bu yüzden analist belleği kirletmeyen yöntemlere (donanım breakpoint, GOT hook, DBI) geçer.</dd></div>
+<div><dt>Zamanlama (timing) kontrolü</dt><dd>İki nokta arasında <code>rdtsc</code>/yüksek çözünürlüklü saat ile geçen süreyi ölçmek: enstrümante ya da adımlanan kod ölçülebilir derecede yavaşlar. Eşik aşılırsa "izleniyorum" sonucu çıkarılır.</dd></div>
+</div>
+<p>Bu bir <strong>kedi-fare oyunudur</strong>: her tespit için bir karşı-hamle (ajanı gizleyen, iz silen, saati sahtekleyen), her karşı-hamle için yeni bir tespit vardır. Güvenlik mühendisliğinin değişmez ilkesi burada da geçerlidir: istemcide çalışan hiçbir kontrol mutlak değildir, çünkü enstrümantasyon tam da o kontrolü çalıştıran ortama müdahale edebilir. Client-side tespit <strong>defense in depth</strong>'in bir katmanıdır — asıl güven sunucu doğrulamasında ve en baştan hassas mantığı istemciye koymamakta olmalıdır. Bu kontrollerin jailbreak/root tespitiyle nasıl birleştiği [[offensive-jbdetect]]'te derinleşir.</p>
+
+<h3>9. Emülasyon tabanlı yaklaşım: Unicorn ve QEMU</h3>
+<p>Bazen kodu <em>hedef süreçte</em> değil, tümüyle izole bir ortamda çalıştırmak istersin: bir şifre çözme rutinini, bir doğrulama fonksiyonunu ya da zararlı bir kod parçasını, gerçek sistemi etkilemeden "tüpte" yürütmek. Bu, <strong>emülasyon</strong>dur:</p>
+<div class="deflist">
+<div><dt>Unicorn Engine</dt><dd>QEMU'nun CPU çekirdeğinden türetilmiş, hafif bir <strong>CPU emülatörü çatısı</strong> (işletim sistemi/çevre birimleri olmadan, yalnızca komut yürütme). Belleği kendin kurar, register'ları ayarlar, bir kod bloğunu çalıştırır ve sonucu okursun; Python/C gibi dillerden API'si vardır. Bir fonksiyonu bağlamından koparıp "ne yapıyor?" diye sormanın temiz yolu.</dd></div>
+<div><dt>QEMU (full/user)</dt><dd>Tam sistem emülasyonu bir makineyi (farklı mimari dâhil) baştan sona taklit eder; <code>qemu-user</code> tek bir ikiliyi konak çekirdeğiyle çalıştırır. Dinamik ikili çeviri (TCG) katmanı, enstrümantasyon ve mimariler-arası fuzzing için bir kanca noktasıdır.</dd></div>
+</div>
+<p>Emülasyonun kazancı tam <strong>izolasyon ve kontrol</strong>dür (zararlı kod gerçek sisteme dokunmaz; her register/bellek gözlenebilir); bedeli <strong>fidelite</strong>dir: emüle ortam gerçek sistemin tüm ayrıntılarını (syscall'lar, çevre birimleri, zamanlama) taşımaz, bu yüzden bazı kodlar emülatörde gerçekteki gibi davranmaz — ve bazı zararlılar tam da bunu tespit için kullanır.</p>
+
+<h3>10. Performans ve fidelite: hangi aracı ne zaman?</h3>
+<p>Tüm bu yelpaze tek bir eksende sıralanır: <strong>granülerlik/fidelite ↔ performans</strong>. Ne kadar ince taneli gözlem istersen (her komut, her bayt), o kadar yavaşlarsın; ne kadar dıştan bakarsan (yalnızca syscall sınırı), o kadar ucuzdur ama o kadar az görürsün.</p>
+<div class="deflist">
+<div><dt>Ucuz, dıştan</dt><dd><code>strace</code>/<code>ltrace</code>: syscall/kütüphane sınırını izler, kurulumu yok denecek kadar basit; ama fonksiyon-içi mantığı görmez. Birkaç kat yavaşlama.</dd></div>
+<div><dt>Hedefli hook</dt><dd>Frida <code>Interceptor</code>: belli fonksiyonlarda düşük yük, zengin bağlam (argüman/dönüş, bellek). Yalnızca kancaladığın yerde maliyet. Mobil analizin ana aracı.</dd></div>
+<div><dt>İnce taneli DBI</dt><dd>Pin/DynamoRIO/Stalker: her blok/komut gözlenebilir (kapsam, taint), ama ciddi yavaşlama ve bellek yükü. "Çok sayıda küçük olay" işleri için.</dd></div>
+<div><dt>Derin ama en ağır</dt><dd>Valgrind: gölge-bellekle her baytın durumu; en yüksek fidelite, en büyük yavaşlama (10–50×). Üretim yükünde değil, teşhiste kullanılır.</dd></div>
+</div>
+<p>Pratik kural: önce en ucuz araçla (strace/ltrace) davranışı kabaca çıkar, sonra hedefli hook'la (Frida) belli fonksiyonları canlı incele, yalnızca gerektiğinde (kapsam, taint) ağır DBI'a geç. Enstrümantasyon tersine mühendislikle (statik harita) ve fuzzing ile (kapsam geri bildirimi) birlikte, bir güvenlik araştırmacısının temel döngüsünü kurar: statik analiz hedefi bulur ([[offensive-re]]), enstrümantasyon canlı doğrular, DBI kapsamı ölçer ([[offensive-fuzzing]]).</p>`
   },
   underHood: {
-    heading: 'Enstrümantasyon araç kutusu',
-    html: '<p class="prose">Dinamik enstrümantasyon tek araçla değil, bir yelpazeyle yapılır. Hepsi çalışan koda farklı seviyelerden dokunur; meşru kullanımları test, hata ayıklama ve uyumluluktur.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Araç / API</th><th>Seviye</th><th>Ne yapar</th></tr></thead><tbody>' +
-      '<tr><td>Frida <code>Interceptor</code></td><td>Fonksiyon</td><td>Giriş/çıkış hook, argüman ve dönüş gözlemi</td></tr>' +
-      '<tr><td>Frida <code>Stalker</code></td><td>Komut</td><td>Thread\'i komut komut izleme, kod kapsamı</td></tr>' +
-      '<tr><td>frida-trace</td><td>Akış</td><td>Çağrı akışını otomatik izleme (tracing)</td></tr>' +
-      '<tr><td>gdb / lldb</td><td>Süreç</td><td>Breakpoint, register/bellek inceleme</td></tr>' +
-      '<tr><td>ltrace / strace</td><td>Sınır</td><td>Kütüphane ve sistem çağrısı izleme</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Enstrümantasyon, tersine mühendislikle (statik harita) ve fuzzing ile (kapsam geri bildirimi) birlikte kullanılır: statik analiz hedefi bulur, enstrümantasyon canlı doğrular, Stalker kapsamı ölçer. Bu üçlü, bir güvenlik araştırmacısının temel döngüsüdür.</p>'
+    heading: 'Kaputun altında: bir kancanın (hook) kurulma zinciri',
+    html: '<p class="prose">Lab\'da "script yükle → fonksiyonu çöz → hook tak → çağrıyı yakala" dedik; gerçek bir inline/trambolin hook, süreç sınırından fonksiyon prologuna kadar inen bir zincirdir. Frida\'nın <code>Interceptor.attach(Module.getExportByName(null,"open"), …)</code> çağrısının perde arkasındaki tipik yol (native, Linux/Android):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">1 · Süreçe bağlan / ajanı enjekte et</span><span class="where">ptrace (Linux/Android) · task_for_pid (macOS)</span><p>Enstrümantasyon aracı hedefe tutunur: Linux/Android\'de <code>ptrace</code> ile ajan kütüphanesi (frida-agent) sürece enjekte edilir; macOS\'ta Mach task port alınır. Artık ajan, hedefin adres uzayında çalışmaktadır.</p></div></li>' +
+      '<li class="boundary"><div>süreç sınırı · dışarıdaki araç → hedefin adres uzayı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">2 · Sembolü adrese çöz</span><span class="where">Module.getExportByName → export/import tablosu</span><p><code>"open"</code> gibi bir ad, yüklü modüllerin export tablosundan (ELF <code>.dynsym</code>) bellekteki gerçek adrese çevrilir. Yönetilen runtime\'da (Obj-C/Java) bu, metod tablolarından okunur. "Neyi kancalayacağım?" → somut bir adres.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">3 · Prologu yedekle + trambolin kur (replace/trampoline)</span><span class="where">frida-gum · code patch</span><p>Fonksiyonun ilk baytları (prolog) okunup bir <em>trambolin</em>e kaydedilir; sayfa geçici yazılabilir yapılıp girişe <code>jmp handler</code> yazılır. Trambolin, kaydedilen orijinal baytları + fonksiyonun devamına geri atlamayı içerir. (RX sayfaya yazmak için izinler geçici gevşetilir — kod imzası sıkı platformlarda zorluğun kaynağı burasıdır.)</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">4 · Araya gir (intercept · onEnter)</span><span class="where">handler · argüman okuma</span><p>Fonksiyon her çağrıldığında girişteki <code>jmp</code> handler\'a sapar. Çağrı sözleşmesine göre argümanlar (register/stack) okunur, loglanır — orijinal kod henüz çalışmadan. Gözlem burada yapılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">5 · Orijinali çağır (trambolin → gövde → onLeave)</span><span class="where">trampoline → orijinal → dönüş</span><p>Handler, trambolin üzerinden orijinal prologu + fonksiyonun geri kalanını çalıştırır (davranış korunur). Dönüşte <code>onLeave</code> dönüş değerini gözler (ve izinli testte değiştirebilir). Kanca tamamlanır; akış çağırana döner.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Dikkat: zincir bir <strong>yönlendirme (redirect) + geri kazanım (trampoline)</strong> ikilisidir. Hook, orijinal baytları ezer ama onları trambolinde saklayarak "araya gir ama akışı bozma" sözünü tutar. Breakpoint tabanlı hook ([[reverse-dynamic]]) aynı amacı INT3 + single-step ile, DBI (DynamoRIO/Pin) ise kodu hiç yerinde değiştirmeden bir <em>code cache</em>\'e kopyalayıp enstrümante ederek sağlar — üç yol, aynı "araya girme" hedefi. Hepsi okunabilir (decrypted) kod ve yazılabilir kod sayfası gerektirir.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (Linux; yalnızca kendi/izinli ikililer)',
+    items: [
+      { h3: '1. strace: hangi syscall\'lar çağrılıyor?', p: 'En ucuz, en dıştan enstrümantasyon: strace perde arkasında ptrace (ya da seccomp-BPF) ile programın sistem çağrılarını ve argüman/dönüşlerini döker. "Program hangi dosyaya/sokete dokunuyor?" sorusunu saniyeler içinde yanıtlar. Linux\'ta doğrulanabilir.',
+        shells: [
+          { label: 'terminal', copy: 'strace -f -e trace=open,openat,read,write ls', pre: '<span class="c">$</span> strace -f -e trace=open,openat,read,write ls' },
+          { label: 'terminal · beklenen çıktı (temsilî; makineye göre değişir)', copy: '', pre: 'openat(AT_FDCWD, <span class="g">"/etc/ld.so.cache"</span>, O_RDONLY|O_CLOEXEC) = 3\nopenat(AT_FDCWD, <span class="g">"/lib/x86_64-linux-gnu/libc.so.6"</span>, O_RDONLY|O_CLOEXEC) = 3\nread(3, <span class="g">"\\177ELF..."</span>, 832)            = 832\n...\nwrite(1, <span class="g">"Belgeler  indirilenler\\n"</span>, 22) = 22\n+++ exited with 0 +++\n<span class="c"># her satır bir syscall: ad(argümanlar) = dönüş. Satırlar sisteme göre değişir.</span>' }
+        ] },
+      { h3: '2. ltrace: hangi kütüphane fonksiyonları?', p: 'ltrace syscall yerine libc/kütüphane çağrılarını (strcmp, malloc, getenv…) argümanlarıyla gösterir; bir doğrulamanın hangi değerle çağrıldığını tek bakışta verir. Not: birçok dağıtımda varsayılan kurulu değildir ve statik bağlı ikililerde çalışmaz.',
+        shells: [
+          { label: 'terminal', copy: 'ltrace -e strcmp+strlen ./re_demo DENEME-KEY', pre: '<span class="c">$</span> ltrace -e strcmp+strlen ./re_demo DENEME-KEY\n<span class="c"># yoksa: sudo apt install ltrace  (ya da dnf/pacman)</span>' },
+          { label: 'terminal · beklenen çıktı (temsilî; makineye göre değişir)', copy: '', pre: 'strlen(<span class="g">"DENEME-KEY"</span>)                    = 10\n<span class="hi">strcmp</span>(<span class="g">"DENEME-KEY"</span>, <span class="g">"ATLAS-2026"</span>)     = -1\nputs(<span class="g">"gecersiz anahtar"</span>)             = 17\n+++ exited (status 1) +++\n<span class="c"># source → sink akışı görünür: girdi doğrudan strcmp\'ye sabit anahtarla gidiyor</span>' }
+        ] },
+      { h3: '3. Frida: bir fonksiyonu GÖZLEMLE (kavramsal, analiz amaçlı)', p: 'Aşağıdaki iskelet libc open() çağrılarını loglar — silahlandırılmış bir hook değil, hangi dosyanın hangi bayrakla açıldığını GÖZLEMLEME örneğidir. Davranışı değiştirmez. Yalnızca kendi/izinli süreçte. Frida Linux\'ta pip ile kurulabilir (pip install frida-tools).',
+        shells: [
+          { label: 'gozlem_open.js · Frida (kavramsal; GÖZLEM)', copy: 'var openPtr = Module.getExportByName(null, "open");\nInterceptor.attach(openPtr, {\n  onEnter: function (args) {\n    this.path = args[0].readUtf8String();   // 1. argüman: yol\n    this.flags = args[1].toInt32();          // 2. argüman: bayraklar\n  },\n  onLeave: function (retval) {\n    // yalnizca gozlem; retval degistirilmiyor\n    console.log("[open] " + this.path + " flags=" + this.flags + " -> fd=" + retval.toInt32());\n  }\n});', pre: '<span class="c">// gozlem_open.js — open() cagrilarini loglar (GOZLEM; davranis degismez)</span>\n<span class="y">var</span> openPtr = Module.getExportByName(<span class="y">null</span>, <span class="g">"open"</span>);\nInterceptor.attach(openPtr, {\n  onEnter: <span class="y">function</span> (args) {\n    <span class="y">this</span>.path  = args[<span class="y">0</span>].readUtf8String();   <span class="c">// 1. arg: yol</span>\n    <span class="y">this</span>.flags = args[<span class="y">1</span>].toInt32();          <span class="c">// 2. arg: bayraklar</span>\n  },\n  onLeave: <span class="y">function</span> (retval) {\n    <span class="c">// yalnizca gozlem; retval degistirilmiyor</span>\n    console.log(<span class="g">"[open] "</span> + <span class="y">this</span>.path + <span class="g">" -> fd="</span> + retval.toInt32());\n  }\n});' },
+          { label: 'terminal · beklenen çıktı (temsilî; makineye göre değişir)', copy: 'frida -f /bin/cat -l gozlem_open.js -- /etc/hostname', pre: '<span class="c">$</span> frida -f /bin/cat -l gozlem_open.js -- /etc/hostname\n[open] /etc/ld.so.cache -> fd=3\n[open] /lib/x86_64-linux-gnu/libc.so.6 -> fd=3\n[open] <span class="hi">/etc/hostname</span> -> fd=3\n<span class="c"># libc open() araya alinan hook ile gozlemlendi; cat normal calisti</span>' }
+        ] },
+      { h3: '4. DynamoRIO drcov: kod kapsamını (coverage) ölç', p: 'DBI\'ın klasik işi: hangi temel blokların çalıştığını saymak. drrun, drcov client\'ıyla hedefi code cache üzerinden çalıştırıp bir kapsam dosyası üretir (Lighthouse gibi araçlarla IDA/Ghidra\'da görüntülenir). Fuzzing geri bildiriminin temeli budur. DynamoRIO sürümünü indirip (release) çalıştır.',
+        shells: [
+          { label: 'terminal', copy: 'drrun -t drcov -- /bin/ls /tmp', pre: '<span class="c">$</span> drrun -t drcov -- /bin/ls /tmp' },
+          { label: 'terminal · beklenen çıktı (temsilî; makineye göre değişir)', copy: '', pre: 'Belgeler  indirilenler  ...\n<span class="c"># ls normal calisti; drcov arka planda her blogu kaydetti</span>\n<span class="c">$</span> ls drcov.*.log\n<span class="hi">drcov.ls.12345.0000.proc.log</span>\n<span class="c"># bu dosya calisan temel bloklarin kapsamini tutar</span>\n<span class="c"># → fuzzer/Lighthouse bununla "nereye ulasildi" haritasini cikarir</span>' }
+        ] }
+    ]
   },
   quiz: {
     questions: [
       { q: 'Dinamik enstrümantasyonun statik analize göre temel avantajı nedir?', opts: ['Kaynak kod gerektirir', 'Çalışma anındaki gerçek değerleri ve gidilen yolu gösterir', 'Her zaman daha hızlıdır'], answer: 'Çalışma anındaki gerçek değerleri ve gidilen yolu gösterir',
         ok: 'Doğru. Şifre çözülmüş değerler, sunucu yanıtları ve bir dalın gerçek sonucu ancak program koşarken görünür — enstrümantasyon bunu canlı yakalar.', no: 'İpucu: statik "ne olabilir"i, dinamik neyi gösterir?' },
-      { q: 'Frida hedef sürece ne enjekte ederek script\'ini çalıştırır?', opts: ['Bir çekirdek modülü', 'Bir JavaScript motoru (QuickJS)', 'Yeni bir işletim sistemi'], answer: 'Bir JavaScript motoru (QuickJS)',
-        ok: 'Doğru. Frida\'nın C çekirdeği hedefe QuickJS enjekte eder; JS script\'in orada, belleğe tam erişimle çalışır.', no: 'İpucu: belgeler "injects QuickJS into the target processes" diyor.' },
+      { q: 'Bir inline/trambolin (trampoline) hook temelde ne yapar?', opts: ['Fonksiyonu diskten siler', 'Fonksiyonun ilk baytlarını bir jmp ile ezer, ezilen orijinal baytları bir trambolinde saklar ve araya handler koyar', 'Yalnızca syscall\'ları sayar'], answer: 'Fonksiyonun ilk baytlarını bir jmp ile ezer, ezilen orijinal baytları bir trambolinde saklar ve araya handler koyar',
+        ok: 'Doğru. Giriş handler\'a saparken trambolin orijinal prologu + geri jmp ile gövdeyi çalıştırır; böylece araya girilir ama davranış korunur. Kod belleğini değiştirdiği için tespit edilebilir.', no: 'İpucu: prolog ezilir ama orijinal baytlar nereye kaydedilir?' },
+      { q: 'DBI (DynamoRIO/Pin) debugger breakpoint\'inden hız açısından neden üstündür?', opts: ['Çekirdek kullanmadığı için', 'Kodu bir code cache\'e kopyalayıp enstrümante eder ve süreç içinde çalıştırır; her olayda çekirdek–tracer gidiş-gelişi yoktur', 'Daha az bellek kullandığı için'], answer: 'Kodu bir code cache\'e kopyalayıp enstrümante eder ve süreç içinde çalıştırır; her olayda çekirdek–tracer gidiş-gelişi yoktur',
+        ok: 'Doğru. Debugger her durakta çekirdek sınırını geçer; DBI akışı durdurmadan, süreç içinde milyonlarca olayı toplar — kapsam/taint için bu yüzden uygundur.', no: 'İpucu: breakpoint her vuruşta kime gidip geliyor?' },
+      { q: 'Frida hedef sürece ne enjekte ederek script\'ini çalıştırır?', opts: ['Bir çekirdek modülü', 'Bir JavaScript motoru (QuickJS), gum çekirdeği üzerinden', 'Yeni bir işletim sistemi'], answer: 'Bir JavaScript motoru (QuickJS), gum çekirdeği üzerinden',
+        ok: 'Doğru. Frida\'nın C çekirdeği (gum) hedefe QuickJS enjekte eder; JS script\'in orada, belleğe tam erişimle çalışır.', no: 'İpucu: belgeler "injects QuickJS into the target processes" diyor.' },
       { q: 'İstemci (client) tarafı enstrümantasyon tespiti neden mutlak bir savunma değildir?', opts: ['Çünkü çok yavaştır', 'Çünkü enstrümantasyon, tespiti çalıştıran ortamın kendisine müdahale edebilir', 'Çünkü yasal değildir'], answer: 'Çünkü enstrümantasyon, tespiti çalıştıran ortamın kendisine müdahale edebilir',
         ok: 'Doğru. Kontrol, müdahale edilebilen aynı ortamda çalışır; bu yüzden tespit bir yavaşlatıcıdır. Asıl güven sunucu doğrulamasında olmalıdır.', no: 'İpucu: kontrolü kim çalıştırıyor ve o ortama kim erişebiliyor?' }
     ]
   },
-  next: { eyebrow: 'Sıradaki · Ofansif izlek', title: 'Jailbreak / root tespiti ve bypass kavramları', desc: 'Enstrümantasyonun en çok karşılaştığı savunma: cihazın güven durumunu kontrol etmek. Tespit yöntemleri ve neden bunlar bir kedi-fare oyunudur.', href: 'offensive-jbdetect.html' },
+  next: { eyebrow: 'Sıradaki · Ofansif izlek', title: 'Jailbreak / root tespiti ve bypass kavramları', desc: 'Enstrümantasyonun en çok karşılaştığı savunma: cihazın güven durumunu kontrol etmek. Tespit yöntemleri ve neden bunlar bir kedi-fare oyunudur ([[offensive-jbdetect]]).', href: 'offensive-jbdetect.html' },
   sources: [
-    { href: 'https://frida.re/docs/home/', text: 'Frida · Dökümantasyon', note: 'dinamik enstrümantasyon araç takımı' },
-    { href: 'https://frida.re/docs/javascript-api/', text: 'Frida · JavaScript API', note: 'Interceptor, Stalker' },
-    { href: 'https://academy.8ksec.io/course/practical-mobile-application-exploitation', text: '8kSec · Practical Mobile Application Exploitation', note: 'Frida hooking/tracing' },
-    { href: 'https://www.xintra.org/courses/2-ios-reversing-exploitation-arm64', text: 'Xintra · iOS Reversing & Exploitation ARM64', note: 'anti-debug / instrumentation' }
+    { href: 'https://frida.re/docs/home/', text: 'Frida · Dökümantasyon', note: 'dinamik enstrümantasyon araç takımı (birincil)' },
+    { href: 'https://frida.re/docs/javascript-api/', text: 'Frida · JavaScript API', note: 'Interceptor, Stalker, Module' },
+    { href: 'https://frida.re/docs/stalker/', text: 'Frida · Stalker', note: 'komut/blok izleme, kapsam' },
+    { href: 'https://frida.re/docs/gadget/', text: 'Frida · Gadget', note: 'jailbreak\'siz gömülü mod' },
+    { href: 'https://dynamorio.org/', text: 'DynamoRIO', note: 'DBI çatısı, code cache, drcov' },
+    { href: 'https://software.intel.com/content/www/us/en/develop/articles/pin-a-dynamic-binary-instrumentation-tool.html', text: 'Intel Pin', note: 'Pintool, JIT enstrümantasyon' },
+    { href: 'https://valgrind.org/docs/manual/manual-core.html', text: 'Valgrind · core', note: 'D&R, VEX IR, gölge-bellek' },
+    { href: 'https://www.qemu.org/docs/master/devel/tcg.html', text: 'QEMU · TCG', note: 'dinamik ikili çeviri' },
+    { href: 'https://www.unicorn-engine.org/', text: 'Unicorn Engine', note: 'CPU emülatör çatısı' },
+    { href: 'https://man7.org/linux/man-pages/man2/ptrace.2.html', text: 'man 2 ptrace', note: 'attach/tracee mekaniği' },
+    { href: 'https://nostarch.com/binaryanalysis', text: 'Andriesse — Practical Binary Analysis', note: 'DBI / taint (kitap, paraphrase)' },
+    { href: 'https://academy.8ksec.io/course/practical-mobile-application-exploitation', text: '8kSec · Practical Mobile Application Exploitation', note: 'Frida hooking/tracing (kurs)' },
+    { href: 'https://www.xintra.org/courses/2-ios-reversing-exploitation-arm64', text: 'Xintra · iOS Reversing & Exploitation ARM64', note: 'anti-debug / instrumentation (kurs)' }
   ],
   pageTitle: 'Dinamik Enstrümantasyon'
 };

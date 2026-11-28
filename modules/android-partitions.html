@@ -21,8 +21,19 @@
 .slot.bad b { color: var(--bad); text-decoration: line-through; }
 .slot .pill { font-family: var(--f-mono); font-size: 10px; font-weight: 700; justify-self: start; padding: 1px 6px; border-radius: 999px; background: var(--sunk); color: var(--muted); }
 .slot.active .pill { background: var(--track); color: #fff; }
+/* bölüm/super/verity şeridi */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok2 { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok2 .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -31,7 +42,7 @@ var MODULE = {
   eyebrow: 'Modül 2 · Android · Depolama',
   titleHTML: 'Android diski nasıl böler ve güvenle günceller?',
   lede: 'Bir Android cihazının deposu tek bir dosya sistemi değil, görevlere ayrılmış bölümlerdir (partition). Bu modülde bölüm düzenini, iki slotlu (A/B) kesintisiz güncellemeyi ve dinamik bölümleri adım adım göreceksin.',
-  meta: ['~12 dk', 'ön koşul: dosya sistemi kavramı', 'bağlam: AOSP'],
+  meta: ['~25 dk', 'ön koşul: dosya sistemi kavramı', 'bağlam: AOSP', 'derinlik: AOSP + Levin + cihaz deneyi'],
   intuition: {
     paras: [
       'Masaüstü Linux\'ta genelde tek bir kök dosya sistemi (root filesystem) vardır. Android ise depoyu görevlerine göre ayrı bölümlere ayırır: çekirdek <code>boot</code>\'ta, salt okunur sistem <code>system</code>\'da, üretici kodu <code>vendor</code>\'da, kullanıcı verisi <code>data</code>\'da. Bu ayrım hem güvenlik (sistem bölümü salt okunurdur, değiştirilemez) hem de güncelleme kolaylığı sağlar.',
@@ -125,64 +136,118 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: bölümler, slot'lar ve modüler güncelleme",
-    html: `<p class="lead">Bir Android cihazının depolaması, her biri belirli bir işe sahip partition'lara bölünür. Ama modern Android, bu statik düzeni A/B slot'lar, dynamic partitions ve APEX ile esnek, güvenli güncellenebilir bir sisteme dönüştürdü. Bu bölüm, bir OTA'nın cihazı neden bozmadan güncelleyebildiğini anlatır.</p>
+    html: `<p class="lead">Bir Android cihazının depolaması, her biri belirli bir işe sahip partition'lara (bölüm) bölünür. Ama modern Android bu statik düzeni A/B slot'lar, dynamic partitions, APEX ve dm-verity ile esnek ama kurcalanamaz bir sisteme dönüştürdü. Bu bölüm, bir OTA'nın cihazı neden bozmadan güncelleyebildiğini ve değiştirilmiş tek bir bloğun neden açılışı durdurduğunu AOSP (source.android.com) belgeleri ve Levin'in <em>Android Internals</em>'ı seviyesinde açar.</p>
 
-<h3>1. Klasik partition düzeni</h3>
-<p>Depolama, her biri ham blok aralığı olan partition'lara ayrılır. Framework bunları isimle görür (by-name). Temel partition'lar ve işleri:</p>
+<h3>1. Klasik partition düzeni ve by-name erişim</h3>
+<p>Depolama fiziksel olarak tek bir blok aygıtıdır (çoğunlukla <strong>UFS</strong> ya da eski cihazlarda <strong>eMMC</strong>); üstüne bir <strong>GPT</strong> (GUID Partition Table) oturur ve her partition bir ham blok aralığıdır. Çekirdek bu aralıkları <code>/dev/block/sdaN</code> gibi anonim adlarla görür; okunabilir olması için init, her partition için <code>/dev/block/by-name/&lt;ad&gt;</code> altında bir sembolik bağ (symlink) kurar. Framework ve fstab partition'lara hep bu kararlı <strong>by-name</strong> adıyla başvurur, fiziksel sıralamaya değil.</p>
 <div class="deflist">
-<div><dt>boot</dt><dd>Kernel + ramdisk (generic ramdisk ve vendor_boot modern cihazlarda ayrışır). Cihazın ilk çalışan yazılımının taşıyıcısı.</dd></div>
-<div><dt>system / vendor</dt><dd>Android OS ve vendor (SoC/OEM) katmanı. Read-only mount edilir; çalışırken değiştirilemez, bu bütünlüğün temelidir.</dd></div>
-<div><dt>userdata</dt><dd>/data — kullanıcının her şeyi. Tek read-write partition; factory reset bunu siler. File-based encryption burada uygulanır.</dd></div>
-<div><dt>vbmeta</dt><dd>Verified Boot metadata: diğer partition'ların imza/hash bilgisi. Güven zincirinin kökü buraya bağlanır.</dd></div>
-<div><dt>metadata / misc</dt><dd>Şifreleme anahtar sarmalayıcıları, bootloader mesaj alanı (bootloader ile OS arasında küçük durum).</dd></div>
+<div><dt>boot</dt><dd>Kernel + generic ramdisk. Cihazın bootloader'dan sonra çalışan ilk Android yazılımının taşıyıcısı; A/B'de iki kopyası vardır (<code>boot_a</code>/<code>boot_b</code>).</dd></div>
+<div><dt>init_boot / vendor_boot</dt><dd>Yeni cihazlarda ramdisk <code>boot</code>'tan ayrıştı: generic ramdisk <code>init_boot</code>'a, vendor'a özgü ramdisk ve çekirdek modülleri <code>vendor_boot</code>'a taşındı. Bu, GKI (Generic Kernel Image) ile çekirdeği vendor'dan ayırmanın bir parçasıdır (bkz. [[android-boot]]).</dd></div>
+<div><dt>system / system_ext / product</dt><dd>Android OS çatısı, çerçeve ve sistem uygulamaları. <strong>Read-only</strong> mount edilir; çalışırken değiştirilemez — bu, bütünlüğün ilk şartıdır.</dd></div>
+<div><dt>vendor / odm</dt><dd>SoC üreticisinin (vendor) ve cihaz üreticisinin (odm) HAL'leri, sürücü yapıları, firmware. Treble ile sistemden ayrıldı (aşağıda §4).</dd></div>
+<div><dt>userdata (/data)</dt><dd>Kullanıcının her şeyi: uygulamalar, ayarlar, dosyalar. Tek büyük <strong>read-write</strong> partition; fabrika ayarlarına dönüş (factory reset) yalnızca bunu siler. File-based encryption (FBE) burada uygulanır.</dd></div>
+<div><dt>metadata</dt><dd>userdata'nın şifresini açmak için gereken anahtar sarmalayıcıları ve A/B anlık görüntü (snapshot) durumu. Küçük ama kritik; userdata kilitliyken bile okunabilir olmalıdır.</dd></div>
+<div><dt>misc</dt><dd>Bootloader ile OS arasında dosya sistemi olmayan küçük bir mesaj alanı (<code>bootloader_message</code>): "recovery'ye gir", "bu komutu çalıştır" gibi durumları ve A/B slot metadata'sının bir kısmını taşır.</dd></div>
+<div><dt>vbmeta</dt><dd>Android Verified Boot (AVB) metadata'sı: diğer partition'ların imza ve dm-verity kök hash'lerini toplar. Güven zincirinin yazılım tarafındaki düğümü budur (bkz. [[android-attestation]]).</dd></div>
+<div><dt>recovery / cache</dt><dd>Klasik (A-only) cihazlarda recovery ayrı bir partition, cache ise OTA paketlerinin indirildiği geçici alandı. A/B cihazlarda recovery <code>boot</code> ramdisk'ine gömüldü ve ayrı cache partition'ı büyük ölçüde kalktı (bkz. §2).</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals Vol. I</div><p>Levin'in anlatımının özü (yeniden ifadeyle): Android'in partition şeması bir "görev ayrımı"dır — değişmeyen ve imzalı kod (boot, system, vendor) ile değişen kullanıcı verisi (userdata) fiziksel olarak ayrılır; böylece ilki salt-okunur ve doğrulanabilir kalırken ikincisi serbestçe yazılabilir. Güvenliğin ve güncellemenin tüm mimarisi bu ayrımın üstüne kurulur.</p></div>
+
+<h3>2. A/B (seamless) updates: iki slot, bir anahtar</h3>
+<p>Eski (A-only) cihazlar güncellemeyi ayrı bir recovery ortamında, cihaz kapalı ve kullanılamazken uygulardı — uzun, kesintili ve riskliydi; yarıda kesilen bir yazım cihazı tuğlalaştırabilirdi (brick). A/B bunu kökten değiştirir: <code>boot</code>, <code>system</code>, <code>vendor</code> gibi kritik partition'lardan <strong>iki tam kopya</strong> tutulur — slot <code>_a</code> ve slot <code>_b</code>. Her an yalnızca biri aktiftir; sistem o slot'tan çalışırken <code>update_engine</code> yeni sürümü <strong>pasif</strong> slot'a arka planda yazar. Kullanıcı bu sırada cihazı normal kullanır; "seamless" (kesintisiz) adı buradan gelir.</p>
+<div class="manpage src-aosp"><div class="ref">A/B · slots</div><p class="orig">A/B system updates use two sets of partitions referred to as slots (normally slot A and slot B).</p><p>Kritik partition'ların iki kümesi (slot) tutulur; sistem her zaman "current slot"tan çalışır, güncelleme diğerine (pasif slot'a) yazılır.</p></div>
+<div class="manpage src-aosp"><div class="ref">A/B · arka plan yazımı</div><p class="orig">update_engine will update the raw blocks on the currently unused partition as it streams the update package.</p><p>Cihaz çalışırken <code>update_engine</code>, kullanılmayan slot'un ham bloklarını güncelleme paketini (<code>payload.bin</code>) akıtarak yazar — indirme ve kurulum tamamen arka planda biter, yeniden başlatma yalnızca birkaç saniyelik bir slot takasıdır.</p></div>
+<p>Hangi slot'un seçileceğini bootloader'ın okuduğu küçük bir <strong>slot metadata</strong> yapısı belirler. Her slot için üç alan tutulur: <strong>priority</strong> (öncelik), <strong>tries_remaining</strong> (kalan deneme hakkı) ve <strong>successful</strong> (başarıyla açıldı bayrağı). Bootloader her açılışta önceliği en yüksek, hâlâ denemesi kalan slot'u seçer:</p>
+<div class="bitstrip">
+  <div class="bitcell ok2"><span class="r">slot _a</span><span class="nm">priority 15</span></div>
+  <div class="bitcell ok2"><span class="r">tries</span><span class="nm">0 / successful=1</span></div>
+  <div class="bitcell k"><span class="r">slot _b (yeni)</span><span class="nm">priority 15</span></div>
+  <div class="bitcell k"><span class="r">tries</span><span class="nm">7 / successful=0</span></div>
+  <span class="legend">OTA sonrası: _b önceliklenir ve 7 deneme hakkıyla "henüz doğrulanmadı" (successful=0) işaretlenir; başarılı açılışta successful=1 olur, aksi halde tries tükenince _a'ya düşülür.</span>
+</div>
+<div class="manpage src-code"><div class="ref">bootable/recovery · bootloader_message_ab.h — slot_metadata</div><p>AOSP bu alanı <code>bootloader_control</code> yapısının içinde <code>slot_metadata</code> olarak tanımlar; her slot için <code>priority</code>, <code>tries_remaining</code> ve <code>successful_boot</code> bit alanlarını taşır. <code>boot_control</code> HAL'i (<code>setActiveBootSlot</code>, <code>markBootSuccessful</code>, <code>setSlotAsUnbootable</code>) bu yapıyı okuyup yazarak slot durum makinesini sürer.</p></div>
+<div class="manpage src-aosp"><div class="ref">A/B · rollback</div><p class="orig">The bootloader will fallback to the old OS if the new OS fails to boot, so no work is required from the client.</p><p>Yeni slot açılmazsa bootloader eski slot'a döner; başarısız bir güncelleme cihazı asla tuğlalaştırmaz. Maliyeti: boot/system/vendor iki kez yer kaplar — §3'teki dynamic partitions ve §6'daki EROFS tam da bu maliyeti hafifletmek için var.</p></div>
+
+<h3>3. Dynamic partitions, super ve dm-linear</h3>
+<p>Statik partition düzeninin sorunu: her partition'ın boyutu üretim anında (fabrikada) sabitlenirdi, bu yüzden gelecekteki bir güncelleme <code>system</code>'i büyütecek diye her birine "ihtiyaten" boş alan ayrılırdı — ve bu alan çoğu zaman boşa giderdi. <strong>Dynamic partitions</strong> bunu çözer: fiziksel partition'lar yerine, tek bir büyük <strong>super</strong> partition'ının içinde, çalışma anında userspace'te boyutlandırılan <strong>mantıksal (logical)</strong> sub-partition'lar tutulur.</p>
+<div class="manpage src-aosp"><div class="ref">dynamic · tanım</div><p class="orig">Dynamic partitions are a userspace partitioning system for Android.</p><p>Partition tablosu kernel/bootloader'ın sabit GPT'si yerine userspace'te kurulur; bu, cihazı yeniden flash'lamadan OTA sırasında mantıksal partition oluşturup silip yeniden boyutlandırmayı mümkün kılar.</p></div>
+<div class="manpage src-aosp"><div class="ref">dynamic · super</div><p class="orig">Instead, the device allocates a super partition, and sub-partitions can be sized dynamically within it.</p><p>Tek bir super partition ayrılır; sub-partition'lar onun içinde dinamik boyutlanır. Böylece bir image, gelecekteki büyüme için önceden boş yer rezerve etmek zorunda kalmaz; serbest alan bütün mantıksal partition'lar (ve A/B slot'ları) arasında paylaşılır.</p></div>
+<p>İşi yapan iki parça var. Mantıksal partition'ların super içindeki yerleşimini bir <strong>metadata</strong> bloğu tanımlar; bunu okuyup yazan kütüphane <strong>liblp</strong>'dir (<code>lpmake</code> super image'ını kurar, <code>lpdump</code> metadata'yı döker, <code>lpunpack</code> içindekileri çıkarır). Çalışma anında ise çekirdeğin <strong>Device Mapper</strong> altsistemindeki <strong>dm-linear</strong> hedefi devreye girer: her mantıksal partition'ı, super içindeki bir ya da birden çok fiziksel blok aralığına (extent) eşleyen bir sanal blok aygıtı kurar. <code>/dev/block/mapper/system_a</code> aslında super'in belirli bloklarına bakan bir dm-linear aygıtıdır.</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">liblp metadata</span><span class="nm">yerleşim tablosu</span></div>
+  <div class="bitcell k"><span class="r">mantıksal</span><span class="nm">system_a</span></div>
+  <div class="bitcell k"><span class="r">mantıksal</span><span class="nm">vendor_a</span></div>
+  <div class="bitcell k"><span class="r">mantıksal</span><span class="nm">product_a</span></div>
+  <div class="bitcell"><span class="r">mantıksal</span><span class="nm">…_b (sanal A/B)</span></div>
+  <div class="bitcell wide"><span class="r">serbest</span><span class="nm">paylaşılan boş alan (OTA ile boyutlanır)</span></div>
+  <span class="legend">Tek fiziksel <code>super</code> partition'ı · içindeki mantıksal partition'lar dm-linear ile sanal blok aygıtlarına eşlenir. Sanal A/B cihazlarda <code>_b</code> kopyaları snapshot (dm-snapshot) olarak yalnızca OTA sırasında oluşur.</span>
 </div>
 
-<h3>2. A/B (seamless) updates</h3>
-<p>Eski cihazlar güncellemeyi ayrı bir recovery partition'da, cihaz kapalıyken uygulardı — uzun ve riskliydi. A/B bunu değiştirir: system/vendor/boot gibi kritik partition'lardan iki kopya (slot A ve slot B) tutulur. Biri aktif çalışırken, update_engine güncellemeyi pasif slot'a arka planda yazar. Yeniden başlatmada bootloader aktif slot'u değiştirir; yeni sistem açılmazsa eskisine geri döner (rollback). Kullanıcı neredeyse hiç beklemez.</p>
-<div class="manpage src-aosp"><div class="ref">A/B · slots</div><p class="orig">A/B system updates use two sets of partitions referred to as slots (normally slot A and slot B).</p><p>Kritik partition'ların iki kopyası (slot) tutulur; sistem her zaman "current slot"tan çalışır, güncelleme diğerine yazılır.</p></div>
-<div class="manpage src-aosp"><div class="ref">A/B · arka plan yazımı</div><p class="orig">update_engine will update the raw blocks on the currently unused partition as it streams the update package.</p><p>Cihaz normal çalışırken update_engine, kullanılmayan slot'un ham bloklarını güncelleme paketini akıtarak yazar — kullanıcı bu sırada cihazı kullanmaya devam eder.</p></div>
-<div class="manpage src-aosp"><div class="ref">A/B · rollback</div><p class="orig">The bootloader will fallback to the old OS if the new OS fails to boot, so no work is required from the client.</p><p>Yeni slot açılmazsa bootloader eski slot'a döner; bu yüzden başarısız bir güncelleme cihazı tuğlalaştırmaz (brick). Maliyeti: system/vendor iki kez yer kaplar.</p></div>
+<h3>4. Project Treble: vendor/odm ayrımı</h3>
+<p>Dynamic partitions ve A/B'nin neden mümkün olduğunu anlamak için <strong>Project Treble</strong>'a (Android 8.0) bakmak gerekir. Treble, cihaza özgü vendor kodunu (HAL'ler, sürücüler) Android çatısından fiziksel olarak ayırıp <code>vendor</code> (ve cihaz üreticisine özgü <code>odm</code>) partition'ına taşıdı; ikisi arasına "binderized", sürümlenmiş bir arayüz (VINTF — Vendor Interface) koydu. Sonuç: <code>system</code> güncellenirken <code>vendor</code> aynı kalabiliyor. Bu ayrım bu modülün konusuyla doğrudan bağlıdır — Treble olmasaydı system ve vendor tek bir bölümde olurdu ve ayrı ayrı güncellenemezdi (katman mimarisi için bkz. [[android-arch]]).</p>
+<div class="manpage src-aosp"><div class="ref">Treble · vendor arayüzü</div><p class="orig">Project Treble separates the vendor implementation from the Android OS framework.</p><p>Treble, vendor (donanıma özgü) uygulamasını OS çatısından ayırır. Pratik yansıması partition düzenindedir: ayrı <code>vendor</code>/<code>odm</code> partition'ları, kararlı bir arayüzün arkasında bağımsızca güncellenebilir.</p></div>
 
-<h3>3. Dynamic partitions ve super</h3>
-<p>Statik partition düzeninin sorunu: her partition'a, gelecekteki güncellemeler büyüyebilir diye boş alan ayrılması gerekirdi — bu alan israfıydı. Dynamic partitions bunu çözer: fiziksel partition'lar yerine, tek bir büyük super partition içinde userspace'te boyutlandırılan sub-partition'lar (system, vendor, product…) tutulur. OTA sırasında bunlar yeniden boyutlandırılabilir; alan slot'lar arasında paylaşılır.</p>
-<div class="manpage src-aosp"><div class="ref">dynamic · tanım</div><p class="orig">Dynamic partitions are a userspace partitioning system for Android.</p><p>Partition tablosu kernel/bootloader yerine userspace'te (dm-linear ile) kurulur; bu, cihazı yeniden flash'lamadan partition oluşturup boyutlandırmayı mümkün kılar.</p></div>
-<div class="manpage src-aosp"><div class="ref">dynamic · super</div><p class="orig">Instead, the device allocates a super partition, and sub-partitions can be sized dynamically within it.</p><p>Tek bir super partition içinde sub-partition'lar dinamik boyutlanır. Böylece bir image, gelecekteki büyüme için boş yer rezerve etmek zorunda kalmaz.</p></div>
+<h3>5. APEX: modüler sistem bileşenleri (Mainline)</h3>
+<p>Tüm bir OTA indirmeden tek bir sistem bileşenini — örneğin ART çalışma zamanını, bir kripto/medya kütüphanesini ya da zaman dilimi verisini — güncellemek için <strong>APEX</strong> (Android Pony EXpress) vardır; bu, <strong>Project Mainline</strong>'ın taşıyıcısıdır. Bir APEX, bir APK gibi imzalı bir zip konteyneridir ama içinde bir uygulama değil, sistem bileşenlerinden oluşan bir <strong>dosya sistemi imajı</strong> taşır. Açılışta <code>apexd</code> daemon'u bu imajı erkenden etkinleştirir: imaj bir <strong>loop device</strong> üzerine bağlanır (mount) ve içeriği <strong>dm-verity</strong> ile doğrulanır, sonra <code>/apex/&lt;ad&gt;</code> altında görünür. Böylece Google, OEM'in tam OTA'sını beklemeden güvenlik düzeltmelerini doğrudan Play üzerinden dağıtabilir.</p>
+<div class="manpage src-aosp"><div class="ref">APEX · amaç</div><p class="orig">The APEX container format ... is used in the installation flow for lower-level system modules.</p><p>APEX, düşük seviyeli sistem modüllerinin kurulum biçimidir: bir APK'nın erişemeyeceği kadar erken yüklenen, mount edilerek etkinleşen imzalı bir modül paketi. ART'ın (<code>com.android.art</code>) tam OTA beklemeden güncellenebilmesinin yolu budur.</p></div>
 
-<h3>4. APEX: modüler sistem bileşenleri</h3>
-<p>Tüm bir OTA indirmeden tek bir sistem bileşenini (örn. bir kripto kütüphanesi, bir runtime modülü) güncellemek için APEX vardır (Project Mainline). APEX bir APK gibi paketlenir ve imzalanır ama sistem bileşenleri içindir; açılışta erken, mount edilerek devreye girer. Böylece Google, OEM OTA'sını beklemeden güvenlik düzeltmelerini Play üzerinden dağıtabilir.</p>
-
-<h3>5. Dosya sistemleri ve bütünlük</h3>
-<p>Partition'ların üstüne farklı dosya sistemleri oturur, her biri amacına göre seçilir:</p>
+<h3>6. Dosya sistemleri: ext4, f2fs, EROFS</h3>
+<p>Partition'ların üstüne, amaca göre seçilmiş farklı dosya sistemleri oturur. Masaüstü Linux'ta tek bir kök ext4 görmeye alışkınsan (bkz. [[linux-ext4]]), Android'de bu seçim bölüm bölüm değişir:</p>
 <div class="deflist">
-<div><dt>ext4</dt><dd>Genel amaçlı, olgun. Uzun süre /system ve /data için varsayılandı.</dd></div>
-<div><dt>f2fs</dt><dd>Flash-friendly: NAND flash'ın yazma davranışına göre tasarlanmış. Birçok cihazda /data için tercih edilir.</dd></div>
-<div><dt>EROFS</dt><dd>Read-only, sıkıştırmalı. /system gibi değişmeyen partition'larda yer kazandırır; A/B'nin iki-kopya maliyetini hafifletir.</dd></div>
-<div><dt>dm-verity</dt><dd>Read-only partition'ları blok blok bir hash tree (Merkle tree) ile doğrular; değiştirilmiş bir blok okunduğunda yakalanır.</dd></div>
-<div><dt>dm-linear</dt><dd>Dynamic partition'ların mantıksal sub-partition'larını super partition içindeki fiziksel aralıklara eşler.</dd></div>
+<div><dt>ext4</dt><dd>Genel amaçlı, olgun, günlüklü (journaling). Uzun süre hem <code>/system</code> hem <code>/data</code> için varsayılandı; hâlâ yaygındır.</dd></div>
+<div><dt>f2fs (Flash-Friendly File System)</dt><dd>NAND flash'ın log-structured yazma davranışına göre tasarlandı; silme bloklarını ve aşınma dengelemeyi (wear leveling) gözetir. Birçok cihazda okunur-yazılır <code>/data</code> için tercih edilir.</dd></div>
+<div><dt>EROFS (Enhanced Read-Only File System)</dt><dd>Salt-okunur ve <strong>sıkıştırmalı</strong>. <code>/system</code>, <code>/vendor</code> gibi değişmeyen partition'larda ciddi yer kazandırır — ki bu, A/B'nin iki-kopya maliyetini doğrudan hafifletir. Değişmeyen bir bölüm için okuma-yazma dengesini gözetmeye gerek yoktur, dolayısıyla agresif sıkıştırma bedava gelir.</dd></div>
 </div>
-<p>Bu katmanlar birlikte çalışır: bir OTA super içindeki sub-partition'ı pasif slot'a dynamic olarak yazar, dm-verity hash'lerini günceller, vbmeta imzalar — ve bir sonraki açılışta Verified Boot tüm zinciri doğrular (bkz. Bütünlük ve attestation modülü).</p>`
+
+<h3>7. dm-verity: salt-okunur bölümün kurcalanamazlığı</h3>
+<p>Salt-okunur mount etmek yazılımsal bir sözdür; onu <em>donanım destekli bir kanıta</em> çeviren şey <strong>dm-verity</strong>'dir. <code>system</code>/<code>vendor</code> gibi bölümler bir <strong>Merkle hash tree</strong> (hash ağacı) ile korunur: her veri bloğunun bir SHA-256 hash'i alınır, bu hash'ler bloklanıp yeniden hash'lenir ve ağaç tek bir <strong>kök hash</strong>'e (root hash) daralır. Çekirdek, o bölümden <strong>her blok okunduğunda</strong> bloğun hash'ini ağaca karşı doğrular; tek bir bit bile değişmişse doğrulama patlar.</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">veri blokları</span><span class="nm">blk0 blk1 … blkN</span></div>
+  <div class="bitcell"><span class="r">yaprak hash</span><span class="nm">H(blk0) …</span></div>
+  <div class="bitcell"><span class="r">ara düğüm</span><span class="nm">H(H…‖H…)</span></div>
+  <div class="bitcell k"><span class="r">kök hash</span><span class="nm">root</span></div>
+  <div class="bitcell sec"><span class="r">imza</span><span class="nm">vbmeta içinde, imzalı</span></div>
+  <span class="legend">Alttan üste: her veri bloğu → yaprak hash → ara düğümler → tek kök hash. Kök hash <code>vbmeta</code> içinde imzalanır; böylece tüm bölümün bütünlüğü tek bir imzalı değere indirgenir.</span>
+</div>
+<p>Kök hash tek başına yeter çünkü bir bloğu değiştiren saldırgan, o değişikliği gizlemek için kök hash'i de değiştirmek zorunda kalır — ama kök hash <code>vbmeta</code> içinde imzalıdır ve imza cihazın donanım köküne (Verified Boot / [[android-attestation]]) zincirlenir. Bozuk bir blok okunduğunda çekirdek, yapılandırılmış kipe göre tepki verir: varsayılan olarak okuma bir <strong>I/O hatası</strong> (EIO) döndürür, daha katı kiplerde cihaz yeniden başlatılır ya da bozuk bölüm açılıştan düşer. Ağaç yalnızca okunan blokları doğruladığı için maliyet tüm bölümü önceden taramak değil, erişilen sayfa başına küçük bir hash kontrolüdür.</p>
+<div class="manpage src-aosp"><div class="ref">dm-verity · kök hash</div><p class="orig">dm-verity ... uses a cryptographic hash tree to verify ... a single root hash.</p><p>dm-verity, bir bölümün bütünlüğünü bir hash ağacının tek kök hash'ine indirger; her blok okumada ağaç doğrulanır, böylece çalışma anında yapılan her değişiklik yakalanır. Bu, <code>/system</code>'in yalnızca mount anında değil, <em>her erişimde</em> doğrulanması demektir.</p></div>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals Vol. I — Verified Boot</div><p>Levin'in vurgusu (yeniden ifadeyle): dm-verity'nin asıl gücü, korumayı "açılışta bir kez kontrol et" modelinden "her blok okumasında kontrol et" modeline taşımasıdır. Root'lanmış ya da çevrimiçi değiştirilmiş bir <code>/system</code>, diskte sessizce durmaz — ilk okumada kendini ele verir. Klasik ext4'ün (bkz. [[linux-ext4]]) böyle bir bütünlük garantisi yoktur; orada dosya sistemi veriye güvenir, dm-verity ise güvenmez ve her seferinde kanıt ister.</p></div>
+
+<h3>8. userdata ve metadata şifrelemesi</h3>
+<p>Bölünme güvenliğinin ikinci yarısı şifrelemedir. <code>/data</code>, <strong>File-Based Encryption (FBE)</strong> ile korunur: her dosya (ve dosya adları) kendi anahtarıyla şifrelenir, böylece farklı kullanıcıların ve "Direct Boot"a izin verilen uygulamaların anahtarları ayrı ayrı yönetilebilir. Ama FBE, dosya içerikleri ve adlarını şifrelese de dizin yapısı, boyutlar gibi <em>metadata</em>'yı korumasız bırakırdı; bu açığı <strong>metadata encryption</strong> kapatır — <code>/data</code>'nın geri kalanı, <code>metadata</code> partition'ında saklanan ve donanım anahtar deposuna (Keymaster/KeyMint) bağlı bir anahtarla <strong>dm-default-key</strong> üzerinden blok seviyesinde şifrelenir. Anahtar yönetiminin tamamı ayrı bir konudur: bkz. [[android-crypto]].</p>
+<div class="manpage src-docs"><div class="ref">docs · metadata encryption</div><p class="orig">Metadata encryption ... encrypts all of userdata that is not already encrypted by FBE.</p><p>Metadata şifrelemesi, FBE'nin şifrelemediği her şeyi (dizin yapısı, dosya boyutları, henüz anahtarı açılmamış alanlar dâhil) donanıma bağlı tek bir anahtarla kapatır; <code>metadata</code> partition'ının ayrı durmasının nedeni budur — userdata kilitliyken bile bu anahtar sarmalayıcısına erişilebilmelidir.</p></div>
+
+<h3>9. Her şey bir araya: bir OTA'nın izi</h3>
+<p>Bu katmanlar tek bir güncellemede birlikte çalışır. Bir OTA, super içindeki mantıksal partition'ı (dm-linear/snapshot ile) pasif slot'a <em>dynamic</em> olarak yazar; yeni içeriğin <em>dm-verity</em> hash ağacını ve kök hash'ini hesaplayıp <code>vbmeta</code>'yı imzalar; <code>boot_control</code> HAL'i ile pasif slot'u <em>öncelikli ama doğrulanmamış</em> işaretler; yeniden başlatmada bootloader bu slot'u dener ve <em>Verified Boot</em> tüm zinciri (vbmeta imzası → dm-verity kök hash → her blok) doğrular. Başarılı açılışta slot <em>successful</em> olur; başarısızsa deneme hakkı tükenince eski slot'a dönülür. Aşağıdaki "Perde arkası" bu zinciri adım adım izler.</p>`
   },
 
   underHood: {
-    heading: 'Bölüm bölüm: ne nerede durur',
-    html: '<p class="prose">Başlıca bölümler, içerikleri ve yazılabilirlikleri:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Bölüm</th><th>İçerik</th><th>Yazılabilir mi</th></tr></thead><tbody>' +
-      '<tr><td><b>boot</b></td><td>Çekirdek (kernel) + ramdisk</td><td>Hayır (A/B, OTA ile)</td></tr>' +
-      '<tr><td><b>system</b></td><td>Android çerçevesi, sistem uygulamaları</td><td>Hayır (salt okunur)</td></tr>' +
-      '<tr><td><b>vendor</b></td><td>Üretici HAL\'leri, sürücü yapıları</td><td>Hayır (salt okunur)</td></tr>' +
-      '<tr><td><b>super</b></td><td>system/vendor/product (dinamik bölümler)</td><td>Yalnızca OTA</td></tr>' +
-      '<tr><td><b>userdata</b></td><td>Uygulamalar, ayarlar, kullanıcı dosyaları</td><td>Evet (okunur-yazılır)</td></tr>' +
-      '<tr><td><b>metadata</b></td><td>Şifreleme anahtarları, A/B durumu</td><td>Evet (sistemce)</td></tr>' +
-      '<tr><td><b>recovery</b></td><td>Kurtarma ortamı (A/B\'de boot\'a gömülü)</td><td>Hayır</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Depolama yığını: fiziksel blok aygıtı (çoğunlukla UFS/eMMC) → GPT bölümleri → üstünde dosya sistemleri. <code>system</code>/<code>vendor</code> genellikle EROFS veya ext4 (salt okunur, dm-verity ile bütünlük doğrulamalı), <code>userdata</code> ise ext4 veya F2FS (okunur-yazılır, dosya-bazlı şifreleme ile). Dinamik bölümler <code>super</code> içinde <strong>dm-linear</strong> ile mantıksal olarak oluşturulur.</p>'
+    heading: 'Perde arkası: bir A/B güncellemenin slot takası',
+    html: '<p class="prose">Bir OTA, pasif slot\'a yazımdan başlayıp slot takası ve rollback kararına kadar tek bir durum makinesi gibi akar. Sol taraf OS\'te (userspace daemon\'ları), yeniden başlatma sınırından sonrası bootloader ve Verified Boot tarafındadır:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">payload.bin iner</span><span class="where">update client → update_engine</span><p>OTA paketi (bloklar + dönüşüm komutları) akıtılır. Mevcut slot <code>_a</code>\'dır, successful=1; hedef pasif slot <code>_b</code>\'dir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">update_engine</span><span class="where">system/update_engine</span><p>Pasif slot\'un ham bloklarını yazar. Dynamic/sanal A/B cihazlarda yazım, super içindeki mantıksal partition\'ın bir <strong>snapshot</strong>\'ına (dm-snapshot) gider; fiziksel alan slot\'lar arasında paylaşıldığı için <code>_b</code> yalnızca değişen blokları tutar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">postinstall + dm-verity hazırlığı</span><span class="where">postinstall · liblp</span><p>Yeni <code>_b</code> içeriği için dm-verity hash ağacı ve kök hash hesaplanır, <code>vbmeta_b</code> yazılır; liblp super metadata\'sını yeni mantıksal yerleşimle günceller.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">setActiveBootSlot(_b)</span><span class="where">boot_control HAL · bootctl</span><p>Slot metadata\'sı güncellenir: <code>_b</code> önceliklenir, <code>tries_remaining</code> bir denemeye ayarlanır, <code>successful=0</code> (henüz doğrulanmadı) işaretlenir. <code>_a</code> hâlâ sağlam yedek olarak durur.</p></div></li>' +
+      '<li class="boundary"><div>yeniden başlatma · OS → bootloader</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bootloader slot seçimi</span><span class="where">bootloader</span><p>Önceliği en yüksek, denemesi kalan slot\'u (<code>_b</code>) seçer ve <code>tries_remaining</code>\'i düşürür. Çekirdeğe <code>androidboot.slot_suffix=_b</code> geçer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Verified Boot (AVB)</span><span class="where">bootloader + init</span><p><code>vbmeta_b</code> imzası donanım köküne karşı doğrulanır; dm-verity kök hash\'i bağlanır. İmza ya da kök hash tutmuyorsa slot <em>unbootable</em> işaretlenip <code>_a</code>\'ya düşülür (bkz. [[android-attestation]]).</p></div></li>' +
+      '<li class="boundary"><div>açılış · bootloader → OS</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">markBootSuccessful() / rollback</span><span class="where">update_verifier → boot_control HAL</span><p>Sistem kararlı açılırsa <code>update_verifier</code> dm-verity\'yi tarayıp slot\'u <code>successful=1</code> işaretler; takas kalıcı olur. Açılış tekrar tekrar başarısızsa <code>tries_remaining</code> tükenir ve bootloader otomatik olarak çalışan <code>_a</code> slot\'una geri döner — cihaz asla tuğlalaşmaz.</p></div></li>' +
+      '</ol>'
   },
   tryIt: {
     items: [
-      { h3: '1. Aktif slotu öğren', p: 'A/B cihazlarda hangi slotun aktif olduğunu bir property söyler (temsilî çıktı).',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell getprop ro.boot.slot_suffix', pre: '<span class="c">$</span> adb shell getprop ro.boot.slot_suffix\n_a\n<span class="c"># aktif slot A; güncelleme _b\'ye yazılır</span>' }] },
-      { h3: '2. Bölümleri ve dinamik bölümleri listele', p: 'Bölüm aygıtlarını ve super içindeki mantıksal bölümleri gör (temsilî).',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell ls -l /dev/block/by-name; adb shell lpdump', pre: '<span class="c">$</span> adb shell ls /dev/block/by-name\nboot_a boot_b system_a system_b vendor_a vendor_b super userdata metadata\n<span class="c">$</span> adb shell lpdump\n<span class="c"># super içinde: system_a, vendor_a, product_a (dinamik)</span>' }] }
+      { h3: '1. Aktif slotu öğren', p: 'A/B cihazlarda hangi slotun aktif olduğunu bir property söyler. Bu deney gerçek bir cihaz + USB hata ayıklama (adb) gerektirir; aşağıdaki çıktı temsilîdir.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell getprop ro.boot.slot_suffix', pre: '<span class="c">$</span> adb shell getprop ro.boot.slot_suffix\n_a\n<span class="c"># aktif slot A; güncelleme _b\'ye yazılır. (A-only cihazda boş döner)</span>' }] },
+      { h3: '2. Bölüm aygıtlarını gör', p: 'init tarafından kurulan by-name sembolik bağları, A/B ikizlerini (_a/_b) ve super\'i açıkça gösterir. Cihaz deneyi; çıktı temsilîdir.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell ls -l /dev/block/by-name', pre: '<span class="c">$</span> adb shell ls -l /dev/block/by-name\nboot_a -&gt; /dev/block/sda12\nboot_b -&gt; /dev/block/sda13\nvbmeta_a -&gt; /dev/block/sda8\nsuper   -&gt; /dev/block/sda30\nuserdata -&gt; /dev/block/sda31\nmetadata -&gt; /dev/block/sda4\n<span class="c"># by-name: fiziksel sıra değişse de ad sabit kalır</span>' }] },
+      { h3: '3. Çekirdeğin gördüğü blok aygıtları', p: 'Çekirdek bölümleri /proc/partitions üzerinden ham blok aygıtları olarak listeler — by-name soyutlamasının altındaki fiziksel katman. Cihaz deneyi; çıktı temsilîdir.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell cat /proc/partitions', pre: '<span class="c">$</span> adb shell cat /proc/partitions\nmajor minor  #blocks  name\n 254     0   4096000  dm-0      <span class="c"># dm-verity korumalı system</span>\n 254     1   1048576  dm-1      <span class="c"># dm-linear mantıksal vendor</span>\n 259     0 122142720  sda\n 259    30  12582912  sda30     <span class="c"># super</span>\n<span class="c"># dm-* aygıtları Device Mapper katmanıdır (verity/linear)</span>' }] },
+      { h3: '4. Dinamik bölümleri ve slot durumunu dök', p: 'lpdump super içindeki mantıksal bölümleri, bootctl ise slot durum makinesini gösterir. (bootctl ve lpdump gerçek AOSP araçlarıdır.) Cihaz deneyi; çıktı temsilîdir.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell lpdump; adb shell bootctl get-current-slot', pre: '<span class="c">$</span> adb shell lpdump\nPartitions:\n  system_a  (4000 MB)  group: google_dynamic_partitions_a\n  vendor_a  ( 900 MB)  group: google_dynamic_partitions_a\n  product_a (1200 MB)  group: google_dynamic_partitions_a\n<span class="c">$</span> adb shell bootctl get-current-slot\n0            <span class="c"># 0 = slot _a, 1 = slot _b</span>' }] },
+      { h3: '5. Bağlı dosya sistemlerini ve APEX\'i gör', p: 'df hangi bölümün hangi dosya sistemiyle nereye bağlandığını; /apex ise etkin Mainline modüllerini gösterir. Cihaz deneyi; çıktı temsilîdir.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell df -h; adb shell ls /apex', pre: '<span class="c">$</span> adb shell df -h\nFilesystem      Size  Used Mount\n/dev/block/dm-0 4.0G  3.8G /            <span class="c"># system (EROFS, ro)</span>\n/dev/block/dm-1 900M  820M /vendor      <span class="c"># vendor (ro)</span>\n/dev/block/..31  98G   40G /data        <span class="c"># userdata (f2fs, rw)</span>\n<span class="c">$</span> adb shell ls /apex\ncom.android.art  com.android.tzdata  com.android.conscrypt\n<span class="c"># her biri loop+dm-verity ile mount edilmiş bir APEX</span>' }] }
     ]
   },
   quiz: {
@@ -192,15 +257,22 @@ var MODULE = {
       { q: 'Yeni sürüm açılmazsa ne olur?', opts: ['Cihaz tuğlalaşır (brick)', 'Bootloader eski slota geri döner', 'userdata silinir'], answer: 'Bootloader eski slota geri döner',
         ok: 'Doğru. Bootloader deneme sayacı ve başarı bayrağı tutar; yeni slot doğrulanmış açılış yapamazsa otomatik olarak eski, çalışan slota döner (rollback).', no: 'İpucu: A/B tasarımının amacı tam da cihazı güncelleme yüzünden kaybetmemektir.' },
       { q: 'Dinamik bölümler (dynamic partitions) hangi bölümün içinde yer alır?', opts: ['boot', 'super', 'metadata'], answer: 'super',
-        ok: 'Doğru. system, vendor, product gibi bölümler tek bir super bölümü içinde yeniden boyutlandırılabilir mantıksal bölümlere dönüştü.', no: 'İpucu: üreticinin boyutları önceden sabitlemesini engelleyen, hepsini kapsayan bölüm hangisi?' }
+        ok: 'Doğru. system, vendor, product gibi bölümler tek bir super bölümü içinde yeniden boyutlandırılabilir mantıksal bölümlere dönüştü; çalışma anında dm-linear ile eşlenirler.', no: 'İpucu: üreticinin boyutları önceden sabitlemesini engelleyen, hepsini kapsayan bölüm hangisi?' },
+      { q: 'dm-verity, salt-okunur bir bölümün bütünlüğünü ne zaman doğrular?', opts: ['Yalnızca mount anında bir kez', 'Her blok okumasında', 'Yalnızca OTA sırasında'], answer: 'Her blok okumasında',
+        ok: 'Doğru. dm-verity bir Merkle hash ağacı tutar ve her blok okunduğunda bloğun hash\'ini kök hash\'e kadar doğrular; değiştirilmiş tek bir blok ilk okumada yakalanır. Kök hash vbmeta içinde imzalıdır.', no: 'İpucu: dm-verity\'yi mount-zamanı kontrolünden ayıran şey, korumayı sürekli hale getirmesidir.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 3', title: 'Açılış süreci', desc: 'Boot ROM\'dan init ve Zygote\'a: Android nasıl açılır?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I, Bölüm 3–5' },
-    { href: 'https://source.android.com/docs/core/ota/ab', text: 'AOSP — A/B (seamless) güncellemeler' },
-    { href: 'https://source.android.com/docs/core/ota/dynamic_partitions', text: 'AOSP — Dinamik bölümler' },
-    { href: 'https://source.android.com/docs/core/ota/apex', text: 'AOSP — APEX' }
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I: bölümler, boot, Verified Boot (paraphrase)' },
+    { href: 'https://source.android.com/docs/core/ota/ab', text: 'AOSP — A/B (seamless) güncellemeler', note: 'slot, update_engine, rollback' },
+    { href: 'https://source.android.com/docs/core/ota/ab/ab_implement', text: 'AOSP — A/B implementasyon', note: 'boot_control HAL, slot metadata' },
+    { href: 'https://source.android.com/docs/core/ota/dynamic_partitions', text: 'AOSP — Dinamik bölümler', note: 'super, liblp, dm-linear' },
+    { href: 'https://source.android.com/docs/core/ota/apex', text: 'AOSP — APEX', note: 'Mainline, loop+dm-verity mount' },
+    { href: 'https://source.android.com/docs/security/features/verifiedboot/dm-verity', text: 'AOSP — dm-verity', note: 'Merkle tree, kök hash' },
+    { href: 'https://source.android.com/docs/core/architecture/partitions/erofs', text: 'AOSP — EROFS', note: 'salt-okunur sıkıştırmalı fs' },
+    { href: 'https://source.android.com/docs/security/features/encryption/metadata', text: 'AOSP — Metadata encryption', note: 'dm-default-key, metadata bölümü' },
+    { href: 'https://source.android.com/docs/core/architecture/vintf', text: 'AOSP — Treble / VINTF', note: 'vendor/odm ayrımı' }
   ],
   pageTitle: 'Android Bölümleri'
 };

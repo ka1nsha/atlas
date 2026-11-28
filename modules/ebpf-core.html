@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>CO-RE, taşınabilirlik ve üretim</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* interaktif lab: iki çekirdek düzeni + akış */
+.k2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+@media (max-width:560px){ .k2 { grid-template-columns: 1fr; } }
+.k2 .kern { border: 1.5px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 10px 12px; }
+.k2 .kern h4 { margin: 0 0 7px; font-size: 11.5px; font-family: var(--f-mono); color: var(--track); }
+.k2 .kern .fld { font-family: var(--f-mono); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.k2 .kern .fld:last-child { border-bottom: 0; }
+.k2 .kern .fld.hot { color: var(--track); font-weight: 700; }
+.k2 .kern .fld span { color: var(--muted); }
+.flowc { display: grid; gap: 6px; margin-top: 12px; }
+.flowc .n { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 11px; font-size: 12.5px; opacity: .5; transition: opacity .15s, border-color .15s, background .15s; }
+.flowc .n.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.flowc .n b { font-family: var(--f-mono); font-size: 11px; color: var(--track); }
+/* deepDive görseli: BPF .o ELF bölümleri (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'ebpf',
+  crumbs: 'eBPF › CO-RE › modül 7',
+  eyebrow: 'Modül 7 · eBPF',
+  titleHTML: 'CO-RE: tek ikili, her çekirdek',
+  lede: 'eBPF\'in üretimde yaygınlaşmasının önündeki en büyük engel taşınabilirlikti: bir çekirdekte çalışan program, struct ofsetleri değiştiği için diğerinde sessizce yanlış belleği okur veya hiç yüklenmezdi. CO-RE (Compile Once – Run Everywhere) ve BTF bunu çözdü. Bu modül, tek bir eBPF ikilisinin farklı çekirdeklerde nasıl doğru çalışabildiğini — relocation kayıtlarından libbpf yükleme zincirine, araç zincirinden BTF\'siz çekirdeklere kadar — açar. eBPF\'i bir laboratuvar oyuncağından üretim altyapısına çeviren şey tam olarak budur.',
+  meta: ['~28 dk', 'ön koşul: eBPF mimari + tracing', 'araç: libbpf · bpftool · clang', 'derinlik: BTF/CO-RE kaynağı + libbpf + deney'],
+  intuition: {
+    paras: [
+      'eBPF programları çekirdek veri yapılarına (struct\'lara) erişir — örneğin bir <code>task_struct</code>\'tan PID\'yi okumak. Ama bir struct\'ın alanlarının <b>bellekteki ofsetleri çekirdek sürümüne, yapılandırmasına (kernel config), hatta derleyiciye göre değişir</b>. Eskiden çözüm, programı her hedef makinede, o makinenin çekirdek başlıklarıyla <b>yeniden derlemekti</b> (BCC\'nin yaklaşımı) — yavaş, ağır (her makinede derleyici gerekir) ve kırılgan.',
+      '<b>CO-RE</b> bu sorunu kökten çözer. Fikir şu: eBPF programı bir alanın ofsetini <b>sabit kodlamaz</b>; bunun yerine "bana <code>task_struct</code>\'ın <code>pid</code> alanını ver" der ve gerçek ofset <b>yükleme anında</b>, o çekirdeğin kendi tip bilgisinden — <b>BTF</b> (BPF Type Format) — okunarak doldurulur. Böylece bir kez derlenen tek bir ikili, ofsetleri farklı onlarca çekirdekte doğru çalışır. "Compile Once, Run Everywhere" tam olarak budur.'
+    ],
+    ideas: [
+      { b: 'Sorun: ofsetler kayar', span: 'Struct alan ofsetleri çekirdek sürümü ve config ile değişir; sabit kodlanmış ofset başka çekirdekte yanlış belleği okur.' },
+      { b: 'BTF: çekirdeğin tip haritası', span: 'Çekirdek kendi struct düzenini BTF olarak yayımlar; CO-RE bunu okuyup doğru ofseti çalışma anında bulur.' },
+      { b: 'Sonuç: üretim', span: 'Tek ikili, her çekirdekte; derleyici gerektirmez. libbpf bu yeniden-konumlandırmayı (relocation) yükleme anında yapar.' }
+    ]
+  },
+  lab: {
+    heading: 'Aynı alan, iki çekirdek, doğru ofset',
+    intro: 'Bir programın <code>task_struct.pid</code>\'yi okumasını iki farklı çekirdekte izle. Sabit ofset neden kırılır, CO-RE neden çalışır?',
+    codeLabel: 'CO-RE erişimi',
+    cmd: '(yükleme anı)',
+    foot: 'Ofsetler örnektir. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// CO-RE: ofset sabit DEĞİL</span>' },
+      { t: 'pid = BPF_CORE_READ(task, pid);' },
+      { t: '<span class="c">// derleyici bir "relocation" kaydı koyar:</span>' },
+      { t: '//   "task_struct içindeki pid alanı"' },
+      { t: '<span class="c">// yükleme anında libbpf + BTF:</span>' },
+      { t: '//   çekirdek A → ofset 0x4d0' },
+      { t: '//   çekirdek B → ofset 0x5a8' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Program ofseti sabitlemez', kern: 'none', hot: false,
+        text: 'Programcı <code>BPF_CORE_READ(task, pid)</code> yazar — "task_struct\'ın pid alanı". Derleyici buraya sayısal bir ofset gömmez; bunun yerine bir <b>relocation (yeniden-konumlandırma) kaydı</b> bırakır: "bu erişim, pid alanının gerçek ofsetine göre düzeltilecek".',
+        term: ['kaynak: task->pid', 'ikiliye: relocation kaydı (ofset DEĞİL)'] },
+      { pc: [3,4], title: 'İkili hazır (bir kez derlendi)', kern: 'none', hot: false,
+        text: 'Bu tek ikili artık taşınabilir. İçinde "pid alanının ofseti" değil, "pid alanını istiyorum" bilgisi var. Aynı dosya farklı çekirdeklere gönderilebilir — derleyici veya çekirdek başlıkları gerekmeden.',
+        term: ['tek .o dosyası', 'derleyici artık gerekmez'] },
+      { pc: [5,6], title: 'Çekirdek A: BTF\'ten ofset', kern: 'A', hot: true,
+        text: 'İkili Çekirdek A\'ya yüklenirken <b>libbpf</b>, A\'nın kendi <b>BTF</b>\'ini (tip haritasını) okur ve pid alanının gerçek ofsetinin <code>0x4d0</code> olduğunu bulur. Relocation\'ı bu değerle doldurur. Program A\'da doğru çalışır.',
+        term: ['Çekirdek A BTF: pid @ 0x4d0', 'relocation → 0x4d0', 'doğru okuma ✓'] },
+      { pc: [5,7], title: 'Çekirdek B: farklı ofset, yine doğru', kern: 'B', hot: true,
+        text: 'Aynı ikili Çekirdek B\'ye yüklenir. B\'nin struct düzeni farklıdır; BTF\'i pid\'nin <code>0x5a8</code>\'de olduğunu söyler. libbpf relocation\'ı bu kez <code>0x5a8</code> ile doldurur. <b>Aynı dosya, farklı ofset, yine doğru.</b> Sabit ofset olsaydı B\'de yanlış belleği okurdu.',
+        term: ['Çekirdek B BTF: pid @ 0x5a8', 'relocation → 0x5a8', 'aynı ikili, yine doğru ✓'] }
+    ],
+    render: function (s, el, u) {
+      var kerns = [
+        { id: 'A', off: '0x4d0', fields: [['comm', '0x4c0'], ['pid', '0x4d0'], ['tgid', '0x4d4']] },
+        { id: 'B', off: '0x5a8', fields: [['comm', '0x598'], ['pid', '0x5a8'], ['tgid', '0x5ac']] }
+      ];
+      var cols = kerns.map(function (k) {
+        var active = s.kern === k.id;
+        return '<div class="kern" style="opacity:' + (active ? 1 : (s.kern === 'none' ? .7 : .4)) + ';border-color:' + (active ? 'var(--track)' : 'var(--line)') + '">' +
+          '<h4>Çekirdek ' + k.id + ' · BTF</h4>' +
+          k.fields.map(function (f) {
+            var hot = active && f[0] === 'pid';
+            return '<div class="fld' + (hot ? ' hot' : '') + '"><span>task_struct.' + f[0] + '</span><b>' + f[1] + '</b></div>';
+          }).join('') + '</div>';
+      }).join('');
+      var flow = '<div class="flowc">' +
+        '<div class="n' + (s.kern === 'none' ? ' on' : '') + '"><b>İKİLİ</b> — "pid alanını istiyorum" (relocation, sabit ofset değil)</div>' +
+        '<div class="n' + (s.hot ? ' on' : '') + '"><b>libbpf + BTF</b> — yükleme anında gerçek ofseti doldurur</div></div>';
+      el.innerHTML = '<p class="lab-label">Aynı alan, iki çekirdek düzeni</p><div class="k2">' + cols + '</div>' + flow;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: taşınabilirlik nasıl kazanıldı?',
+    html: `<p class="lead">Lab\'daki "aynı alan, iki ofset" hikâyesi iskelettir; asıl ayrıntı BTF\'in ne tuttuğunda, relocation kayıtlarının <code>.BTF.ext</code> bölümünde nasıl taşındığında, libbpf\'in bu kayıtları yükleme anında nasıl çözdüğünde ve bütün bunların eBPF\'i neden üretime taşıdığında saklı. Bu bölüm o katmanı BTF/CO-RE belgeleri ve libbpf/çekirdek kaynağı seviyesinde açar. Açıklamalar Türkçe özetlenmiştir; İngilizce terimler korunmuştur.</p>
+
+<h3>1. Taşınabilirlik sorunu: ofsetler neden kayar?</h3>
+<p>Bir eBPF programı <code>task_struct.pid</code> gibi bir alanı okuduğunda, derlenmiş kodda bu aslında "struct\'ın başlangıcından şu kadar bayt ileri git, oradan oku" demektir — yani bir <strong>ofset</strong>. Sorun şu: o ofset evrensel değildir. Çekirdek sürümleri arası alanlar eklenir, kaldırılır, yeniden sıralanır; <code>CONFIG_*</code> seçenekleri (ör. <code>CONFIG_SCHEDSTATS</code>, <code>CONFIG_THREAD_INFO_IN_TASK</code>) bir alanı var/yok ya da yerinden eder; hatta farklı derleyici sürümleri hizalamayı (alignment, padding) değiştirebilir. Aynı dağıtımın iki ardışık çekirdeği bile farklı <code>task_struct</code> düzenine sahip olabilir.</p>
+<p>Sabit ofsetli bir program başka bir çekirdeğe taşındığında iki kötü sonuçtan biri olur: ya ofset o çekirdekte başka bir alana denk gelir ve program <em>sessizce yanlış veriyi</em> okur (en tehlikelisi — çöker değil, yalan söyler), ya da sınır dışı bir erişim olur ve [[ebpf-verifier|verifier]] programı reddeder. eBPF güvenliğinin temel kuralı "çekirdeği asla bozma"dır; bu yüzden programların nasıl yüklendiği ve attach edildiği [[ebpf-arch|mimari modülünde]] anlatıldığı gibi sıkı denetime tabidir. Taşınabilirlik sorunu işte bu denetimli dünyada, ofseti güvenli biçimde "doğru çekirdeğe göre" belirleme problemidir.</p>
+
+<h3>2. Eski yol: BCC ve "çalışma anında derle"</h3>
+<p>İlk nesil araçların çözümü doğrudandı: ofseti doğru yapmanın en kesin yolu, programı <em>o makinenin kendi başlıklarıyla</em> derlemektir. <strong>BCC</strong> (BPF Compiler Collection) tam bunu yapar — eBPF programının C kaynağını uygulamanın içine gömer ve hedef makinede, çalışma anında, kurulu <code>linux-headers</code> paketine karşı <strong>LLVM/Clang</strong> ile derler. Başlıklar o çekirdeğin struct düzenini tanımladığı için ofsetler otomatik olarak doğrudur.</p>
+<p>Bedeli ağırdır: her hedef makinede bir derleyici araç zinciri (onlarca–yüzlerce MB) ve tam eşleşen çekirdek başlıkları kurulu olmalıdır; başlıklar eksik ya da sürümü uyumsuzsa araç hiç çalışmaz. Her çalıştırmada yeniden derleme başlangıcı yavaşlatır ve LLVM çalışma anında ciddi bellek tüketir. Keşif ve tek makinede prototipleme için esnek ve pratiktir; ama binlerce heterojen düğümlü bir filoya bir aracı dağıtmak için uygun değildir. CO-RE\'nin çözdüğü tam olarak bu dağıtım problemidir.</p>
+<div class="manpage src-book"><div class="ref">Learning eBPF · taşınabilirlik ve BCC\'nin maliyeti</div><p>Kitap, BCC modelinin "çalışma anında derle" yaklaşımının her hedefte LLVM ve çekirdek başlıkları gerektirdiğini, bunun da başlangıç gecikmesi, bellek baskısı ve kırılganlık getirdiğini vurgular; CO-RE + libbpf ise derlemeyi geliştirici makinesine çeker ve hedefe yalnızca küçük bir ikili ile libbpf gönderir. Bu geçiş, eBPF araçlarının bulut filolarına ve farklı dağıtımlara sorunsuz yayılmasını sağlayan dönüm noktasıdır.</p></div>
+
+<h3>3. BTF (BPF Type Format): çekirdeğin tip haritası</h3>
+<p>CO-RE\'nin önkoşulu, hedef çekirdeğin kendi tip düzenini makine-okunur biçimde yayımlamasıdır. Bu biçim <strong>BTF</strong>\'tir: struct\'ları, üyeleri, alan ofsetlerini, enum\'ları ve fonksiyon imzalarını tanımlayan <em>kompakt</em> bir ikili meta-veri. DWARF hata ayıklama bilgisi de aynı şeyi tanımlar ama devasadır; BTF, eBPF\'in ihtiyaç duyduğu çekirdeğe (tipler ve ofsetler) indirgenmiş haliyle onlarca kat küçüktür — bu yüzden çekirdeğin içine gömülüp çalışma anında bellekte tutulabilir.</p>
+<p>Çekirdek <code>CONFIG_DEBUG_INFO_BTF=y</code> ile derlendiğinde kendi BTF\'ini <code>vmlinux</code> imajının <code>.BTF</code> bölümüne gömer ve çalışırken bunu <code>/sys/kernel/btf/vmlinux</code> üzerinden açar — yani <strong>o anda koşan çekirdeğin</strong> tam tip haritası her zaman elinizin altındadır, ayrı bir paket kurmadan. Yüklenen çekirdek modülleri de kendi BTF\'lerini <code>/sys/kernel/btf/&lt;modül&gt;</code> altında yayımlar. Buradan tek bir dev başlık dosyası — <strong>vmlinux.h</strong> — üretilir (<code>bpftool btf dump ... format c</code>); bu dosya çekirdeğin tüm tiplerini içerir ve programın <code>#include &lt;linux/sched.h&gt;</code> gibi dağınık çekirdek başlıklarına olan ihtiyacını tümüyle ortadan kaldırır.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/bpf/btf — Type Format</div><p>Çekirdek belgeleri BTF\'i, tipleri ve string\'leri iki ayrı bölümde (type section + string section) tutan kompakt bir kodlama olarak tanımlar; her tip bir <code>BTF_KIND_*</code> etiketi taşır (INT, STRUCT, UNION, ENUM, PTR, FUNC, FUNC_PROTO, ...) ve struct üyeleri alan ofsetleriyle birlikte saklanır. Bu ofset bilgisi, CO-RE\'nin yükleme anında "pid alanı bu çekirdekte kaçıncı baytta?" sorusunu yanıtlamasını mümkün kılan tam veridir.</p></div>
+
+<h3>4. CO-RE nasıl çalışır: relocation\'lar ve .BTF.ext</h3>
+<p>Programcı <code>clang -target bpf -g</code> ile derlediğinde çıkan <code>.o</code> dosyası düz bir bytecode değildir; içinde birkaç özel ELF bölümü taşır:</p>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">bölüm</span><span class="nm">.text / tracepoint... (BPF bytecode)</span></div>
+  <div class="bitcell k"><span class="r">bölüm</span><span class="nm">.BTF</span></div>
+  <div class="bitcell sec"><span class="r">bölüm</span><span class="nm">.BTF.ext</span></div>
+  <div class="bitcell"><span class="r">bölüm</span><span class="nm">.maps</span></div>
+  <div class="bitcell"><span class="r">bölüm</span><span class="nm">license</span></div>
+  <span class="legend">.BTF = programın kendi tipleri · .BTF.ext = CO-RE relocation kayıtları + fonksiyon/satır bilgisi · bytecode\'daki alan ofsetleri henüz "sahte" (placeholder).</span>
+</div>
+<p>Kritik nokta <code>.BTF.ext</code>\'tir. Programda <code>BPF_CORE_READ(task, pid)</code> yazıldığında, clang bytecode\'a bir yükleme komutu üretir ama ofset alanına <em>geçici bir değer</em> (placeholder) koyar; gerçek bilgiyi ise <code>.BTF.ext</code> içindeki bir <strong>CO-RE relocation kaydı</strong> olarak bırakır: "şu komutun ofset immediate\'ı, <code>struct task_struct</code> içindeki <code>pid</code> üyesinin byte-offset\'ine göre düzeltilecek". Yükleme anında libbpf, hedef çekirdeğin BTF\'inden bu alanı bulur ve komuttaki sahte değeri gerçek ofsetle <strong>yeniden yazar (relocate)</strong>. Bir tek alan erişimi değil; relocation birkaç türde olabilir: alan byte-offset\'i, alanın <em>varlığı</em> (field exists), alan boyutu/işareti, enum değeri, bir tipin varlığı/boyutu. Hepsi aynı mekanizmayla, yükleme anında hedef çekirdeğe göre hesaplanır.</p>
+<div class="manpage src-docs"><div class="ref">nakryiko.com — BPF CO-RE reference guide</div><p>Nakryiko\'nun rehberi relocation türlerini sayar: <code>bpf_core_read()</code>/<code>BPF_CORE_READ()</code> alan ofset relocation\'ı üretir; <code>bpf_core_field_exists()</code> bir alanın hedefte var olup olmadığını 0/1 olarak çözer; <code>bpf_core_type_exists()</code>, <code>bpf_core_enum_value_exists()</code> tip ve enum varlığını sorar; <code>bpf_core_field_size()</code> alan boyutunu verir. Her biri derleme anında bir kayda, yükleme anında ise somut bir sayıya dönüşür — böylece tek ikili, farklı düzenlere uyum sağlar.</p></div>
+
+<h3>5. Struct flavor\'ları ve alan varlığı: tek ikilide iki düzen</h3>
+<p>Alan ofsetini düzeltmek, alanın <em>var olduğu</em> çekirdekler için yeterlidir. Peki alan bir sürümde yeniden adlandırıldı ya da taşındıysa? CO-RE burada iki aracı birleştirir. Birincisi <strong>alan varlığı relocation\'ı</strong>: <code>bpf_core_field_exists(task-&gt;new_field)</code> yükleme anında 0 veya 1\'e çözülür; program buna göre dallanıp iki farklı yoldan okuyabilir — bu, alan düzeyinde <em>zarif düşüş</em>tür.</p>
+<p>İkincisi <strong>struct flavor\'ları</strong>: aynı struct\'ın birden çok "tat"ını <code>___</code> (üç alt çizgi) sonekiyle tanımlarsınız — ör. <code>struct trace_entry___old { ... }</code>. CO-RE, tip eşlemesini yaparken <code>___</code> ekini ve sonrasını yok sayar, yani her iki flavor da hedefteki asıl <code>trace_entry</code>\'ye eşlenir; siz ise programda hangi flavor\'ı okuduğunuza göre o sürümün düzenini hedef alırsınız. Böylece tek bir ikili, alanları farklı yerde ya da farklı isimde olan çekirdek kuşaklarını aynı anda destekleyebilir. Bu, "derle bir kez, çalış her yerde"yi gerçekten <em>her yer</em> yapan incelik.</p>
+
+<h3>6. Araç zinciri: clang, libbpf ve BPF skeleton</h3>
+<p>Modern CO-RE iş akışı birkaç parçanın net bir ayrımıdır. (1) <strong>clang -target bpf -g -O2</strong> kaynağı BPF bytecode + <code>.BTF</code> + <code>.BTF.ext</code> olan bir <code>.o</code>\'ya derler; <code>-g</code> şarttır, çünkü BTF ve relocation bilgisi onunla üretilir. (2) <strong>bpftool gen skeleton</strong> bu <code>.o</code>\'dan bir C başlığı (<code>*.skel.h</code>) üretir: nesnenin ham baytlarını gömer ve map\'ler, program\'lar ve global değişkenler için <em>tipli</em> erişimciler verir. (3) Uygulama bu başlığı <code>#include</code> eder ve <code>open → load → attach</code> çağrılarını yapar; asıl işi <strong>libbpf</strong> (uygulamaya linklenen küçük bir kütüphane) üstlenir — ELF\'i ayrıştırır, CO-RE relocation\'larını çözer, map\'leri yaratır ve programı <code>bpf()</code> syscall\'ıyla çekirdeğe yükler. Hedefte derleyici yoktur, çekirdek başlığı yoktur; yalnızca ikili ve libbpf vardır.</p>
+<div class="manpage src-code"><div class="ref">tools/lib/bpf · libbpf.c — bpf_object__load / libbpf_find_kernel_btf</div><p>libbpf, bir <code>bpf_object</code>\'i yüklerken önce hedef çekirdeğin BTF\'ini (<code>/sys/kernel/btf/vmlinux</code>) açar, ardından nesnenin CO-RE relocation\'larını bu BTF\'e göre çözer; <code>btf__load_vmlinux_btf()</code> çekirdek tip haritasını okur, <code>bpf_object__relocate_core()</code> ise her kaydı gezer. Skeleton tarafında <code>bpf_object__open_skeleton()</code> gömülü ELF\'i açar, <code>bpf_object__load_skeleton()</code> yüklemeyi tetikler. Bu soyutlama sayesinde uygulama kodu ofsetlerden tümüyle habersiz kalır.</p></div>
+
+<h3>7. Özellik tespiti ve zarif düşüş</h3>
+<p>Taşınabilirlik yalnızca ofset değil, <em>yetenek</em> meselesidir: hedef çekirdek bu program tipini, bu helper\'ı, bu map tipini destekliyor mu? CO-RE alan düzeyinde <code>bpf_core_field_exists()</code> / <code>bpf_core_type_exists()</code> verirken, libbpf çalışma ortamı düzeyinde <strong>özellik probları (feature detection)</strong> yapar — küçük test programları yükleyerek bir helper\'ın veya program tipinin var olup olmadığını yoklar. Çekirdek yapılandırmasına bağlı davranış için program <code>extern</code> <code>__kconfig</code> değişkenleriyle (<code>LINUX_KERNEL_VERSION</code>, belirli <code>CONFIG_*</code>) dallanabilir; libbpf bunları yükleme anında doldurur.</p>
+<p>Sonuç, tek bir aracın örneğin 5.4 ve 6.x çekirdeklerinde <em>aynı ikiliyle</em>, eksik olanı zarifçe atlayarak çalışabilmesidir. Burada [[ebpf-verifier|verifier]] farkları da önemlidir: eski çekirdeklerin verifier\'ı daha katıdır, bir programın yeni çekirdekte geçip eskisinde reddedilmesi olağandır — üretim aracı, desteklemeyi vaat ettiği en eski çekirdekte de doğrulanmalıdır. Tuttuğu durumu nasıl sakladığı ise [[ebpf-maps|map modülünün]] konusudur; CO-RE map tanımlarını da (BTF ile tanımlı modern <code>.maps</code> bölümü) aynı mekanizmayla taşır.</p>
+
+<h3>8. BTF yoksa: eski çekirdekler ve BTFHub</h3>
+<p>CO-RE, hedef çekirdeğin BTF\'ine muhtaçtır — ama <code>CONFIG_DEBUG_INFO_BTF</code> görece yenidir (çekirdeğe ~5.2 civarında girdi) ve birçok eski üretim çekirdeği <code>/sys/kernel/btf/vmlinux</code> yayımlamaz. Bu çekirdekler CO-RE\'yi tümden dışlamaz; eksik olan yalnızca tip haritasıdır, o da <em>dışarıdan</em> sağlanabilir. <strong>BTFHub</strong>, yaygın dağıtımların (RHEL, Ubuntu, ...) sürüm sürüm önceden üretilmiş BTF\'lerini barındıran bir depodur; araç, çalıştığı çekirdekle eşleşen BTF\'i yanında taşır ve libbpf\'e "vmlinux BTF\'i buradan al" der.</p>
+<p>Bütün bir dağıtım BTF\'ini gömmek büyük olurdu; bu yüzden <strong>BTFGen</strong> yaklaşımı, aracın yalnızca gerçekten eriştiği tipleri içeren minik bir BTF üretir — kilobaytlar mertebesinde. Böylece tek bir taşınabilir ikili, hem BTF yayımlayan modern çekirdeklerde (yerel <code>/sys/kernel/btf/vmlinux</code>) hem de yayımlamayanlarda (gömülü, budanmış BTF) çalışır.</p>
+<div class="manpage src-docs"><div class="ref">github.com/aquasecurity/btfhub — BTF olmayan çekirdekler</div><p>BTFHub ve eşlik eden BTFGen aracı, BTF taşımayan çekirdekler için önceden üretilmiş tip bilgisini sağlar ve bunu aracın ihtiyaç duyduğu tiplere budar. Bu sayede CO-RE tabanlı bir araç, <code>CONFIG_DEBUG_INFO_BTF</code> olmayan daha eski üretim çekirdeklerinde de BCC gibi çalışma anında derleme yapmadan kullanılabilir.</p></div>
+
+<h3>9. CO-RE eBPF\'i neden üretime taşıdı</h3>
+<p>Sonucu tek cümlede toplamak gerekirse: CO-RE, bir eBPF aracını <em>statik olarak derlenmiş tek bir ikiliye</em> indirger — hedefte derleyici yok, başlık yok, çalışma anında derleme yok. Bu, bir aracı binlerce farklı çekirdek sürümlü düğüme dağıtmayı sıradan bir dosya kopyalaması haline getirdi. <strong>Cilium</strong> (ağ/güvenlik veri yolu), <strong>Falco</strong>\'nun modern libbpf sürücüsü, <strong>Pixie</strong>, <strong>Parca</strong> (sürekli profilleme) ve <strong>Tetragon</strong> gibi araçların bulut ölçeğinde yayılabilmesinin teknik önkoşulu budur. Çekirdek içinde kod çalıştırmanın bütün güvenlik çerçevesi — verifier, yetki modeli, map yalıtımı — [[linux-ebpf|eBPF\'in genel resminde]] anlatıldığı gibi bu dağıtılabilirliğin üstüne oturur.</p>
+<p>Tek bir <code>.o</code>\'nun çekirdekte koşması bir <em>tedarik zinciri</em> sorusu da doğurur: bu nesneye kim güveniyor? Pratikte kapı bekçileri yetki modeli ve anahtarlardır — ayrıcalıksız eBPF\'i kapatan <code>kernel.unprivileged_bpf_disabled</code>, yükleme için gereken <code>CAP_BPF</code>/<code>CAP_SYS_ADMIN</code> yetkisinin kime verildiği. BPF nesnelerinin kriptografik olarak <strong>imzalanması</strong> ve çekirdekte doğrulanması ise daha yeni ve gelişmekte olan bir alandır; henüz her dağıtımda standart bir mekanizma değildir, bu yüzden bugün güvenin ağırlığı imza değil yetkilendirme ve kaynak denetimi tarafındadır. Yani CO-RE "nasıl her yerde çalışır" sorusunu çözer; "kime güvenilir" sorusu ayrı ve hâlâ olgunlaşan bir katmandır.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir CO-RE ikilisinin yükleme zinciri',
+    html: '<p class="prose">Relocation\'ın sihri yükleme anında, kullanıcı alanındaki libbpf içinde gerçekleşir; çekirdek yalnızca son, düzeltilmiş bytecode\'u görür. <code>prog_bpf__open_and_load()</code> çağrıldığında izlenen yol (basitleştirilmiş):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">*.skel.h (gömülü .o)</span><span class="where">kullanıcı alanı · bpftool gen skeleton çıktısı</span><p>İkilinin içine gömülü BPF nesnesi: bytecode + <code>.BTF</code> + <code>.BTF.ext</code> (relocation kayıtları). Alan ofsetleri hâlâ "sahte" (placeholder).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_object__open_skeleton" target="_blank" rel="noopener">bpf_object__open_skeleton()</a><span class="where">tools/lib/bpf/libbpf.c</span><p>Gömülü ELF\'i ayrıştırır: program\'ları, map tanımlarını, <code>.BTF</code> ve <code>.BTF.ext</code> bölümlerini belleğe alır. Henüz çekirdeğe dokunmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/btf__load_vmlinux_btf" target="_blank" rel="noopener">btf__load_vmlinux_btf()</a><span class="where">tools/lib/bpf/btf.c</span><p>Hedef çekirdeğin tip haritasını <code>/sys/kernel/btf/vmlinux</code>\'tan okur (yoksa dışarıdan sağlanan BTF). Ofsetler buradan gelecek.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_object__relocate_core" target="_blank" rel="noopener">bpf_object__relocate_core()</a><span class="where">tools/lib/bpf/libbpf.c</span><p><code>.BTF.ext</code>\'teki her CO-RE relocation kaydını gezer; programın tipini çekirdek BTF\'indeki tiple eşler ve gereken somut değeri (gerçek ofset, 0/1 varlık, boyut...) hesaplar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_core_apply_relo_insn" target="_blank" rel="noopener">bpf_core_apply_relo_insn()</a><span class="where">tools/lib/bpf/relo_core.c</span><p>Hesaplanan değeri doğrudan bytecode komutuna yazar: sahte ofset gerçek ofsetle değişir. Artık bytecode bu çekirdeğe özgüdür.</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · kullanıcı → çekirdek (bpf() · BPF_PROG_LOAD)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_check" target="_blank" rel="noopener">bpf_check()</a><span class="where">kernel/bpf/verifier.c</span><p>Çekirdek verifier\'ı artık <em>düzeltilmiş</em> bytecode\'u görür ve güvenliğini doğrular. Geçerse program yüklenir; relocation doğru yapılmadıysa sınır dışı erişim burada reddedilir.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Çekirdeğin BTF\'i var mı?', p: 'CO-RE\'nin önkoşulu, çalışan çekirdeğin kendi tip haritasını yayımlamasıdır. Bu dosya varsa CO-RE tabanlı araçlar yerel BTF ile çalışabilir; yoksa BTFHub gibi harici bir kaynak gerekir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ls -l /sys/kernel/btf/vmlinux', pre: '<span class="c">$</span> ls -l /sys/kernel/btf/vmlinux\n-r--r--r-- 1 root root 5242880 Jan  1 00:00 /sys/kernel/btf/vmlinux\n<span class="c"># dosya varsa: CONFIG_DEBUG_INFO_BTF=y, CO-RE için yerel BTF hazır</span>\n<span class="c"># "No such file" ise: çekirdek BTF yayımlamıyor (eski/özel yapı)</span>' }] },
+      { h3: '2. Çalıştığın çekirdeği ve BTF yapılandırmasını gör', p: 'Hangi çekirdek sürümündesin ve BTF derlendi mi? Struct düzeni bu sürüme özgüdür; CO-RE\'nin çözdüğü sorun tam da bu sürümden sürüme değişkenliktir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'uname -r; zcat /proc/config.gz 2>/dev/null | grep CONFIG_DEBUG_INFO_BTF', pre: '<span class="c">$</span> uname -r\n6.5.0-kali3-amd64\n<span class="c">$</span> zcat /proc/config.gz 2>/dev/null | grep CONFIG_DEBUG_INFO_BTF\nCONFIG_DEBUG_INFO_BTF=y\n<span class="c"># config.gz her sistemde olmayabilir; /boot/config-$(uname -r) de denenebilir</span>' }] },
+      { h3: '3. Çekirdek tiplerini kendi gözünle oku', p: 'bpftool, çekirdeğin BTF\'inden tipleri okunur C biçiminde döker. task_struct\'ın bu çekirdekteki gerçek düzenini — yani CO-RE\'nin yükleme anında okuduğu bilgiyi — burada görürsün. (root/CAP_SYS_ADMIN gerekir.)',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool btf dump file /sys/kernel/btf/vmlinux format c | head', pre: '<span class="c">#</span> bpftool btf dump file /sys/kernel/btf/vmlinux format c | head\n<span class="c">/* ... çekirdeğin tip haritası, okunur C olarak ... */</span>\nstruct bpf_insn {\n\t__u8 code;\n\t__u8 dst_reg:4;\n\t__u8 src_reg:4;\n\t...\n};\n<span class="c"># tam dökümü vmlinux.h\'e yönlendirmek yaygındır:</span>\n<span class="c"># sudo bpftool btf dump file /sys/kernel/btf/vmlinux format c &gt; vmlinux.h</span>' }] },
+      { h3: '4. CO-RE için derleme ve skeleton (not)', p: 'CO-RE ikilisi üretmenin iki anahtar adımı: BTF üretmek için -g ile clang, sonra gömülü nesne + tipli erişimciler için bpftool skeleton. Burada çalıştırılabilir çıktı yerine komut kalıbını veriyoruz (bir .bpf.c kaynağı gerektirir).',
+        shells: [{ label: 'not', copy: 'clang -target bpf -g -O2 -c prog.bpf.c -o prog.bpf.o\nbpftool gen skeleton prog.bpf.o > prog.skel.h', pre: '<span class="c"># 1) BTF + .BTF.ext (relocation) üretmek için -g ŞART:</span>\nclang -target bpf -g -O2 -c prog.bpf.c -o prog.bpf.o\n\n<span class="c"># 2) nesneyi gömen + tipli map/prog erişimcileri veren başlık:</span>\nbpftool gen skeleton prog.bpf.o &gt; prog.skel.h\n\n<span class="c"># uygulama prog.skel.h\'i #include eder; open → load (CO-RE+verifier) → attach</span>\n<span class="c"># hazır şablon: github.com/libbpf/libbpf-bootstrap</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'CO-RE\'nin çözdüğü temel sorun nedir?', opts: ['eBPF\'in yavaş olması', 'Struct alan ofsetlerinin çekirdek sürümü/config ile değişmesi; sabit ofsetli bir program başka çekirdekte yanlış belleği okur', 'Map\'lerin küçük olması'], answer: 'Struct alan ofsetlerinin çekirdek sürümü/config ile değişmesi; sabit ofsetli bir program başka çekirdekte yanlış belleği okur',
+        ok: 'Doğru. CO-RE, ofseti yükleme anında çekirdeğin BTF\'inden alır; tek ikili her çekirdekte doğru çalışır.', no: 'İpucu: farklı çekirdeklerde struct düzeni değişir — bu neyi bozar?' },
+      { q: 'CO-RE gerçek ofseti nereden öğrenir?', opts: ['Programa sabit kodlanmış değerden', 'Yükleme anında hedef çekirdeğin BTF (tip bilgisi) çıktısından, libbpf relocation çözümüyle', 'Kullanıcıdan sorarak'], answer: 'Yükleme anında hedef çekirdeğin BTF (tip bilgisi) çıktısından, libbpf relocation çözümüyle',
+        ok: 'Doğru. Çekirdek kendi düzenini BTF olarak yayımlar (/sys/kernel/btf/vmlinux); libbpf relocation\'ı o çekirdeğin gerçek ofsetiyle doldurur.', no: 'İpucu: çekirdek kendi tip haritasını nerede yayımlar?' },
+      { q: 'clang\'in ürettiği .o dosyasındaki .BTF.ext bölümü ne taşır?', opts: ['Sadece bytecode', 'CO-RE relocation kayıtları (hangi erişim hangi alana göre düzeltilecek) ve fonksiyon/satır bilgisi', 'Çekirdeğin tüm tipleri'], answer: 'CO-RE relocation kayıtları (hangi erişim hangi alana göre düzeltilecek) ve fonksiyon/satır bilgisi',
+        ok: 'Doğru. Bytecode\'daki ofsetler önce "sahte"dir; .BTF.ext\'teki relocation kayıtları libbpf tarafından yükleme anında gerçek değerlerle doldurulur.', no: 'İpucu: ofsetler .o içinde henüz sahte; onları düzeltmek için gereken bilgi nerede?' },
+      { q: 'BCC ile libbpf/CO-RE arasındaki temel fark nedir?', opts: ['Fark yoktur', 'BCC programı her hedef makinede çalışma anında derler (derleyici + çekirdek başlıkları gerekir, ağır); libbpf/CO-RE bir kez derler, taşınabilir tek ikili üretir', 'libbpf daha yavaştır'], answer: 'BCC programı her hedef makinede çalışma anında derler (derleyici + çekirdek başlıkları gerekir, ağır); libbpf/CO-RE bir kez derler, taşınabilir tek ikili üretir',
+        ok: 'Doğru. CO-RE üretim dağıtımını hafifletir; modern araçlar (Cilium, Falco, Parca) bu modele geçti.', no: 'İpucu: biri hedefte derler, diğeri bir kez derleyip taşınabilir ikili üretir.' }
+    ]
+  },
+  next: { eyebrow: 'İzlek tamamlandı', title: 'eBPF izleği · 7/7', desc: 'Mimari → verifier → maps → tracing → ağ → güvenlik → CO-RE. Diğer izleklerle çekirdek yolculuğuna devam et.' },
+  sources: [
+    { href: 'https://nakryiko.com/posts/bpf-portability-and-co-re/', text: 'BPF portability and CO-RE (Nakryiko)', note: 'birincil: sorun + çözüm' },
+    { href: 'https://nakryiko.com/posts/bpf-core-reference-guide/', text: 'BPF CO-RE reference guide (Nakryiko)', note: 'relocation türleri, flavor' },
+    { href: 'https://docs.kernel.org/bpf/btf.html', text: 'Kernel docs: BTF', note: 'BTF biçim spesifikasyonu' },
+    { href: 'https://libbpf.readthedocs.io/en/latest/', text: 'libbpf belgeleri', note: 'API + skeleton' },
+    { href: 'https://isovalent.com/books/learning-ebpf/', text: 'Liz Rice — Learning eBPF', note: 'CO-RE bölümü' },
+    { href: 'https://github.com/libbpf/libbpf-bootstrap', text: 'libbpf-bootstrap', note: 'modern proje iskeleti' },
+    { href: 'https://github.com/aquasecurity/btfhub', text: 'BTFHub', note: 'BTF olmayan çekirdekler için' }
+  ],
+  pageTitle: 'CO-RE, taşınabilirlik ve üretim'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

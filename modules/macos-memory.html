@@ -25,8 +25,24 @@
 .jrow.killed { border-color: var(--bad); background: var(--bad-soft); }
 .jrow.killed .jn { text-decoration: line-through; color: var(--bad); }
 .jtag { font-family: var(--f-mono); font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; background: var(--bad); color: #fff; }
+/* derinlemesine: boyut-sınıfı / env şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* zone adres haritası */
+.zmap { display: grid; gap: 6px; margin: 14px 0; }
+.zmap .zrow { display: grid; grid-template-columns: 150px minmax(0,1fr); gap: 10px; align-items: center; border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); min-width: 0; }
+.zmap .zrow.k { border-color: var(--track); background: var(--track-soft); }
+.zmap .za { font-family: var(--f-mono); font-size: 11.5px; color: var(--track); font-weight: 700; white-space: nowrap; }
+.zmap .zd { font-size: 12.5px; min-width: 0; } .zmap .zd .mono { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -35,10 +51,10 @@ var MODULE = {
   eyebrow: 'Modül 6 · macOS / iOS · Bellek yönetimi',
   titleHTML: 'libmalloc ve <code>bellek sıkıştırma</code>',
   lede: 'macOS ve iOS bellek yönetiminde diskten çok RAM\'e güvenir. Bu modülde kullanıcı-alanı ayırıcısı libmalloc\'un nano bölgesini (nano zone), bellek baskısı (memory pressure) altında macOS\'un sayfaları nasıl sıkıştırdığını ve iOS\'ta Jetsam\'in uygulamaları nasıl sonlandırdığını adım adım izleyeceksin.',
-  meta: ['~18 dk', 'ön koşul: sanal bellek, malloc', 'bağlam: XNU / Darwin'],
+  meta: ['~28 dk', 'ön koşul: sanal bellek, malloc', 'bağlam: XNU / Darwin', 'derinlik: Apple kaynağı + libmalloc/XNU kaynak + deney (macOS)'],
   intuition: {
     paras: [
-      'Linux malloc modülünde gördüğün öbek (heap) mantığı burada da geçerli, ama Apple kendi ayırıcısını yazdı: <strong>libmalloc</strong>. Küçük tahsisler (allocations), hız için ayrı bir <strong>nano bölgesinden (nano zone)</strong> gelir; daha büyükler ölçeklenebilir bölgeden (scalable zone) veya doğrudan <code>mach vm_allocate</code> ile ayrılır.',
+      'Linux malloc modülünde ([[linux-malloc]]) gördüğün öbek (heap) mantığı burada da geçerli, ama Apple kendi ayırıcısını yazdı: <strong>libmalloc</strong>. Küçük tahsisler (allocations), hız için ayrı bir <strong>nano bölgesinden (nano zone)</strong> gelir; daha büyükler ölçeklenebilir bölgeden (scalable zone) veya doğrudan <code>mach vm_allocate</code> ile ayrılır.',
       'Asıl fark bellek dolunca ortaya çıkar. Çoğu masaüstü sistem sayfaları diske (swap) yazar. macOS önce <strong>belleği sıkıştırır (compressed memory)</strong>: en az kullanılan sayfaları RAM içinde sıkıştırıp yer açar — diske gitmekten çok daha hızlı. iOS\'ta ise disk takası (swap) yoktur; bellek kritikleşince <strong>Jetsam</strong> (memorystatus), önceliğe göre uygulama sonlandırır.'
     ],
     ideas: [
@@ -116,60 +132,129 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: libmalloc, compression ve Jetsam",
-    html: `<p class="lead">macOS ve iOS aynı user-space allocator'ı (libmalloc) paylaşır ama bellek baskısına çok farklı tepki verir: macOS sayfaları RAM'de sıkıştırır, iOS ise uygulamaları öldürür. Bu bölüm allocator'ın iç yapısını ve iki platformun memory pressure stratejisini açar.</p>
+    heading: "Derinlemesine: libmalloc, compressor ve Jetsam",
+    html: `<p class="lead">Nano/scalable ikilemi hikâyenin iskeleti; asıl ayrıntı, libmalloc'un zone soyutlamasında, nano ile magazine ayırıcısının iç düzeninde, boyut sınıflarının (size class) nasıl yuvarlandığında, çekirdek tarafında Mach VM ile compressor'ın nasıl buluştuğunda ve iOS'ta Jetsam'in uygulamayı hangi ölçüte göre öldürdüğünde saklı. Bu bölüm o katmanı Apple kaynağı (libmalloc, XNU osfmk/vm) ve Levin'in *OS Internals serisi seviyesinde açar.</p>
 
-<h3>1. libmalloc: nano zone ve scalable malloc</h3>
-<p>Apple'ın allocator'ı tek bir yapı değil, boyuta göre ayrılmış birkaç <strong>malloc zone</strong>'dan oluşur. Küçük ve çok sık yapılan tahsisler (tipik olarak ≤ 256 byte) <strong>nano zone</strong>'dan gelir: boyut sınıflarına bölünmüş, kilitsiz hızlı yollar olan, cache-dostu bir bölge. Daha büyük tahsisler <strong>scalable malloc</strong> (magazine malloc) tarafından karşılanır: her CPU'ya bir <strong>magazine</strong> düşer, böylece çok çekirdekli yükte lock contention azalır. Çok büyük istekler doğrudan <code>mmap</code> benzeri sanal bellek çağrılarıyla ayrılır.</p>
-<div class="manpage src-apple"><div class="ref">malloc(3) · DESCRIPTION</div><p class="orig">The malloc() function allocates size bytes of memory and returns a pointer to the allocated memory.</p><p>Bu basit sözleşmenin altında, libmalloc isteği boyutuna göre doğru zone'a yönlendirir; nano zone küçük nesneler için optimize edilmiştir, scalable malloc ise büyük ve paralel yükler için.</p></div>
+<h3>1. libmalloc: zone soyutlaması ve malloc_zone_t</h3>
+<p>Apple'ın ayırıcısı tek bir heap değil, bir <strong>zone</strong> koleksiyonudur. Her zone bir <code>malloc_zone_t</code> yapısıdır ve özünde bir <strong>fonksiyon işaretçisi tablosudur (dispatch table)</strong>: <code>malloc</code>, <code>calloc</code>, <code>free</code>, <code>realloc</code>, <code>memalign</code>, <code>size</code>, <code>batch_malloc</code>, <code>introspect</code> gibi alanlar her zone'un kendi uygulamasına işaret eder. Yani <code>malloc(3)</code> aslında "o anki varsayılan zone'un <code>malloc</code> işaretçisini çağır" demektir. Bu tasarım, farklı tahsis stratejilerini (nano, scalable) tek bir arayüzün arkasında değiştirilebilir kılar; uygulamalar <code>malloc_create_zone()</code> ile kendi özel zone'larını da yaratabilir (ör. bir alt sistemin tüm tahsislerini tek seferde <code>malloc_destroy_zone()</code> ile bırakmak için).</p>
+<div class="manpage src-apple"><div class="ref">malloc(3) · DESCRIPTION</div><p class="orig">The malloc() function allocates size bytes of memory and returns a pointer to the allocated memory.</p><p>Bu basit sözleşmenin altında libmalloc, isteği boyutuna göre doğru zone'a yönlendirir. Aynı man sayfasının ENVIRONMENT bölümü, çalışma anında ayırıcının davranışını değiştiren <code>Malloc*</code> ortam değişkenlerini (debugging anahtarları) de belgeler — bunlara 6. başlıkta döneceğiz.</p></div>
 <div class="deflist">
-<div><dt>nano zone</dt><dd>Küçük tahsisler (≤ 256 byte). Boyut sınıflarına bölünmüş, çok hızlı; kısa ömürlü nesnelerin çoğunu karşılar.</dd></div>
-<div><dt>scalable malloc</dt><dd>Orta/büyük tahsisler. Per-CPU magazine'ler ile lock contention'ı azaltır.</dd></div>
-<div><dt>malloc zone</dt><dd>Bağımsız heap bölgesi (kendi metadata ve kilidiyle). Uygulamalar özel zone da yaratabilir.</dd></div>
+<div><dt>malloc_zone_t</dt><dd>Bir zone'un dispatch table'ı: tahsis/serbest bırakma işlevlerine işaretçiler + <code>introspect</code> (araçların zone'u gezmesini sağlayan arayüz) + <code>version</code>. Her ayırıcı ailesi (nano, scalable) bu tablonun kendi uygulamasıdır.</dd></div>
+<div><dt>default zone</dt><dd>Sürecin ilk tahsiste kurduğu birincil zone. Modern 64-bit'te bir "helper/virtual" default zone, isteği boyutuna göre nano veya scalable zone'a dağıtır.</dd></div>
+<div><dt>custom zone</dt><dd><code>malloc_create_zone()</code> ile yaratılan bağımsız heap: kendi metadata ve kilidi. CoreFoundation/CF gibi çatılar kendi zone'larını kullanabilir.</dd></div>
 </div>
+<div class="manpage src-code"><div class="ref">libmalloc · malloc.c — malloc_zone_malloc()</div><p>Üst düzey <code>malloc()</code>, <code>default_zone</code>'u çözüp onun <code>->malloc</code> işaretçisini çağırır. Default zone, ilk kullanımda gerçek zone'ları (nano + scalable) ayağa kaldıran bir ön-yüzdür; <code>MallocNanoZone</code> ortam değişkeni nano yolunun açık olup olmadığını belirler. Alan adları ve ara katman XNU/libmalloc sürümüne göre değişir; mantık sabittir: tek arayüz, boyuta göre birden çok ayırıcı.</p></div>
 
-<h3>2. Hata ayıklama: Guard Malloc ve MallocStackLogging</h3>
-<p>libmalloc'un güçlü tanı araçları vardır. <code>libgmalloc</code> (Guard Malloc) her tahsisi ayrı bir sayfaya koyup komşu sayfayı korumasız bırakır, böylece bir buffer overflow anında segmentation fault'a döner. <code>MallocStackLogging</code> her tahsisin stack trace'ini tutar; <code>leaks</code> ve <code>malloc_history</code> araçları bununla bir use-after-free veya leak'i tahsis noktasına bağlar. Bunlar ASan'ın macOS'taki tamamlayıcılarıdır.</p>
+<h3>2. default zone ve free() doğru zone'u nasıl bulur</h3>
+<p>Birden çok zone varsa bir can alıcı soru doğar: elinde yalnızca bir işaretçi olan <code>free(p)</code>, bu bloğun hangi zone'a ait olduğunu nereden bilir? Cevap <strong>adrese bakmaktır</strong>. Her zone kendi sanal bellek bölgelerini (region) ayırır ve bu bölgeler tanınabilir adres aralıklarına düşer. <code>free()</code> önce işaretçinin hangi bölgeye düştüğünü bulur (nano kendi aralığını hızlıca sınar; scalable, region'larını bir tabloda tutar), oradan sahibi zone'u belirler ve onun <code>->free</code> işleyicisini çağırır. Bu yüzden <code>vmmap</code> çıktısında tahsisler <code>MALLOC_NANO</code>, <code>MALLOC_TINY</code>, <code>MALLOC_SMALL</code>, <code>MALLOC_LARGE</code> gibi ayrı adlarla ayrı adres kuşaklarında görünür.</p>
+<div class="zmap">
+  <div class="zrow k"><span class="za">nano zone</span><span class="zd">küçük tahsisler (≤ 256 bayt). <span class="mono">vmmap: MALLOC_NANO</span> — tipik olarak yüksek, kendine ait bir adres kuşağı.</span></div>
+  <div class="zrow"><span class="za">scalable · tiny</span><span class="zd">küçük/orta nesneler; 16 baytlık quantum. <span class="mono">vmmap: MALLOC_TINY</span></span></div>
+  <div class="zrow"><span class="za">scalable · small</span><span class="zd">orta nesneler; 512 baytlık quantum. <span class="mono">vmmap: MALLOC_SMALL</span></span></div>
+  <div class="zrow"><span class="za">scalable · large</span><span class="zd">büyük istekler doğrudan <code>vm_allocate</code>. <span class="mono">vmmap: MALLOC_LARGE</span></span></div>
+</div>
+<p>Pratik sonuç: bir işaretçinin adresine bakarak hangi zone/boyut sınıfından geldiğini tahmin edebilirsin — bu hem hata ayıklamada hem de heap grooming (yığın düzenleme) saldırılarında kullanılır: saldırgan, kurban nesnesiyle kontrol ettiği nesneyi <em>aynı</em> bölgeye düşürmek için boyut seçimini buna göre ayarlar. Ayrıntı: [[offensive-heap-grooming]].</p>
 
-<h3>3. Memory pressure: sistem haber verir</h3>
-<p>Linux'ta bellek azaldığında genelde iş <strong>page fault</strong> ve OOM killer'a kalır. macOS/iOS daha proaktiftir: kernel bir <strong>memory pressure</strong> seviyesi yayınlar ve uygulamalar bir <code>DISPATCH_SOURCE_TYPE_MEMORYPRESSURE</code> dispatch source ile bunu dinleyip önbelleklerini gönüllü boşaltabilir. Seviyeler kabaca normal → warn → critical olarak ilerler; iyi davranan uygulamalar critical'dan önce bellek bırakarak kendilerinin öldürülmesini önler.</p>
+<h3>3. Nano allocator: küçük ve hızlı yol</h3>
+<p>Çoğu nesne küçük ve kısa ömürlüdür; bu yüzden en sık yürüyen yol en hızlısı olmalıdır. <strong>Nano allocator</strong> yalnızca <strong>≤ 256 baytlık</strong> istekleri karşılar ve isteği <strong>16 baytlık quantum</strong>'a yuvarlar — yani 16 adet boyut sınıfı vardır (16, 32, 48, … 256). Nano, başlangıçta büyük ve bitişik bir sanal bellek bölgesini rezerve eder (ama fiziksel sayfalar yalnızca dokundukça bağlanır) ve her boyut sınıfı için ayrı slot dizileri tutar. Bir tahsis çoğunlukla ilgili sınıfın free list'inden tek bir işaretçi çekmeye iner: kilit çekişmesi en aza indirilmiş, cache-dostu, dallanması az bir hızlı yol.</p>
+<p>Bu, Linux glibc'nin <strong>tcache</strong>'ine (her thread'e küçük, kilitsiz bir önbellek) kavramsal olarak çok benzer — ikisi de "küçük ve sık" durumunu genel ayırıcıdan ayırıp hızlandırır; isimler ve iç düzen farklıdır. Karşılaştırma için: [[linux-malloc]]. Modern libmalloc'ta nano'nun ikinci bir uyarlaması (<strong>nanov2</strong>) boyut sınıflarını "blok" ve "arena" kavramlarıyla yeniden düzenler; amaç aynıdır, iç yerleşim evrilmiştir.</p>
+<div class="manpage src-code"><div class="ref">libmalloc · nanov2_malloc.c / nano_malloc.c</div><p>Nano ayırıcısı sabit <code>NANO_MAX_SIZE</code> (256 bayt) ve <code>NANO_REGIME_QUANTA_SIZE</code> (16 bayt) üzerine kuruludur; istek bu quantum'a yuvarlanıp uygun boyut sınıfının serbest listesine yönlendirilir. nanov2, sınıfları bant/arena düzenine taşır. Dosya adı ve düzen sürüme göre değişir (<code>nano_malloc.c</code> → <code>nanov2_malloc.c</code>); sınır değerler sabittir.</p></div>
 
-<h3>4. macOS: compressed memory</h3>
-<p>macOS, bellek dolduğunda hemen diske swap yapmak yerine en az kullanılan (least-recently-used) sayfaları <strong>RAM içinde</strong> sıkıştırır (WKdm benzeri hızlı bir algoritma). Sıkıştırılmış bir sayfaya tekrar erişilirse anında açılır — bu, diske gitmekten çok daha hızlıdır. Yalnızca compression de yetmezse sıkıştırılmış sayfalar swap dosyasına yazılır. Böylece "kullanılan bellek" fiziksel RAM'den fazla görünebilir; <code>vm_stat</code> çıktısındaki "compressed" sayacı bunu gösterir.</p>
-
-<h3>5. iOS: Jetsam (memorystatus)</h3>
-<p>iOS'ta kullanıcı tarafından yönetilen bir swap dosyası <strong>yoktur</strong>. Bellek azaldığında devreye <strong>Jetsam</strong> (çekirdekteki <code>memorystatus</code> alt sistemi) girer: her process'e bir <strong>jetsam priority</strong> band'i atanır (ön plandaki uygulama en yüksek, arka plandakiler ve daemon'lar daha düşük) ve bellek baskısında en düşük öncelikli process'ten başlayarak sonlandırır. Ayrıca her process'in bir <strong>dirty page limit</strong>'i vardır; bunu aşan uygulama tek başına da öldürülebilir. Bu yüzden iOS'ta "arka plandaki uygulama hatırlanmıyor" davranışı aslında bir bellek güvenlik politikasıdır.</p>
+<h3>4. Scalable (magazine) allocator: tiny, small, large</h3>
+<p>Nano'ya sığmayan her şey <strong>scalable malloc</strong>'a (tarihsel adıyla <code>szone</code>, modern adıyla <strong>magazine malloc</strong>) gider. Scalable, isteği üç kabaca kümeye böler:</p>
 <div class="deflist">
-<div><dt>jetsam priority</dt><dd>Process'in öldürülme sırası. Foreground uygulama en korunaklı; idle daemon'lar ilk kurban.</dd></div>
-<div><dt>dirty page limit</dt><dd>Bir process'in tutabileceği değiştirilmiş (dirty) sayfa üst sınırı; aşılırsa tek başına Jetsam hedefi olur.</dd></div>
+<div><dt>tiny</dt><dd>En küçük scalable sınıfı; <strong>16 baytlık quantum</strong>, kabaca 1 KB'a kadar. Bir "tiny region" sayfalara bölünür, blokların durumu bölge sonundaki metadata'da (bitmap benzeri) tutulur.</dd></div>
+<div><dt>small</dt><dd>Orta boy; <strong>512 baytlık quantum</strong>, tiny ile large arasındaki on-küsur KB'lık aralık. Kendi region ve metadata düzeni vardır.</dd></div>
+<div><dt>large</dt><dd>Eşiğin üstündeki büyük istekler. Boyut sınıfı yok: istek doğrudan Mach'ın sanal bellek çağrısıyla (<code>mach_vm_map</code>/<code>vm_allocate</code>) sayfa hizalı ayrılır ve bir "large entries" tablosunda izlenir. <code>free</code> bunu doğrudan çekirdeğe iade eder.</dd></div>
 </div>
+<p>Asıl mühendislik, çok çekirdekli ölçeklenmededir. Tek bir global kilit, çok iş parçacıklı bir uygulamada <strong>lock contention</strong> (kilit çekişmesi) darboğazı yaratır. Scalable bunu <strong>magazine</strong> kavramıyla çözer: her fiziksel CPU'ya bir magazine düşer; bir thread tahsis isteyince o anki CPU'nun magazine'inden, kendi kilidiyle, hizmet alır. Böylece farklı çekirdekler birbirini beklemez. Kullanılmayan bellek, magazine'ler arasında bir "depot" (recirculation depot) üzerinden dengelenir. Bu, Linux glibc'nin <strong>arena</strong> fikrinin (çok iş parçacığına çok heap) Apple karşılığıdır — bkz. [[linux-malloc]].</p>
+<div class="manpage src-code"><div class="ref">libmalloc · magazine_malloc.c — szone / magazine</div><p>Scalable zone, <code>tiny</code>, <code>small</code> ve <code>large</code> için ayrı yönetim yapıları tutar; tiny/small region'ları sabit boyutlu olup blok durumunu bölge metadata'sında saklar, large ise doğrudan VM'den gelir. Magazine sayısı CPU sayısına bağlanır; her magazine kendi serbest listeleri ve kilidiyle çalışıp çok çekirdekli yükte çekişmeyi azaltır. Tam eşik değerleri (tiny/small/large sınırları) sürüme ve mimariye göre değişir.</p></div>
 
-<h3>6. Linux ile karşılaştırma</h3>
-<p>Üç strateji de aynı problemi (fiziksel RAM'den fazla talep) çözer ama farklı tercihlerle: Linux swap/zram + OOM killer kullanır (reaktif, son çare süreç öldürme); macOS compressed memory ile süreçleri yaşatmaya öncelik verir; iOS ise swap'ı tamamen reddedip Jetsam ile agresif ama öngörülebilir biçimde öldürür. zram ile macOS compression kavramsal olarak çok benzer: ikisi de diske gitmeden önce RAM içinde sıkıştırır.</p>`
+<h3>5. Size class ve quantization: neden tam istediğin kadar almıyorsun</h3>
+<p>Hiçbir modern ayırıcı sana tam istediğin bayt sayısını vermez; isteği bir <strong>boyut sınıfına (size class)</strong> yukarı yuvarlar — buna <strong>quantization</strong> denir. <code>malloc(1)</code> çağırsan bile nano sana en küçük sınıfı (16 bayt) verir; <code>malloc(17)</code> ise 32 bayta yuvarlanır. Yuvarlamanın iki nedeni vardır: (1) her sınıf için tek tip bloklar, free list yönetimini ve yeniden kullanımı basitleştirir; (2) metadata'yı küçük tutar. Bedeli <strong>iç parçalanmadır (internal fragmentation)</strong>: 17 bayt isteyip 32 bayt tüketirsin, aradaki 15 bayt israftır. Gerçekte ayrılan boyutu <code>malloc_size(p)</code> ile öğrenebilirsin.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">sınıf 1</span><span class="nm">16 B</span></div>
+  <div class="bitcell k"><span class="r">sınıf 2</span><span class="nm">32 B</span></div>
+  <div class="bitcell k"><span class="r">sınıf 3</span><span class="nm">48 B</span></div>
+  <div class="bitcell"><span class="r">…</span><span class="nm">… (16'şar)</span></div>
+  <div class="bitcell k"><span class="r">sınıf 16</span><span class="nm">256 B</span></div>
+  <div class="bitcell sec wide"><span class="r">&gt; 256 B</span><span class="nm">scalable: tiny (16) → small (512) → large</span></div>
+  <span class="legend">Nano'da 16 baytlık quantum → 16 boyut sınıfı; istek bir üst sınıfa yuvarlanır. Üstünde scalable'ın kendi quantum'ları devreye girer.</span>
+</div>
+<p>Güvenlik açısından boyut sınıfı belirleyicidir: bir heap overflow ya da use-after-free'in sömürülebilirliği, kurban nesnenin <em>hangi sınıfta/bölgede</em> yaşadığına bağlıdır, çünkü saldırgan yalnızca aynı sınıfa düşen nesnelerle onun yerini "doldurabilir" (heap grooming). Aynı mantığın çekirdek tarafındaki karşılığı kalloc boyut sınıflarıdır: [[macos-kalloc]].</p>
+
+<h3>6. malloc hata ayıklama: Guard Malloc, Scribble, StackLogging</h3>
+<p>libmalloc, bellek hatalarını yakalamak için güçlü ve ortam değişkenleriyle açılan tanı modları sunar. Bunlar ASan'ın (AddressSanitizer) macOS'taki tamamlayıcılarıdır; derleme gerektirmeden, var olan bir ikili dosyaya uygulanabilirler.</p>
+<div class="deflist">
+<div><dt>libgmalloc (Guard Malloc)</dt><dd><code>DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib</code> ile yüklenir. Her tahsisi <em>kendi sayfasına</em> koyar ve bitişiğine korumasız (guard) bir sayfa yerleştirir; bir buffer overflow erişim anında <code>EXC_BAD_ACCESS</code>'e döner. <code>MALLOC_PROTECT_BEFORE</code> ile korumayı başa alıp underflow'u da yakalar. Yavaştır ama hatayı <em>tam oluştuğu anda</em> gösterir.</dd></div>
+<div><dt>MallocScribble / MallocPreScribble</dt><dd><code>MallocScribble=1</code> serbest bırakılan belleği <code>0x55</code> ile doldurur (serbest belleği kazara kullanmayı çökmeye çevirir). <code>MallocPreScribble=1</code> yeni tahsisi <code>0xAA</code> ile doldurur (ilklendirilmemiş bellek okumalarını ortaya çıkarır).</dd></div>
+<div><dt>MallocGuardEdges</dt><dd>Büyük (large) tahsislerin kenarlarına guard sayfaları ekler; sınır taşmalarını (edge overflow) yakalar.</dd></div>
+<div><dt>MallocStackLogging</dt><dd>Her tahsis/serbest bırakmanın stack trace'ini kaydeder. Bununla <code>malloc_history &lt;pid&gt; &lt;adres&gt;</code> bir bloğun nerede ayrıldığını/bırakıldığını, <code>leaks</code> ise sızıntıları tahsis noktasına kadar izler. <code>MallocStackLoggingNoCompact=1</code> tüm kayıtları saklar.</dd></div>
+<div><dt>MallocErrorAbort / MallocCheckHeapStart</dt><dd>Heap bozulması saptanınca abort eder; periyodik heap tutarlılık kontrolü açar. CI/fuzzing ortamlarında hatayı erken ve kesin biçimde patlatmak için.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">malloc(3) · ENVIRONMENT</div><p>Man sayfası bu <code>Malloc*</code> değişkenlerini ve davranışlarını listeler. Bunlar çalışma anında okunur; programı yeniden derlemeden, yalnızca ortam değişkenini ayarlayıp çalıştırarak Guard Malloc veya stack logging'i devreye alırsın. Bu yüzden hata ayıklama ve güvenlik analizinde ilk başvurulan araçlardır.</p></div>
+
+<h3>7. Çekirdek VM tarafı: vm_allocate, VM object, pmap ve purgeable memory</h3>
+<p>libmalloc kullanıcı tarafıdır; bir zone fiziksel kaynağı tükenince çekirdekten yeni sanal bellek ister. Bu istek Mach'ın VM çağrısıdır: <code>vm_allocate</code> / <code>mach_vm_map</code>. Çekirdek bir <strong>VM object</strong> (sayfaların mantıksal kaynağı) kurar, bunu sürecin adres haritasına (<code>vm_map</code>) bir <strong>VM map entry</strong> olarak bağlar; fiziksel sayfa ve donanım sayfa tablosu girişleri ise ilk erişimde, <strong>pmap</strong> (makineye özel sayfa eşleme katmanı) tarafından, bir page fault üzerinden kurulur. Yani <code>malloc</code> "başarılı" dönse bile fiziksel RAM henüz bağlanmamış olabilir — tıpkı Linux'taki demand paging gibi. VM object, pager ve pmap ayrıntısı ayrı bir modülün konusu: [[macos-vm]]. Adres çevirisinin donanım tarafı için: [[linux-vm]].</p>
+<p>macOS/iOS'a özgü güçlü bir araç <strong>purgeable memory</strong>'dir: bir uygulama belleği "atılabilir (volatile)" olarak işaretleyebilir (<code>vm_purgable_control</code>, <code>VM_PURGABLE_VOLATILE</code>). Bellek baskısı gelince çekirdek bu sayfaları <em>sormadan</em> geri alabilir; uygulama sonradan bölgeyi <code>VM_PURGABLE_NONVOLATILE</code> yapıp içeriğin hâlâ geçerli olup olmadığını öğrenir. Yeniden üretilebilir önbellekler (ör. çözülmüş görüntüler, <code>NSCache</code>) için idealdir: baskı altında ücretsiz boşalır, baskı yokken elde kalır — Jetsam'in uygulamayı öldürmesine gerek kalmadan bellek geri verilir.</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I · Process Memory</div><p>Levin'in özetlediği gibi: XNU'da kullanıcı belleği bir VM object + pmap ikilisiyle yönetilir; purgeable bölgeler, uygulamanın "bu bellek benim için kritik değil" demesinin kurumsal yoludur ve çekirdeğe baskı altında ucuz geri kazanım imkânı verir. (Levin'den paraphrase; birincil kaynak XNU osfmk/vm.)</p></div>
+
+<h3>8. macOS: memory compressor (WKdm)</h3>
+<p>macOS'un imza mekanizması budur: bellek dolduğunda <strong>hemen diske swap yapmaz</strong>, önce en az kullanılan (LRU) anonim sayfaları <strong>RAM içinde sıkıştırır</strong>. Çekirdeğin sayfa dışılama yolu (<code>vm_pageout</code>), aday sayfaları <strong>compressor</strong>'a verir; compressor onları <strong>WKdm</strong> (Wilson–Kaplan direct-mapped; sözlük tabanlı, çok hızlı bir algoritma) ile sıkıştırıp "compressor segment"lerinde (<code>c_segment</code>) RAM'de tutar. Sayfaya tekrar erişilirse anında açılır (decompress) — diske gidip gelmekten kat kat hızlı. Ancak sıkıştırma da yetmezse, sıkıştırılmış segmentler bir swap dosyasına (<code>/var/vm</code>) yazılır; swap burada <em>son çaredir</em>, ilk refleks değil.</p>
+<p>Bu, kullanıcıyı şaşırtan tablonun sebebidir: Activity Monitor'da "Swap Used" düşükken "Compressed" yüksek olabilir — çünkü bellek diske değil, RAM içinde küçültülerek tutulmaktadır. <code>vm_stat</code> çıktısındaki <em>Pages occupied by compressor</em>, <em>Compressions</em> ve <em>Decompressions</em> sayaçları tam bunu ölçer. iOS'ta compressor ayrıca <strong>app freezer</strong>'ın temelidir: askıya alınan bir uygulamanın tüm dirty belleği sıkıştırılarak "donar", böylece RAM boşalır ama uygulama durumu korunur.</p>
+<div class="manpage src-code"><div class="ref">XNU · osfmk/vm/vm_compressor.c · WKdmCompress.c</div><p>Compressor, sayfaları segmentlere paketler ve WKdm ile sıkıştırır (<code>WKdmCompress</code>/<code>WKdmDecompress</code>). <code>vm_pageout</code> hangi sayfaların compressor'a gideceğine karar verir; compressor doluluğu ve baskı, swap'a yazmayı ve memorystatus'ı tetikler. <code>sysctl vm.compressor_mode</code> ile derlenmiş modu görebilirsin.</p></div>
+
+<h3>9. iOS/macOS: Jetsam (memorystatus)</h3>
+<p>Kullanıcı yönetimli klasik swap, iOS'ta <strong>yoktur</strong>. Bellek kritikleşince devreye çekirdekteki <strong>memorystatus</strong> alt sistemi — namıdiğer <strong>Jetsam</strong> — girer. Mantığı OOM killer'dan daha <em>öngörülebilirdir</em>: her process bir <strong>jetsam priority band</strong>'ine yerleştirilir (ön plandaki uygulama en korunaklı üst bantta; askıdaki uygulamalar, arka plan görevleri ve idle daemon'lar daha düşük bantlarda). Jetsam thread'i, baskı yükseldiğinde <em>en düşük banttan</em> başlayarak process öldürür; aynı bant içinde genelde en çok bellek tutan hedef alınır. Böylece "hangi uygulama gidecek" rastgele değil, politika gereğidir — ön plandaki uygulamanı neredeyse hiç kaybetmezsin.</p>
+<p>İkinci bir tetik <strong>per-process bellek limiti</strong>dir (high-water-mark / dirty page limit): bir uygulama kendine ayrılan sınırı aşarsa, sistem genel baskıda olmasa bile tek başına öldürülebilir (<code>EXC_RESOURCE</code>). Bu yüzden iOS'ta "arka plandaki uygulama hatırlanmıyor" davranışı bir hata değil, kasıtlı bir bellek güvenlik politikasıdır: sınırlı RAM'de ön plan deneyimini korumanın bedeli, arka planın feda edilebilir olmasıdır.</p>
+<div class="deflist">
+<div><dt>jetsam priority band</dt><dd>Öldürülme sırası. <code>JETSAM_PRIORITY_IDLE</code> en alt (ilk kurban), ön plan uygulaması en üst bantlarda. launchd/daemon yaşam döngüsüyle bağ: [[macos-launchd]].</dd></div>
+<div><dt>dirty page limit</dt><dd>Process'in tutabileceği değiştirilmiş (dirty) sayfa üst sınırı; aşılırsa sistem baskısı olmasa bile tek başına Jetsam hedefi.</dd></div>
+<div><dt>freezer</dt><dd>Öldürmeye alternatif: uygun uygulamalar öldürülmek yerine compressor'a "dondurulur"; geri dönüşte hızlı uyanır.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">XNU · bsd/kern/kern_memorystatus.c — memorystatus_thread()</div><p>memorystatus, process'leri öncelik bantlarına göre bağlı listelerde tutar; baskı sinyali gelince <code>memorystatus_thread</code> en düşük bant adaylarını değerlendirip <code>memorystatus_kill_process</code> ile sonlandırır. Per-process limitler ve bantlar bsd katmanındadır (süreç kavramı BSD'de yaşar — [[macos-bsd]]), ama baskı ölçümü VM/compressor tarafından beslenir.</p></div>
+
+<h3>10. Memory pressure bildirimleri ve Linux ile karşılaştırma</h3>
+<p>macOS/iOS'u proaktif yapan şey, öldürmeden <em>önce</em> uyarmasıdır. Çekirdek bir <strong>memory pressure</strong> seviyesi (normal → warn → critical) yayınlar; uygulamalar bunu bir GCD <code>DISPATCH_SOURCE_TYPE_MEMORYPRESSURE</code> dispatch source ile dinleyip önbelleklerini gönüllü boşaltabilir (UIKit tarafında <code>didReceiveMemoryWarning</code>). İyi davranan bir uygulama critical'dan önce bellek bırakarak kendini Jetsam'den kurtarır. Dispatch source'ların GCD üzerindeki mekaniği: [[macos-gcd]]. Seviyeyi <code>sysctl kern.memorystatus_vm_pressure_level</code> ile, baskıyı ise <code>memory_pressure</code> aracıyla elle tetikleyip gözlemleyebilirsin.</p>
+<p>Üç strateji de aynı problemi (fiziksel RAM'den fazla talep) çözer ama farklı felsefelerle:</p>
+<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Boyut</th><th>macOS</th><th>iOS</th><th>Linux</th></tr></thead><tbody>
+<tr><td>İlk refleks</td><td>Compressor (WKdm, RAM içi)</td><td>Compressor + freezer</td><td>Sayfa dışılama, zram/swap</td></tr>
+<tr><td>Swap</td><td>Son çare (sıkıştırma yetmezse)</td><td>Klasik app swap yok</td><td>Birincil mekanizma</td></tr>
+<tr><td>Son çare</td><td>Nadiren Jetsam/öldürme</td><td>Jetsam (öncelik bandı)</td><td>OOM killer (<code>oom_score</code>)</td></tr>
+<tr><td>Uyarı</td><td>Memory pressure bildirimi</td><td>Memory pressure + dirty limit</td><td>PSI / cgroup bildirimleri</td></tr>
+<tr><td>Ölçüt</td><td>LRU sayfa + gönüllü yanıt</td><td>Jetsam priority band</td><td>oom_score / badness</td></tr>
+</tbody></table></div>
+<p>Kısaca: <strong>macOS süreçleri yaşatmaya</strong> (sıkıştır, öldürme) öncelik verir; <strong>iOS swap'ı reddedip</strong> Jetsam ile agresif ama öngörülebilir biçimde öldürür; <strong>Linux</strong> swap/zram + OOM killer ile reaktif davranır. Kavramsal olarak macOS compressor ≈ Linux zram (ikisi de diske gitmeden RAM içinde sıkıştırır), iOS Jetsam ≈ Linux OOM killer (biri öncelik bandına, öteki oom_score'a göre öldürür). Fikirler ortak; isimler ve politika ayrıntıları farklıdır. Çekirdek-içi bellek ayırıcısı (zone/kalloc) tarafı için: [[macos-kalloc]]; XNU'nun genel mimarisi için: [[macos-xnu]].</p>`
   },
   underHood: {
-    html: '<p class="prose">Kullanıcı tarafında <code>malloc</code>, libmalloc\'un uygun bölgesine iner; bölge yeni sayfaya ihtiyaç duyunca Mach\'ın <code>vm_allocate</code>\'ini çağırır (Mach sanal bellek modülüne köprü). Bellek baskısı tarafında iki ayrı mekanizma vardır.</p>' +
+    html: '<p class="prose">Bir tahsisin yolunu baştan sona izleyelim: kullanıcı tarafında <code>malloc</code> libmalloc\'un uygun zone\'una iner; zone fiziksel kaynağı tükenince Mach\'ın VM çağrısıyla çekirdekten sayfa ister; fiziksel RAM ise ilk erişimde bağlanır. Bellek baskısı geldiğinde ise zincir çekirdeğin dışılama yoluna ve iki ayrı son-çare mekanizmasına (compressor, Jetsam) dallanır. Apple kaynağı açık olduğu için bu zinciri dosya düzeyinde izleyebilirsin.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">malloc()</span><span class="where">libmalloc</span><p>Boyuta göre nano veya scalable bölge seçilir; nano küçük nesneler için hızlı yoldur.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">vm_allocate / mach_vm_map</span><span class="where">Mach VM</span><p>Bölge yeni sayfa isteyince çekirdekten sanal bellek ayrılır.</p></div></li>' +
-      '<li class="boundary"><div>bellek baskısı altında · iki yol</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">vm_compressor</span><span class="where">macOS / osfmk/vm</span><p>En az kullanılan sayfalar RAM içinde sıkıştırılır (WKdm). Swap son çaredir.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">memorystatus (Jetsam)</span><span class="where">iOS / bsd/kern</span><p>Öncelik bandına göre uygulama sonlandırılır; swap yoktur. Linux OOM killer\'ın karşılığı.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">malloc(sz) → default_zone-&gt;malloc</span><span class="where">libmalloc · malloc.c</span><p>İstek, o anki default zone\'un dispatch table\'ındaki <code>malloc</code> işaretçisine iner.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">nano_malloc / szone_malloc</span><span class="where">nanov2_malloc.c · magazine_malloc.c</span><p>Boyuta göre zone seçilir: ≤ 256 B ise nano hızlı yolu (free list\'ten tek işaretçi); büyükse scalable\'ın tiny/small magazine\'i ya da large.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">vm_allocate / mach_vm_map</span><span class="where">Mach trap → çekirdek</span><p>Zone\'un region\'ı bitince (veya large istek doğrudan) çekirdekten sanal bellek istenir.</p></div></li>' +
+      '<li class="boundary"><div>kullanıcı → çekirdek (Mach VM)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">vm_map_enter → (ilk erişimde) pmap_enter</span><span class="where">osfmk/vm/vm_map.c</span><p>VM object + map entry kurulur; fiziksel sayfa ve donanım sayfa tablosu girişi ilk page fault\'ta, pmap tarafından bağlanır (demand paging). Ayrıntı: [[macos-vm]].</p></div></li>' +
+      '<li class="boundary"><div>bellek baskısı altında · iki son çare</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">vm_pageout → vm_compressor (WKdm)</span><span class="where">macOS · osfmk/vm/vm_compressor.c</span><p>LRU sayfalar RAM içinde WKdm ile sıkıştırılıp c_segment\'lerde tutulur. Swap yalnızca sıkıştırma yetmezse devreye girer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">memorystatus_thread → memorystatus_kill_process</span><span class="where">iOS/macOS · bsd/kern/kern_memorystatus.c</span><p>Jetsam: en düşük öncelik bandından başlayarak process sonlandırılır; klasik app swap yok. Linux OOM killer\'ın karşılığı.</p></div></li>' +
       '</ol>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Durum</th><th>macOS</th><th>iOS</th><th>Linux</th></tr></thead><tbody>' +
-      '<tr><td>Bellek dolunca</td><td>Sıkıştırma (compressor)</td><td>Sıkıştırma + Jetsam</td><td>zram / swap</td></tr>' +
-      '<tr><td>Kritik seviye</td><td>Swap (son çare)</td><td>Jetsam uygulama öldürür</td><td>OOM killer</td></tr>' +
-      '<tr><td>Öncelik ölçütü</td><td>LRU sayfalar</td><td>Uygulama öncelik bandı</td><td>oom_score</td></tr>' +
-      '</tbody></table></div>'
+      '<p class="prose" style="margin-top:14px">Neden iki ayrı dal? Çünkü macOS ve iOS aynı zinciri paylaşır ama farklı noktada durur: macOS çoğu zaman compressor\'da kalır (süreçleri yaşatır), iOS ise swap olmadığı için daha erken Jetsam\'e geçer (öngörülebilir biçimde öldürür). Tahsis tarafı ortak, baskı tarafı ayrışır.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Bellek durumunu gör (macOS)', p: 'vm_stat sıkıştırılmış sayfaları (compressor) ve sayfa durumlarını gösterir. "Pages occupied by compressor" satırına bak.',
-        shells: [{ label: 'terminal (macOS) · temsilî', copy: 'vm_stat', pre: '<span class="c">$</span> vm_stat\nPages free:                      123456.\nPages active:                   987654.\n<span class="y">Pages occupied by compressor:   456789.</span>\nCompressions:                 12345678.\nDecompressions:                9876543.' }] },
-      { h3: '2. Bir uygulamanın bellek izi', p: 'footprint ve heap, bir sürecin dirty/compressed bellek dökümünü ve zone bazlı tahsisleri verir.',
-        shells: [{ label: 'terminal (macOS) · temsilî', copy: 'footprint <pid>', pre: '<span class="c">$</span> footprint 501\n<span class="c"># phys_footprint, dirty, compressed sütunları; MALLOC_NANO / MALLOC_TINY bölgeleri</span>' }] },
-      { h3: '3. Bellek baskısını tetikle (macOS)', p: 'memory_pressure aracı sistemde yapay baskı oluşturur; uygulamaların sıkıştırma ve pressure sinyallerine tepkisini gözlemleyebilirsin.',
-        shells: [{ label: 'terminal (macOS)', copy: 'memory_pressure -l warn', pre: '<span class="c">$</span> sudo memory_pressure -l warn\n<span class="c"># dikkat: sistemi baskı altına alır</span>' }] }
+      { h3: '1. Compressor sayaçlarını oku (yalnızca macOS)', p: 'vm_stat, sıkıştırılmış sayfaları ve toplam sıkıştırma/açma sayılarını gösterir. "Pages occupied by compressor" yüksek ama "Swapouts" düşükse: bellek diske değil, RAM içinde küçültülüyor demektir. Bu araç yalnızca macOS\'ta vardır.',
+        shells: [{ label: 'terminal (macOS) · temsilî çıktı', copy: 'vm_stat', pre: '<span class="c">$</span> vm_stat\nMach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                        85213.\nPages active:                     612044.\nPages inactive:                   133902.\n<span class="y">Pages occupied by compressor:     241765.</span>\nSwapins:                               0.\nSwapouts:                              0.    <span class="c"># swap kullanılmıyor — hepsi RAM içinde sıkıştırılmış</span>\nCompressions:                   48231904.\nDecompressions:                 31118772.\n<span class="c"># çıktı temsilîdir; gerçek değerler makineye göre değişir</span>' }] },
+      { h3: '2. Bir sürecin bellek izi ve zone dökümü (yalnızca macOS)', p: 'footprint bir sürecin phys_footprint/dirty/compressed ayrımını; heap ise libmalloc zone\'larına (MALLOC_NANO, MALLOC_TINY, MALLOC_SMALL) göre tahsis dökümünü verir. heap/leaks/vmmap developer araçlarıdır, macOS gerektirir.',
+        shells: [{ label: 'terminal (macOS) · temsilî çıktı', copy: 'heap <pid> | head', pre: '<span class="c">$</span> heap 742 | head\nProcess 742: 3 zones\n<span class="y">Zone DefaultMallocZone_0x1a2b</span>: 18.4M  (nano + scalable)\n  MALLOC_NANO     8.1M   in use\n  MALLOC_TINY     6.2M   in use\n  MALLOC_SMALL    4.1M   in use\n<span class="c">$</span> footprint 742\nphys_footprint: 52.7 MB   dirty: 41.3 MB   compressed: 9.0 MB\n<span class="c"># çıktı temsilîdir</span>' }] },
+      { h3: '3. Bir adresin tahsis geçmişini izle (yalnızca macOS)', p: 'MallocStackLogging ile çalıştırılan bir süreçte malloc_history, bir bloğun nerede ayrıldığını (ve bırakıldığını) stack trace olarak verir. use-after-free ve leak avının temel aracı. Yalnızca macOS/libmalloc.',
+        shells: [
+          { label: 'terminal (macOS)', copy: 'MallocStackLogging=1 ./program & ; malloc_history <pid> <adres>', pre: '<span class="c">$</span> MallocStackLogging=1 ./program &amp;\n<span class="c">$</span> malloc_history 913 0x600003abc040' },
+          { label: 'çıktı · temsilî', copy: '', pre: 'ALLOC 0x600003abc040-0x600003abc05f [size=32]:\n  thread_12fa | start | main | parse_record | malloc\n<span class="c"># bloğun ayrıldığı çağrı yolu — nano bölgesinden 32 baytlık sınıf</span>\n<span class="c"># çıktı temsilîdir; gerçek stack ve adres makineye göre değişir</span>' }
+        ] },
+      { h3: '4. Guard Malloc ile taşmayı anında yakala (yalnızca macOS)', p: 'libgmalloc her tahsisi ayrı sayfaya koyup bitişiğine guard sayfası yerleştirir; bir buffer overflow tam eriştiği anda çöker (geç ve belirsiz bir bozulma yerine). Yalnızca macOS.',
+        shells: [{ label: 'terminal (macOS) · temsilî', copy: 'DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib ./program', pre: '<span class="c">$</span> DYLD_INSERT_LIBRARIES=/usr/lib/libgmalloc.dylib ./program\nGuardMalloc: ... protecting edges\n<span class="r">EXC_BAD_ACCESS (SIGSEGV)</span> at 0x... — guard sayfasına yazıldı\n<span class="c"># taşma, bozulmanın oluştuğu tam anda yakalandı · çıktı temsilîdir</span>' }] },
+      { h3: '5. Bellek baskısını elle tetikle (yalnızca macOS)', p: 'memory_pressure aracı sistemde yapay baskı üretir; uygulamaların dispatch memory-pressure kaynaklarına ve sıkıştırmaya tepkisini gözlemleyebilirsin. Dikkat: sistemi gerçekten baskı altına alır.',
+        shells: [{ label: 'terminal (macOS)', copy: 'sudo memory_pressure -l warn', pre: '<span class="c">$</span> sudo memory_pressure -l warn\n<span class="c"># normal → warn → critical seviyesi yayınlanır; vm_stat ile etkisini izle</span>\n<span class="c">$</span> sysctl kern.memorystatus_vm_pressure_level\nkern.memorystatus_vm_pressure_level: 1   <span class="c"># 1=normal, 2=warn, 4=critical (temsilî)</span>' }] }
     ]
   },
   quiz: {

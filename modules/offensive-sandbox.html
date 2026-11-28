@@ -35,8 +35,20 @@
 .svc p { margin: 0; font-size: 12px; color: var(--muted); }
 .guard-note { margin-top: 12px; border: 1px solid var(--ok); background: var(--ok-soft); border-radius: var(--r); padding: 8px 10px; font-size: 12.5px; }
 .guard-note b { color: var(--ok); font-family: var(--f-mono); font-size: 11px; }
+/* derinlemesine: sınır yüzeyi şeridi (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .sub { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -45,7 +57,7 @@ var MODULE = {
   eyebrow: 'Ofansif izlek · Modül 7 · Sandbox',
   titleHTML: 'Kum havuzundan kaçış: <code>sandbox escape</code>',
   lede: 'Modern sistemler, ele geçirilen bir sürecin verebileceği zararı kum havuzuyla (sandbox) sınırlar: süreç yalnızca profilinin izin verdiği kaynaklara erişir. Peki saldırgan bu duvarı nasıl aşar? Genellikle duvarı kırarak değil, duvarın içinden dışarıya uzanan izinli bir kapıyı — bir IPC kanalını — kötüye kullanarak. Bu modül sandbox\'ı, kaçış mantığını ve savunmayı kavramsal olarak gösterir.',
-  meta: ['~18 dk', 'ön koşul: IPC + tehdit modeli', 'bağlam: kavramsal'],
+  meta: ['~32 dk', 'ön koşul: IPC + tehdit modeli', 'bağlam: kavramsal/savunma', 'derinlik: kamu araştırması + tasarım belgesi + gözlem'],
   ethic: '<b>İlke.</b> Bu modül sandbox mekanizmasını ve kaçış kavramını anlatır; çalışır ya da silahlandırılmış exploit kodu içermez. Tüm deneyler <b>kendi makinende, yalnızca gözlem amaçlı</b> komutlarla yapılır. Amaç, kaçış vektörlerini anlayarak sandbox\'ları daha sıkı tasarlamaktır.',
   intuition: {
     paras: [
@@ -129,7 +141,7 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: sandbox bir izin listesidir, kaçış izinli bir kapıdır",
-    html: `<p class="lead">Sandbox'ı doğru anlamanın anahtarı şudur: o bir duvar değil, bir <strong>izin listesidir (allow-list)</strong>, ve onu süreç değil çekirdek zorlar. Dolayısıyla kaçış neredeyse hiçbir zaman "duvarı kırmak" değildir — profilde izin verilmiş bir kapıdan, çoğunlukla bir IPC kanalından, daha ayrıcalıklı bir bileşeni kandırarak geçmektir. Bu bölüm Chromium sandbox tasarım belgesi ve Apple Platform Security'nin kamuya açık metinlerine dayanır; kavramsaldır, çalışır kaçış adımı içermez.</p>
+    html: `<p class="lead">Sandbox'ı doğru anlamanın anahtarı şudur: o bir duvar değil, bir <strong>izin listesidir (allow-list)</strong>, ve onu süreç değil çekirdek zorlar. Dolayısıyla kaçış neredeyse hiçbir zaman "duvarı kırmak" değildir — profilde izin verilmiş bir kapıdan, çoğunlukla bir IPC kanalından, daha ayrıcalıklı bir bileşeni kandırarak geçmektir. Bu bölüm Chromium sandbox tasarım belgesi, Apple Platform Security ve Project Zero gibi kamuya açık güvenlik araştırmalarına dayanır; <strong>savunan tarafın</strong> gözünden, kavramsaldır — çalışır kaçış adımı, adres ya da silahlandırılmış kod içermez.</p>
 
 <h3>1. Sandbox ne için var: ihlal sonrası hasar sınırlama</h3>
 <p>Sandbox, bir sürecin ele geçirileceğini baştan kabul eder ve amacını buna göre daraltır: ele geçirilen süreç kalıcı zarar veremesin, yanındakine bulaşamasın. Chromium bunu açıkça "ihlali varsay" (assume breach) üzerine kurar.</p>
@@ -148,13 +160,61 @@ var MODULE = {
 </div>
 <div class="manpage src-docs"><div class="ref">Chromium · least privilege</div><p class="orig">Principle of least privilege: This should be applied both to the sandboxed code and to the code that controls the sandbox.</p><p>En az ayrıcalık (least privilege) yalnızca sandbox içindeki koda değil, <strong>sandbox'ı kontrol eden koda da</strong> uygulanmalıdır. Bu, lab'ın son dersidir: broker/servis tarafı da en dar yetkiyle çalışmazsa, onu kandıran saldırgan büyük bir kazanç elde eder.</p></div>
 
-<h3>3. Neden kaçışın adresi IPC'dir: broker ve confused deputy</h3>
+<h3>3. Sınır yüzeyi: sandbox'lı süreç dışarıyla neyle konuşur?</h3>
+<p>Buradaki tek kritik kavram şu: sandbox'lı bir süreç <em>tam olarak yalıtılmış değildir</em> — işini yapabilmek için dışarıyla konuşmak zorundadır, ve <strong>her konuşma noktası bir sınırdır (boundary)</strong>. Saldırı yüzeyi (attack surface) soyut bir laf değil, bu sınır noktalarının somut toplamıdır. Sandbox'lı bir süreç dışarıya yalnızca birkaç kapıdan uzanabilir; kaçış bu kapılardan birinden geçer, başka yerden değil. Sınır yüzeyini kabaca şöyle haritalayabiliriz:</p>
+<div class="bitstrip">
+  <div class="bitcell sec wide"><span class="r">kanal 1</span><span class="nm">IPC → broker</span><span class="sub">Binder ([[android-binder]]), Chrome Mojo, macOS XPC. En geniş ve en sık kullanılan sınır: ayrıcalıklı tarafın mesaj işleme kodu.</span></div>
+  <div class="bitcell sec wide"><span class="r">kanal 2</span><span class="nm">filtrelenmemiş syscall</span><span class="sub">seccomp/profil kümesinde bırakılan her syscall doğrudan çekirdeğe iner; oradaki bir hata kaçış demektir.</span></div>
+  <div class="bitcell sec"><span class="r">kanal 3</span><span class="nm">paylaşımlı bellek</span><span class="sub">shared memory: iki taraf aynı sayfayı görür → yarış (race) ve TOCTOU zemini.</span></div>
+  <div class="bitcell k wide"><span class="r">kanal 4 · taban</span><span class="nm">ÇEKİRDEK</span><span class="sub">Her sandbox çekirdeğe güvenir. Çekirdekteki tek bir hata, TÜM sandbox'ları aynı anda aşar ([[offensive-kernel]]).</span></div>
+  <div class="bitcell sec"><span class="r">kanal 5</span><span class="nm">GPU / sürücü</span><span class="sub">Grafik ve aygıt sürücüleri çekirdek içindedir; profil bunlara erişime izin verirse dev bir yüzey açılır.</span></div>
+  <div class="bitcell"><span class="r">kanal 6</span><span class="nm">dosya / soket fd</span><span class="sub">Açık bırakılmış her tanıtıcı (descriptor) dış dünyaya bir iptir.</span></div>
+  <span class="legend">Kırmızı = kaçışın geçebileceği sınır. Çekirdek (mavi) özeldir: ortak tabandır, bu yüzden oradaki bir hata her kutuyu birden deler.</span>
+</div>
+<p>Bu haritanın iki dersi var. Birincisi: yüzeyi küçültmek doğrudan güvenliktir — kapatılan her kanal, kaçışın denenebileceği bir yolu siler (bkz. 7. başlık, seccomp). İkincisi: kanallar eşit değildir. <strong>Çekirdek</strong> özel bir sınırdır çünkü her sandbox ona güvenir; bir IPC broker'ı kandırmak yalnızca o broker'ın yetkisini verirken, çekirdekteki bir hata bütün kutuları birden açar. Bu yüzden ciddi savunma, çekirdeği ayrı bir halka olarak ele alır.</p>
+<div class="manpage src-book"><div class="ref">tehdit modeli · sınır yüzeyi (paraphrase)</div><p>Bir bileşenin güvenlik sınırı (trust boundary), güvenilmez girdinin daha ayrıcalıklı koda geçtiği her noktadır. Sandbox'lı süreç için bu noktalar sayılıdır ve profilde açıkça listelenir; dolayısıyla "saldırı yüzeyini ölçmek", bu geçiş noktalarını tek tek saymak demektir. Savunmanın ilk işi yüzeyi daraltmak, ikinci işi kalan her geçişte girdiyi sıkıca doğrulamaktır. Kavramlar [[browser-trust]] ve tehdit-modeli modülüyle ortaktır.</p></div>
+
+<h3>4. Neden kaçışın adresi IPC'dir: broker ve confused deputy</h3>
 <p>Sandbox'lı bir süreç yasak bir işi yapmak istediğinde onu kendisi yapmaz; ayrıcalıklı bir <strong>broker</strong>'a (macOS'ta XPC servisleri, Android'de Binder ile erişilen sistem servisleri, Chromium'da broker süreci) IPC üzerinden ricada bulunur. İzinli işlem broker tarafından çalıştırılıp sonuç geri döner.</p>
 <div class="manpage src-docs"><div class="ref">Chromium · broker model</div><p class="orig">The policy-allowed calls are then executed by the broker and the results returned to the target process via the same IPC.</p><p>Politikanın izin verdiği çağrılar <strong>broker tarafından</strong> çalıştırılır ve sonuç aynı IPC üzerinden hedef sürece döner. İşte kaçışın kaldıracı tam burada: eğer broker, isteğin <em>kimden</em> geldiğini ve o kişinin o işe yetkili olup olmadığını doğrulamazsa, sandbox içindeki sürecin yapamadığı işi onun adına kendi yüksek yetkisiyle yapar. Bu, "kafası karışık vekil" (confused deputy) tam da budur.</p></div>
 <p>Bu yüzden sağlam sandbox tasarımı, ayrıcalıklı işi ayrı sürece taşımayı zorunlu kılar — ve o süreci de kendi kafesine koyar.</p>
 <div class="manpage src-docs"><div class="ref">Chromium · isolation</div><p class="orig">Anything that needs to be sandboxed needs to live on a separate process.</p><p>Sandbox'lanması gereken her şey <strong>ayrı bir süreçte</strong> yaşamalıdır. İzolasyonun birimi süreçtir; aynı süreç içinde "güvenli bölge" yoktur. Kaçış da bu süreç sınırının (trust boundary) IPC üzerinden aşılmasıdır.</p></div>
 
-<h3>4. Ayrıcalık yükselmesini neyin kestiği: imzalı entitlement ve katmanlı savunma</h3>
+<h3>5. Kaçış vektörleri, kavram düzeyinde — ve her birinin savunması</h3>
+<p>Sınır yüzeyini gördükten sonra kaçış vektörleri kendiliğinden ortaya çıkar: her biri bir sınır noktasında, ayrıcalıklı tarafın bir hatasıdır. Aşağıda vektörler <strong>kavramsal</strong> olarak ve mutlaka <strong>eşleştiği savunmayla</strong> verilmiştir — çalışır bir kaçış tarifi değil, savunanın neyi sıkılaştıracağının listesi:</p>
+<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Kaçış vektörü (kavramsal)</th><th>Hangi sınırda</th><th>Eşleşen savunma</th></tr></thead><tbody>
+<tr><td><b>Broker / yardımcıda mantık hatası</b><br>confused deputy: broker'ı kendi adına yasak işi yapmaya kandırmak</td><td>IPC → broker</td><td>Çağıran doğrulaması (audit token/UID), en dar işi yapma, yol/argüman temizleme</td></tr>
+<tr><td><b>Filtrelenmemiş syscall → çekirdek hatası</b><br>profilin bıraktığı bir syscall üzerinden çekirdekteki bir buga ulaşmak</td><td>syscall</td><td>seccomp ile syscall kümesini daraltmak (7. başlık); çekirdek sıkılaştırma</td></tr>
+<tr><td><b>IPC mesaj işleme hatası</b><br>ayrıcalıklı tarafın mesaj ayrıştırıcısında (parser) bellek bozulması</td><td>IPC → broker</td><td>Bellek-güvenli ayrıştırma, fuzz'lama, broker'ı da sandbox'lamak</td></tr>
+<tr><td><b>Paylaşımlı bellek yarışı (race / TOCTOU)</b><br>broker doğruladıktan sonra, kullanmadan önce ortak sayfayı değiştirmek</td><td>paylaşımlı bellek</td><td>Değeri bir kez kopyalayıp doğrulanan kopyayı kullanmak; paylaşımı en aza indirmek</td></tr>
+<tr><td><b>Symlink / dosya sistemi oyunu</b><br>broker'a bir yolu açtırıp onu gizlice başka hedefe yönlendirmek</td><td>IPC → broker (fs)</td><td>Yolları çözüp (canonicalize) sabitlemek, <code>O_NOFOLLOW</code>, izin verilen köke hapsetmek</td></tr>
+</tbody></table></div>
+<p>Dikkat: her satırın ortak paydası, <strong>ayrıcalıklı tarafın güvenilmez girdiyi yeterince doğrulamamasıdır</strong>. Vektörler farklı görünse de savunma hep aynı yere bakar: sınırda duran kodun her baytı düşmanca varsayması.</p>
+
+<h3>6. İki-bug gerçeği: sandbox neden bir zincir dayatır</h3>
+<p>Sandbox'ın asıl değeri tek bir hatayı nasıl engellediğinde değil, saldırganı <strong>bir hata zincirine</strong> zorlamasındadır. Düşün: bir tarayıcıda renderer süreci ele geçirildi (ör. bir JavaScript motoru hatasıyla tam kod çalıştırma, RCE). Sandbox olmasaydı iş biterdi. Ama renderer sandbox'lıdır; saldırganın elindeki kod hâlâ kutunun içindedir ve dosyaya, diğer sekmelere, sisteme dokunamaz. Gerçek etki için <strong>ikinci, ayrı bir hata</strong> gerekir: bir sandbox kaçışı. İşte "two-bug" gerçeği:</p>
+<ul>
+<li><strong>1. bug — ilk kod çalıştırma:</strong> güvenilmez içeriği işleyen bileşende (renderer, medya ayrıştırıcı, çekirdek olmayan servis) kontrolü ele almak. Tek başına kazanç: sandbox'ın içi.</li>
+<li><strong>2. bug — kaçış:</strong> 5. başlıktaki vektörlerden biriyle ayrıcalıklı tarafa geçmek. Çoğu zaman bu da tek başına yetmez; üçüncü bir halka çekirdeğe (LPE) gider.</li>
+</ul>
+<p>Bu yüzden ciddi hedeflere yönelik modern istismarlar nadiren tek hatadır; genelde bir <strong>zincirdir</strong>. Savunma açısından ders güçlüdür: her ek halka, saldırganın bulması gereken bağımsız bir hata demektir — maliyeti katlar, güvenilirliği düşürür. Zincir mantığı [[offensive-bypass]] ve mobil tarafta [[offensive-ios-chains]] modüllerinde ayrıntılanır; sandbox, zincirin neden <em>zorunlu</em> olduğunun cevabıdır.</p>
+<div class="manpage src-book"><div class="ref">zincir ekonomisi (paraphrase)</div><p>Bağımsız hataların bir arada gerekmesi, saldırının başarı olasılığını çarpımsal olarak düşürür: her halka ayrı bir kusur, ayrı bir güvenilmezlik kaynağı ve savunanın ayrı ayrı kapatabileceği bir fırsattır. Sandbox'ın savunma değeri tam burada ölçülür — kaç bağımsız halkayı zorunlu kıldığında.</p></div>
+
+<h3>7. seccomp: kaçış yüzeyini syscall sayısıyla küçültmek</h3>
+<p>3. başlıktaki sınır yüzeyinde "filtrelenmemiş syscall" bir kanaldı. Linux'ta bu kanalı daraltan araç <strong>seccomp-BPF</strong>'tir: süreç, kendine izin verdiği syscall kümesini bir BPF filtresiyle önceden kısıtlar; filtre dışı bir çağrı anında reddedilir (ya da süreç öldürülür). Mantık doğrudan sayısaldır: çekirdeğin saldırı yüzeyi erişilebilen syscall'larla orantılıdır, çünkü <strong>ulaşamadığın bir syscall'daki hatayı tetikleyemezsin</strong>. Yüzlerce syscall'dan birkaç düzineye inmek, çekirdekte erişilebilir bug sayısını büyük ölçüde azaltır.</p>
+<p>Bu, sandbox'ın "çekirdek herkesin ortak tabanıdır" sorununa verdiği pratik yanıttır: çekirdek hatasını yok edemezsin ama <strong>ona açılan kapı sayısını</strong> azaltabilirsin. Android bunu zygote'tan türeyen uygulamalara uygular ([[android-sandbox]]); Chrome renderer'ı da sıkı bir seccomp politikasıyla çalışır. seccomp'un kendisi bir kaçışı durdurmaz — bir kaçış <em>denemesinin</em> kullanabileceği yolları siler.</p>
+<div class="manpage src-docs"><div class="ref">man 2 seccomp · SECCOMP_SET_MODE_FILTER (paraphrase)</div><p>seccomp filtre modu, bir sürecin yapabileceği sistem çağrılarını BPF programıyla sınırlar; filtre, çağrı numarasına ve argümanlarına bakarak izin verir, reddeder (<code>errno</code>) ya da süreci sonlandırır. Filtre bir kez kurulduktan sonra kaldırılamaz ve çocuk süreçlere miras kalır — yani süreç kendi kısıtını gevşetemez. Bu, "mandatory" ilkesinin syscall düzeyindeki karşılığıdır.</p></div>
+
+<h3>8. Çekirdek: herkesin güvendiği taban ve nihai kaçış</h3>
+<p>Her sandbox modeli bir şeye koşulsuz güvenir: <strong>çekirdeğe</strong>. Profili çekirdek zorlar, syscall'ları çekirdek karşılar, IPC'yi çekirdek taşır. Dolayısıyla çekirdekte bir hata, "izinli kapı"ya bile gerek bırakmadan <strong>tüm sandbox'ları aynı anda</strong> geçersiz kılar — çünkü hakem bozulmuştur. Bu yüzden çekirdek saldırı yüzeyi ([[offensive-kernel]]) sandbox kaçışının en güçlü, ama en pahalı biçimidir.</p>
+<p>Modern savunma buna ilginç bir cevap verir: "çekirdek de ele geçirilebilir" diye kabul edip çekirdeğin <em>üstüne</em> bir kat daha koyar. Böylece çekirdekte kod çalıştırmak artık otomatik olarak "oyun bitti" olmaz:</p>
+<div class="deflist">
+<div><dt>PPL / donanım korumaları</dt><dd>Apple'ın PPL (Page Protection Layer) ve bellek koruma motoru gibi mekanizmaları, kritik sayfaları (sayfa tabloları, kod imzası yapıları) çekirdeğin bile keyfî değiştiremeyeceği bir katta tutar. Çekirdek ele geçse bile bu çekirdek kendi korumalarını söküp atamaz. Ayrıntı: [[macos-mitigations]].</dd></div>
+<div><dt>TEE / güvenli dünya</dt><dd>ARM TrustZone ve benzeri güvenli yürütme ortamları, en hassas işleri (anahtarlar, biyometri, DRM) çekirdeğin bile göremediği ayrı bir "dünya"da çalıştırır. Çekirdek kaçışı bile bu dünyayı doğrudan açamaz. Ayrıntı: [[android-trustzone]].</dd></div>
+</div>
+<p>Yani güven tabanı tek bir çizgi değil, iç içe halkalardır: sandbox → çekirdek → PPL/TEE. Her halka bir önceki ele geçse bile bir sonraki için yeni, bağımsız bir hata gerektirir. Bu, 6. başlıktaki "zincir" mantığının donanıma kadar uzamasıdır.</p>
+
+<h3>9. Ayrıcalık yükselmesini neyin kestiği: imzalı entitlement ve katmanlı savunma</h3>
 <p>Apple, sandbox'ın bıraktığı yetkileri (entitlement) kod imzasına bağlar: bir süreç çalışırken kendi yetkisini genişletemez, çünkü yetki listesi imzalıdır ve değiştirilemez.</p>
 <div class="manpage src-apple"><div class="ref">Apple Platform Security · entitlements</div><p class="orig">Since entitlements are digitally signed, they can't be changed. … This greatly reduces the potential for privilege escalation by a compromised system app or daemon.</p><p>Entitlement'lar dijital imzalı olduğu için <strong>değiştirilemez</strong>; bu da ele geçirilmiş bir sistem uygulaması ya da daemon'ın ayrıcalık yükseltme (privilege escalation) olasılığını büyük ölçüde azaltır. Yani saldırgan kandırdığı servisten ancak servisin zaten sahip olduğu yetki kadarını alabilir — fazlasını değil. Bu, broker'ı da en dar yetkiyle çalıştırmanın (least privilege) neden kritik olduğunu gösterir.</p></div>
 <p>Pratik savunma iki ilkeyi birleştirir ve bu modülün özetidir:</p>
@@ -163,16 +223,30 @@ var MODULE = {
 <div><dt>attack surface reduction</dt><dd>Profilden gereksiz her IPC kanalı ve syscall çıkarılır. Linux'ta seccomp-BPF, macOS'ta Seatbelt profilleri bunun aracıdır.</dd></div>
 <div><dt>defense in depth</dt><dd>Tek duvar yerine katman: her servis kendi küçük sandbox'ında, en az yetkiyle. Bir vekil kandırılsa bile kazanç sınırlı kalır.</dd></div>
 </div>
-<p>Bağlantı: Linux tarafında aynı izolasyonun yapı taşları <code>namespaces</code>/cgroups ve seccomp modüllerinde, macOS tarafında Seatbelt'in kendisi <strong>macOS Sandbox</strong> modülünde işlenir. Bu modülün kavramları (trust boundary, least privilege, confused deputy) doğrudan <strong>tehdit modeli</strong> modülünden gelir ve bir sonraki durak olan <strong>kernel saldırı yüzeyi</strong> modülüne bağlanır: ayrıcalıklı servise ulaşmak çoğu zaman çekirdeğe giden zincirin yalnızca ilk halkasıdır.</p>`
+<h3>10. Vahşi doğada kaçışlar: neden bu kadar zorlar?</h3>
+<p>Kamuya açık yarışmalar ve gerçek olaylar bu modelin canlı kanıtıdır — ve hepsi savunmanın işe yaradığını gösterir. Bir Pwn2Own tarayıcı istismarı tek bir hata değildir: bir renderer RCE'si + bir sandbox kaçışı (+ sıkça bir çekirdek LPE) halkalarından örülü bir zincirdir. Mobil tarafta "sıfır tıklama" (0-click) zincirleri daha da uzundur: mesaj ayrıştırıcısında ilk kod çalıştırma, ardından süreç sandbox'ından kaçış, ardından çekirdek, kimi zaman PPL/TEE'ye kadar. Bu olayların savunmacı okuması için [[offensive-cases]] modülüne bak — oradaki her tarihsel zincir, bir sandbox kaçışı halkası içerir.</p>
+<p>Kaçışların "zor" olmasının sebebi tam da tasarımdır: Project Zero gibi ekiplerin kamuya açık yazıları, modern bir kaçışın çoğu zaman birden çok bağımsız kusuru, ayrıntılı bir hedef bilgisini ve güvenilir tetikleme koşullarını bir araya getirmeyi gerektirdiğini gösterir. Her yeni savunma katmanı (seccomp daraltması, broker doğrulaması, site isolation, PPL) bu bütçeye bir halka daha ekler. Savunmanın amacı kaçışı imkânsız kılmak değil — <strong>yeterince pahalı</strong> kılmaktır.</p>
+<div class="manpage src-book"><div class="ref">kamu araştırması · kaçış zinciri (paraphrase)</div><p>Yayımlanmış sandbox-kaçış analizlerinin ortak dersi: etki yaratan her istismar bir zincirdir, ve zincirin her halkası ayrı bir savunma kararıyla kırılabilir. Araştırmanın savunmacı değeri, hangi sınırın hangi doğrulama eksikliğiyle aşıldığını isimlendirmesindedir — böylece aynı sınıf hata gelecekte kapatılır. Bu modül kaçışları bu çözümleyici, savunan gözle okur; çalışır tarif olarak değil.</p></div>
+
+<p>Bağlantı: Linux tarafında aynı izolasyonun yapı taşları [[linux-namespaces]]/cgroups ve seccomp modüllerinde, macOS tarafında Seatbelt'in kendisi [[macos-sandbox]] modülünde, Android tarafında UID+SELinux izolasyonu [[android-sandbox]] ve servis mimarisi [[android-services]] modüllerinde işlenir. Tarayıcı sandbox'ının süreç mimarisi [[browser-arch]], web güven sınırları [[browser-trust]] modüllerindedir. Bu modülün kavramları (trust boundary, least privilege, confused deputy) doğrudan tehdit modeli modülünden gelir ve bir sonraki durak olan çekirdek saldırı yüzeyine [[offensive-kernel]] bağlanır: ayrıcalıklı servise ulaşmak çoğu zaman çekirdeğe giden zincirin yalnızca ilk halkasıdır.</p>`
   },
   underHood: {
     heading: 'Kaputun altında: sandbox türleri ve kaçış vektörleri',
-    html: '<p class="prose">Her platformun sandbox’ı farklı bir mekanizmayla çalışır ama kaçış mantığı benzerdir: profilde izin verilen bir yolu kötüye kullanmak. Aşağıda türler ve kavramsal kaçış vektörleri:</p>' +
+    html: '<p class="prose">Somutlaştıralım: sandbox içinde çoktan kod çalıştıran (ilk bug kullanılmış) bir saldırgan düşün. Şimdi dışarı uzanmak için bir <em>sınır çağrısı</em> yapmak zorunda — ve o çağrıyı durduran kontrolün nerede olduğunu izleyelim. Bu zincir kavramsaldır; adres, offset ya da çalışır adım içermez, yalnızca kararın <strong>nerede</strong> verildiğini gösterir:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sandbox içi kod</span><span class="where">ele geçirilmiş süreç · kutu içi</span><p>Saldırgan burada kod çalıştırıyor (1. bug kullanıldı). Ama izinler dar: dosya yok, root yok, çoğu syscall kapalı. Doğrudan hiçbir hedefe dokunamaz — yasak her şey reddedilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bir sınır çağrısı aranır</span><span class="where">3. başlıktaki sınır yüzeyi</span><p>Tek çıkış, profilde İZİNLİ bir kapı: ya ayrıcalıklı servise bir IPC mesajı, ya filtreyi geçen bir syscall, ya paylaşımlı bir sayfa. Saldırgan bu izinli çağrılardan birini seçer ve kötüye kullanmayı dener.</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · kutu içi → ayrıcalıklı taraf</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">broker / servis doğrulaması</span><span class="where">ayrıcalıklı süreç · kutu dışı</span><p>İstek ayrıcalıklı tarafa ulaşır. Burada <strong>çağıran doğrulaması</strong> devreye girer: "bu isteği KİM yolladı, bu işe yetkili mi, yol/argüman güvenli mi?" Doğrulama sağlamsa istek reddedilir — kaçış burada ölür. Eksikse confused deputy doğar.</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · kullanıcı → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">çekirdek / seccomp kontrolü</span><span class="where">çekirdek · ortak taban</span><p>Çağrı syscall yoluna girdiyse son hakem çekirdektir: seccomp filtresi çağrıyı kümede mi diye bakar, LSM/MACF kancası politikayı sorgular. Çekirdeğin kendisi hatasızsa kutu tutar; buradaki bir hata ise TÜM kutuları birden açar — bu yüzden çekirdek ayrı bir savunma meselesidir ([[offensive-kernel]]).</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:16px">Her platform bu zinciri farklı parçalarla kurar ama iskelet aynıdır: izinli bir sınır çağrısı → ayrıcalıklı tarafın doğrulaması → çekirdeğin son sözü. Türler ve kavramsal vektörleri:</p>' +
       '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Sandbox türü</th><th>Mekanizma</th><th>Tipik kaçış vektörü (kavramsal)</th></tr></thead><tbody>' +
-      '<tr><td><b>Android app sandbox</b></td><td>Her uygulamaya ayrı UID + SELinux bağlamı</td><td>İzinli bir sistem servisini (Binder) kandırma</td></tr>' +
-      '<tr><td><b>macOS/iOS Seatbelt</b></td><td>Seatbelt (sandbox) profilleri, mac_syscall</td><td>İzinli bir XPC servisinde zayıf doğrulama</td></tr>' +
+      '<tr><td><b>Android app sandbox</b> ([[android-sandbox]])</td><td>Her uygulamaya ayrı UID + SELinux bağlamı</td><td>İzinli bir sistem servisini ([[android-binder]]) kandırma</td></tr>' +
+      '<tr><td><b>macOS/iOS Seatbelt</b> ([[macos-sandbox]])</td><td>Seatbelt (sandbox) profilleri, mac_syscall</td><td>İzinli bir XPC servisinde zayıf doğrulama</td></tr>' +
       '<tr><td><b>Linux seccomp-BPF</b></td><td>İzin verilen syscall kümesini daraltma</td><td>İzinli syscall’larda ya da yardımcı süreçte hata</td></tr>' +
-      '<tr><td><b>Tarayıcı (Chromium)</b></td><td>Sekme süreci + broker mimarisi</td><td>Broker IPC’sinde kafası karışık vekil</td></tr>' +
+      '<tr><td><b>Tarayıcı (Chromium)</b> ([[browser-arch]])</td><td>Sekme süreci + broker (Mojo) mimarisi</td><td>Broker IPC’sinde kafası karışık vekil</td></tr>' +
       '</tbody></table></div>' +
       '<p class="prose" style="margin-top:14px">Ortak ders: sandbox, içindeki sürece <em>güvenmez</em>; ama sürecin konuştuğu ayrıcalıklı servisler de ona güvenmemeli. Kaçışların çoğu bu ikinci noktada, servis tarafındaki eksik <strong>çağıran doğrulamasında (caller validation)</strong> doğar. Bu yüzden iyi tasarım, her servisi de kendi küçük kum havuzunda ve en az ayrıcalıkla (least privilege) çalıştırır: tek bir duvar değil, katmanlı savunma (defense in depth).</p>'
   },
@@ -184,7 +258,9 @@ var MODULE = {
       { h3: '2. SELinux/MAC bağlamını incele', p: 'SELinux kullanan sistemlerde (Android dahil) her süreç bir güvenlik bağlamı taşır; sandbox izolasyonu buradan gelir. <code>ls -Z</code> ile dosya/süreç bağlamları görülür (SELinux etkinse).',
         shells: [{ label: 'terminal', copy: 'id -Z 2>/dev/null || echo "SELinux bu sistemde etkin değil"; ls -Zd /etc 2>/dev/null | head', pre: '<span class="c">$</span> id -Z\n<span class="c"># Android’da: u:r:untrusted_app:s0:c123 gibi bir bağlam</span>\n<span class="c"># bu bağlam, uygulamanın neye erişebileceğini belirler</span>' }] },
       { h3: '3. Bir sürecin açık IPC kanallarını say', p: 'Sandbox’lı bir sürecin dış dünyaya kaç kanalı olduğu, saldırı yüzeyinin büyüklüğüdür. Açık dosya tanımlayıcıları (fd) üzerinden kabaca ölçülebilir.',
-        shells: [{ label: 'terminal', copy: 'ls -l /proc/self/fd | grep -E "socket|pipe" | wc -l', pre: '<span class="c">$</span> ls -l /proc/self/fd | grep -E "socket|pipe" | wc -l\n<span class="c"># her soket/boru = dış dünyaya bir kanal = saldırı yüzeyinin parçası</span>' }] }
+        shells: [{ label: 'terminal', copy: 'ls -l /proc/self/fd | grep -E "socket|pipe" | wc -l', pre: '<span class="c">$</span> ls -l /proc/self/fd | grep -E "socket|pipe" | wc -l\n<span class="c"># her soket/boru = dış dünyaya bir kanal = saldırı yüzeyinin parçası</span>' }] },
+      { h3: '4. Bir hata kaçar mı? — kavramsal akıl yürütme (kod yok)', p: 'Bu bir komut değil, bir düşünme egzersizi. Elinde sandbox içinde kod çalıştıran farazi bir hata olduğunu varsay ve 3. başlıktaki sınır yüzeyine karşı kontrol listesini uygula. Amaç bir kaçış üretmek değil — bir hatanın neden kaçtığını ya da kaçamadığını savunan gözüyle sınıflandırmak:',
+        shells: [{ label: 'karar listesi · kavramsal', copy: '', pre: '<span class="c"># SORU: bu hata sandbox\'tan kaçar mı?</span>\n<span class="c"># 1) Hata hangi sınırda? (IPC / syscall / paylaşımlı bellek / çekirdek)</span>\n<span class="c"># 2) O sınırın ayrıcalıklı tarafı girdiyi doğruluyor mu?</span>\n<span class="c">#    - çağıranı kontrol ediyor mu? yol/argüman temizleniyor mu?</span>\n<span class="c"># 3) Çağrı çekirdeğe iniyorsa: seccomp kümesinde mi?</span>\n<span class="c"># 4) Kaçsa bile kazanç ne? (yalnız broker yetkisi mi, yoksa çekirdek mi?)</span>\n\n<span class="c"># Örnek muhakeme:</span>\n<span class="c"># - Hata, broker\'ın doğruladığı bir yolda → doğrulama sağlamsa KAÇAMAZ.</span>\n<span class="c"># - Hata, seccomp\'un engellediği bir syscall\'da → o syscall\'a ERİŞİLEMEZ, tetiklenemez.</span>\n<span class="c"># - Hata, izinli bir syscall\'ın işlediği çekirdek yolunda → yüzey açık, RİSKLİ.</span>\n<span class="c"># Savunma dersi: her \'kaçamaz\' bir savunma kararının eseridir.</span>' }] }
     ]
   },
   quiz: {
@@ -194,15 +270,20 @@ var MODULE = {
       { q: '"Kafası karışık vekil (confused deputy)" ne demektir?', opts: ['Çöken bir servis', 'Yetkili servisin, yetkisizin işini onun adına yapması', 'İki sandbox’ın çakışması'], answer: 'Yetkili servisin, yetkisizin işini onun adına yapması',
         ok: 'Doğru. Ayrıcalıklı servis, güvenilmez isteği doğrulamadan kendi yüksek yetkisiyle işlerse, yetkisiz sürecin yapamayacağı işi onun yerine yapar.', no: 'İpucu: "vekil" burada ayrıcalıklı servistir. Kimin işini görürse kafası karışmış olur?' },
       { q: 'Sandbox kaçışlarına karşı en etkili tasarım ilkesi hangisidir?', opts: ['Tek büyük güçlü duvar', 'Servis tarafında çağıran doğrulama + en az ayrıcalık', 'Daha fazla IPC kanalı açmak'], answer: 'Servis tarafında çağıran doğrulama + en az ayrıcalık',
-        ok: 'Doğru. Kaçışlar çoğu zaman servis tarafındaki eksik doğrulamadan doğar; her servisi en az yetkiyle ve kendi kum havuzunda çalıştırmak (katmanlı savunma) kazancı sınırlar.', no: 'İpucu: zincir servis tarafında kırılır. Orada ne eksikti?' }
+        ok: 'Doğru. Kaçışlar çoğu zaman servis tarafındaki eksik doğrulamadan doğar; her servisi en az yetkiyle ve kendi kum havuzunda çalıştırmak (katmanlı savunma) kazancı sınırlar.', no: 'İpucu: zincir servis tarafında kırılır. Orada ne eksikti?' },
+      { q: 'Neden çekirdekteki bir hata, broker kandırmaktan daha güçlü bir kaçıştır?', opts: ['Çekirdek daha hızlıdır', 'Her sandbox çekirdeğe güvenir; oradaki bir hata tüm kutuları birden aşar', 'Çekirdek sandbox içindedir'], answer: 'Her sandbox çekirdeğe güvenir; oradaki bir hata tüm kutuları birden aşar',
+        ok: 'Doğru. Çekirdek ortak tabandır (profili o zorlar, syscall\'ı o karşılar); bir broker\'ı kandırmak yalnızca o broker\'ın yetkisini verirken, çekirdek hatası bütün sandbox\'ları aynı anda geçersiz kılar. PPL/TEE bu yüzden çekirdeğin üstüne eklenir.', no: 'İpucu: profili kim zorluyor, syscall\'ı kim karşılıyor? Herkesin güvendiği taban hangisi?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Ofansif Modül 8', title: 'Kullanıcıdan çekirdeğe geçiş', desc: 'Ayrıcalıklı servisten sonra bir sonraki hedef çekirdek: kernel saldırı yüzeyi ve LPE.', href: 'offensive-kernel.html' },
   sources: [
-    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'Bölüm 8: Sandboxing' },
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'Bölüm 8: Sandboxing (kitap)' },
     { href: 'https://source.android.com/docs/security/app-sandbox', text: 'Android app sandbox', note: 'UID + SELinux izolasyonu' },
-    { href: 'https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md', text: 'Chromium sandbox design', note: 'broker mimarisi' },
-    { href: 'https://man7.org/linux/man-pages/man2/seccomp.2.html', text: 'man 2 seccomp', note: 'Linux syscall sandbox’ı' }
+    { href: 'https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md', text: 'Chromium sandbox design', note: 'broker mimarisi, tehdit modeli' },
+    { href: 'https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/mojo.md', text: 'Chromium · Mojo IPC güvenliği', note: 'IPC sınırı + süreç izolasyonu' },
+    { href: 'https://man7.org/linux/man-pages/man2/seccomp.2.html', text: 'man 2 seccomp', note: 'syscall filtreleme, yüzey daraltma' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'app sandbox, imzalı entitlement' },
+    { href: 'https://googleprojectzero.blogspot.com/', text: 'Project Zero blog', note: 'kaçış zincirlerinin kamuya açık, kavramsal çözümlemeleri' }
   ],
   pageTitle: 'Sandbox Kaçışı'
 };

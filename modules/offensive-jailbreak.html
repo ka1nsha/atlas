@@ -27,8 +27,41 @@
 .jstage.pending .broke { background: var(--sunk); color: var(--muted); }
 .guard-note { margin-top: 12px; border: 1px solid var(--ok); background: var(--ok-soft); border-radius: var(--r); padding: 8px 10px; font-size: 12.5px; }
 .guard-note b { color: var(--ok); font-family: var(--f-mono); font-size: 11px; }
+/* derinlemesine: bit/katman şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* derinlemesine: savunma merdiveni (dıştan içe katmanlar) */
+.deflayers { display: grid; gap: 0; margin: 14px 0; }
+.dlayer { border: 1.5px solid var(--line); background: var(--surface); padding: 10px 12px; display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; min-width: 0; }
+.dlayer:first-child { border-radius: var(--r) var(--r) 0 0; }
+.dlayer:last-child { border-radius: 0 0 var(--r) var(--r); }
+.dlayer + .dlayer { border-top: none; }
+.dlayer .dn { font-family: var(--f-mono); font-size: 11px; font-weight: 700; color: var(--track); white-space: nowrap; padding-top: 2px; }
+.dlayer.hw { background: var(--track-soft); border-color: var(--track); }
+.dlayer .dc b { font-family: var(--f-display); font-size: 13.5px; }
+.dlayer .dc .must { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+.dlayer .dc .must em { color: var(--bad); font-style: normal; font-family: var(--f-mono); font-size: 11px; }
+.dlrail { font-family: var(--f-mono); font-size: 11px; color: var(--muted); text-align: center; margin: 2px 0 10px; }
+/* derinlemesine: iOS ↔ Android karşılaştırma (secureboot .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -36,8 +69,8 @@ var MODULE = {
   crumbs: 'ofansif › jailbreak anatomisi › modül 9',
   eyebrow: 'Ofansif izlek · Modül 9 · Vaka analizi',
   titleHTML: 'Bir <code>jailbreak</code> nasıl kurulur? (mimari)',
-  lede: 'Bir jailbreak, tek bir hata değil; birbirine zincirlenmiş aşamaların mimarisidir: ilk kod çalıştırmadan (initial code execution) başlar, çekirdeğe iner ve kalıcılığa (persistence) ulaşır. Bu modül o zinciri yüksek seviyede, kavramsal olarak gösterir — hangi aşamanın hangi korumayı neden yenmesi gerektiğini. Somut teknik, adres veya kod yoktur.',
-  meta: ['~18 dk', 'ön koşul: primitifler + çekirdek geçişi', 'bağlam: kavramsal / mimari'],
+  lede: 'Bir jailbreak, Apple\'ın kilitli modelini sökmek — imzasız kod çalıştırmak, root olmak, sistemi değiştirmek — yani cihazın tüm kısıtlarını kaldırmaktır. Ama bunu yapmak için üst üste binmiş bir savunma yığınını katman katman yenmek gerekir. Bu modül jailbreak\'i tersten, bir <strong>savunma turu</strong> olarak okur: her aşamayı, yenmek zorunda olduğu Apple korumasıyla eşleştirir — güvenli açılıştan AMFI\'ye, sandbox\'tan PPL/KTRR/PAC\'a ve SEP\'e. Her halka, o korumanın neden var olduğunun dersidir. Çalışır jailbreak, exploit, adres, offset veya adım-adım reçete yoktur; tarihsel örnekler yalnızca kamuya açık analize kavramsal yönlendirmedir.',
+  meta: ['~26 dk', 'ön koşul: güvenli açılış · AMFI · sandbox · PAC', 'bağlam: iOS / Apple Silicon · kavramsal/savunmacı', 'derinlik: Apple Platform Security + iPhone Wiki + kamuya açık analiz'],
   ethic: '<b>İlke.</b> Bu modül yalnızca jailbreak <b>mimarisini</b> ve neden her aşamanın gerektiğini anlatır; herhangi bir cihaza uygulanabilir talimat, exploit, adres, offset ya da kod <b>içermez</b>. Amaç, bu zincirleri anlayarak savunmayı ve güvenlik araştırmasını kavramaktır. Tarihsel örnekler yalnızca kamuya açık analizlere yönlendirme olarak anılır.',
   intuition: {
     paras: [
@@ -111,58 +144,138 @@ var MODULE = {
     }
   },
   underHood: {
-    heading: 'Kaputun altında: her aşama bir savunma katmanı',
-    html: '<p class="prose">Jailbreak zincirini okumanın en verimli yolu, onu bir savunma haritası olarak görmektir. Her aşama, belirli bir güvenlik katmanının var olma nedenidir; katman olmasaydı o aşamaya gerek kalmazdı.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Aşama</th><th>Amacı</th><th>Aşılan koruma</th></tr></thead><tbody>' +
-      '<tr><td><b>İlk kod çalıştırma</b></td><td>Cihazda ilk dayanağı kurmak</td><td>Girdi ayrıştırma sağlamlığı, derleyici korumaları</td></tr>' +
-      '<tr><td><b>Kullanıcı-alanı zafiyeti</b></td><td>Sandbox içinde yetenek kazanmak</td><td>Kum havuzu (sandbox), en az ayrıcalık</td></tr>' +
-      '<tr><td><b>Çekirdeğe geçiş</b></td><td>Çekirdek bug\'ı tetiklemek</td><td>Kullanıcı/çekirdek sınır doğrulaması, seccomp</td></tr>' +
-      '<tr><td><b>Çekirdek R/W</b></td><td>Keyfi kernel okuma/yazma (arbitrary R/W)</td><td>KASLR, SMEP/SMAP/PAN, KCFI</td></tr>' +
-      '<tr><td><b>Korumaları kapat</b></td><td>İmzasız kodu çalıştırılabilir kılmak</td><td>Kod imzalama (AMFI), PPL/KTRR, sandbox politikası</td></tr>' +
-      '<tr><td><b>Kalıcılık</b></td><td>Yeniden başlatmaya dayanmak</td><td>Güvenli/doğrulanmış açılış (secure/verified boot)</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px"><strong>Android tarafında karşılığı rooting\'tir</strong> ve mimari benzerdir, ama tipik olarak daha açıktır: birçok cihazda önyükleyici (bootloader) resmî olarak açılabildiği için (OEM unlock), zincir çoğu zaman özel bir boot imajı yazıp (ör. Magisk) sistemless bir şekilde ayrıcalık kazanmaya indirgenir — uzaktan bir exploit zinciri yerine fiziksel/izinli bir işlem. iOS tarafında ise önyükleyici kilitli olduğu için tüm iş bir yazılım exploit zincirine kalır.</p>' +
-      '<p class="prose" style="margin-top:14px">Tarihsel örnekler — <strong>evasi0n</strong>, <strong>Pangu</strong>, <strong>checkm8</strong> ve benzerleri — bu aşamaların somut birer örneğidir. Bu modül onların tekniğini vermez; detaylı ve sorumlu analiz için aşağıdaki kamuya açık kaynaklara bakılmalıdır.</p>'
+    heading: 'Kaputun altında: bir jailbreak\'in katman katman yenmesi gerekenler',
+    html: '<p class="prose">Jailbreak\'i okumanın en verimli yolu, onu bir savunma haritası olarak görmektir. Aşağıdaki zincir, dıştan (en erişilebilir yüzey) içe (donanım güven kökü) doğru, bir jailbreak\'in sırayla çarptığı Apple savunmalarını listeler. Her halka bir <em>savunma dersidir</em>: o katman neden var, kaldırılması hangi yeni engeli doğurdu. Katman olmasaydı o aşamaya gerek kalmazdı — zincirin uzunluğu, doğrudan savunmanın derinliğinin ölçüsüdür. Burada hiçbir somut istismar, adres ya da kod yoktur; yalnızca <em>neyin</em> yenilmesi gerektiğinin haritası.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">İlk kod çalıştırma yüzeyi</span><span class="where">tarayıcı / mesaj / uygulama ayrıştırıcısı</span><p>Jailbreak önce cihazda herhangi bir kodu çalıştırabilmelidir. Savunma: güvenilmez girdiyi işleyen ayrıştırıcıların sağlamlığı + derleyici korumaları (bellek güvenliği). Bu katman saldırı yüzeyini daraltmak için vardır; uzaktan tek bir hata bulmayı zorlaştırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">App Sandbox (Seatbelt)</span><span class="where">Sandbox.kext · MACF profili</span><p>Kod çalışsa bile bir sandbox içindedir: dosya, IPC ve syscall erişimi profyle kısıtlıdır. Savunma: tek bir uygulamanın ele geçirilmesini o uygulamayla sınırlı tutmak. Jailbreak\'in bir sonraki adımı bu profili aşmaktır (sandbox escape): [[macos-sandbox]], [[offensive-sandbox]].</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · kullanıcı alanı → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Kullanıcı↔çekirdek sınırı + KASLR</span><span class="where">syscall · IOKit · Mach trap</span><p>Çekirdeğe ulaşmak için bir giriş noktasına güvenilmez girdi gönderilir; ama KASLR çekirdeğin nerede olduğunu gizler, bu yüzden önce bir bilgi sızıntısı (info leak) gerekir. Savunma: sınır doğrulaması + adres rastgeleliği, "bir bug = tam kontrol" yolunu keser.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PAN / PXN</span><span class="where">Arm donanım bitleri</span><p>Çekirdek, kullanıcı belleğini doğrudan veri gibi okuyup yazamaz (PAN) ve kullanıcı sayfalarındaki kodu çalıştıramaz (PXN). Savunma: klasik "çekirdeği kullanıcı tamponuna atlat" numaralarını donanımla kapatır; saldırgan her şeyi çekirdek içinde kurmaya zorlanır.</p></div></li>' +
+      '<li class="boundary"><div>donanım kilidi · çekirdek R/W elde edildi, ama...</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">KTRR / CTRR — kod kilitli</span><span class="where">Apple Silicon · bellek denetleyici</span><p>Çekirdek R/W\'si olsa bile çekirdek metni (kernel text) açılıştan sonra donanımca salt-okunurdur; yazma denemesi istisna üretir. Savunma: "kernel R/W → kodu yamala" adımını imkânsız kılar. Jailbreak artık kodu değiştiremez, yalnızca veriyi: [[macos-mitigations]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PPL / SPTM — sayfa tabloları ayrı</span><span class="where">GXF · ayrı yürütme bağlamı</span><p>Sayfa tablolarını yalnızca ayrıcalıklı bir bağlam (PPL, halefi SPTM) değiştirebilir; EL1\'deki çekirdek bile doğrudan yazamaz. Savunma: "sayfa iznini RWX yap / sahte tablo kur" adımını keser — modern jailbreak\'in en ünlü duvarı budur: [[macos-mitigations]], [[macos-newsec]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PAC — işaretçi bütünlüğü</span><span class="where">Arm Pointer Authentication</span><p>İşaretçiler kriptografik bir imza (PAC) taşır; çekirdek R/W, sahte bir fonksiyon işaretçisini kolayca geçerli kılamaz. Savunma: keyfi okuma/yazmayı keyfi <em>kod akışına</em> çevirmeyi pahalılaştırır: [[macos-pac]], [[macos-arm64]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AMFI / kod imzalama / TXM</span><span class="where">AMFI.kext · amfid · trust cache</span><p>Tüm bunlar aşılsa bile imzasız kod hâlâ çalışmaz: AMFI her çalıştırmada imzayı zorlar, yeni mimaride imza kararları ayrı bir güven alanına (TXM) taşınır. Savunma: jailbreak\'in nihai amacını (imzasız kod koşturmak) doğrudan engeller: [[macos-amfi]], [[macos-codesign]].</p></div></li>' +
+      '<li class="boundary"><div>ayrı güven kökü · AP\'nin ulaşamadığı yer</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Secure Enclave (SEP)</span><span class="where">ayrı işlemci · ayrı güven zinciri</span><p>Anahtarlar, parola doğrulaması ve biyometri ana çekirdekten <em>ayrı</em> bir işlemcide tutulur. Ana çekirdek tamamen ele geçse bile SEP düşmez: kullanıcı verisi hâlâ parolaya ve SEP\'e bağlıdır. Savunma: en değerli sırları ayrı bir köke taşıyarak jailbreak\'in kazancını sınırlar: [[macos-sep]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Güvenli açılış + kişiselleştirme</span><span class="where">Boot ROM → iBoot · APTicket</span><p>Kalıcılık ayrı bir savaştır: her açılış güven zincirini sıfırdan doğrular, kişiselleştirme (ECID + nonce) eski-zafiyetli sürüme dönmeyi (downgrade) kapatır. Savunma: jailbreak\'in yeniden başlatmaya dayanmasını (untethered) kasıtlı olarak çok zorlaştırır: [[macos-secureboot]].</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: bu merdiven <em>tersten okunan savunma mimarisidir</em>. Her yeni Apple koruması zincire bir halka ekler; bir jailbreak\'in bugün bir tam exploit zinciri gerektirmesi, tam da bu katmanların her birinin bir "zorunlu adım" dayatmasındandır — ki bu Apple\'ın hedefidir. <strong>Android tarafındaki karşılığı rooting\'tir</strong>: mimari benzer ama felsefe açıktır — önyükleyici çoğu cihazda resmî olarak açılabildiği için (OEM unlock) iş çoğu zaman uzaktan bir exploit zinciri yerine rızalı/fiziksel bir boot-imaj yamasına iner ([[android-rooting]]). iOS\'ta önyükleyici kilitli olduğundan tüm yük bir yazılım exploit zincirine kalır.</p>' +
+      '<p class="prose" style="margin-top:14px">Tarihsel örnekler — <strong>JailbreakMe</strong> (erken, tek bir tarayıcı hatasıyla), <strong>evasi0n</strong>, <strong>Pangu</strong>, <strong>checkra1n</strong> (checkm8 tabanlı) — bu katmanların zamanla nasıl kalınlaştığının kanıtıdır. Bu modül onların tekniğini vermez; sorumlu ve derin analiz için aşağıdaki kamuya açık kaynaklara ve [[offensive-ios-chains]]\'e bakılmalıdır.</p>'
   },
   deepDive: {
-    heading: 'Derinlemesine: güven zinciri ve jailbreak türleri',
-    html: '<p class="lead">Jailbreak zincirini anlamanın en temiz yolu, onun saldırdığı şeyi — <strong>chain of trust</strong>, yani güven zincirini — anlamaktır. Cihaz açılırken her katman bir sonrakini doğrular; jailbreak bu zincirin bir halkasını kırmaya çalışır, ve <em>hangi</em> halkayı kırdığı jailbreak\'in türünü ve ömrünü belirler. Bu bölüm Apple\'ın platform güvenlik belgelerindeki açılış (boot) modeline dayanır; somut istismar değil, saldırının hedeflediği mimariyi ve savunmanın bu mimariyi neden böyle kurduğunu anlatır.</p>' +
+    heading: 'Derinlemesine: jailbreak\'in yenmek zorunda olduğu savunma yığını',
+    html: `<p class="lead">Jailbreak'i anlamanın en temiz yolu, onu bir reçete değil bir <strong>savunma turu</strong> olarak okumaktır: her aşama, var olma nedeni bir Apple korumasını yenmek olan bir adımdır. Bu bölüm o katmanların her birini — güvenli açılıştan AMFI'ye, sandbox'tan PPL/KTRR/PAC'a ve SEP'e — <em>savunma gözüyle</em> açar: her koruma neden var, kaldırılması hangi yeni engeli doğurdu, ve neden bugün tek bir hata değil bir tam zincir gerekiyor. Dayanak Apple Platform Security belgeleri, Jonathan Levin'in <i>*OS Internals</i> serisi ve kamuya açık (The iPhone Wiki / public write-up) analizlerdir; somut istismar, adres ya da kod yoktur.</p>
 
-      '<h3>1. Güven zinciri: her halka bir sonrakini doğrular</h3>' +
-      '<p>Modern bir cihaz, açılışta tek bir yazılımı değil, bir <strong>dizi</strong> yazılımı sırayla çalıştırır: en alttaki değiştirilemez (immutable) kod başlar, bir sonraki aşamayı doğrular, ona kontrolü devreder; o da bir sonrakini doğrular. Bu zincir, kriptografik imza doğrulamasıyla en alttaki <strong>hardware root of trust</strong>\'a (donanım güven kökü) dayanır. Jailbreak\'in nihai hedefi bu zincirin bir yerinde doğrulamayı atlatıp imzasız/değiştirilmiş kodu çalıştırtmaktır.</p>' +
-      '<div class="manpage src-apple"><div class="ref">Platform Security · Boot process</div><p class="orig">This is the first step in the chain of trust, in which each step checks that the next is signed by Apple.</p><p>Güven zincirinin (chain of trust) temel kuralı: her adım, bir sonraki adımın <em>Apple tarafından imzalandığını</em> doğrular. Zincir ancak böyle yürür — bir halka bile kendinden sonrakini doğrulamazsa, saldırgan oraya imzasız kod sokabilir. Jailbreak tam da bu doğrulama adımlarından birini hedefler.</p></div>' +
-      '<div class="manpage src-apple"><div class="ref">Platform Security · iBoot → kernel</div><p class="orig">When the iBoot finishes its tasks, it verifies and runs the iOS or iPadOS kernel.</p><p><code>iBoot</code> (ikinci aşama yükleyici), işini bitirince çekirdeği <em>doğrular ve çalıştırır</em> (verifies and runs). Yani çekirdek bile, kendinden önceki halka tarafından imza kontrolünden geçirilir. Bir saldırgan değiştirilmiş bir çekirdek çalıştırmak isterse, ya iBoot\'u kandırmalı ya da zinciri daha aşağıda kırmalıdır.</p></div>' +
+<h3>1. Jailbreak nedir: kilitli modelin tersi</h3>
+<p>Bir iPhone, kullanıcının bile sisteme tam erişimi olmadığını <em>varsayan</em> kapalı bir modelle gelir: yalnızca Apple'ın imzaladığı kod çalışır, uygulamalar sandbox'tadır, sistem birimi salt-okunur ve mühürlüdür, root ayrıcalığı kullanıcı koduna kapalıdır. <strong>Jailbreak</strong>, bu kısıtların tümünü kaldırmaktır: imzasız kod çalıştırmak, root olmak, sistemi değiştirmek — yani kilitli modelin <em>tersini</em> kurmak. Jailbreak tek bir "özellik açma" değil, üst üste binmiş savunmaların her birini yenen bir dizi adımdır.</p>
+<p>Android'deki karşılığı <strong>rooting</strong>'tir ve ikisi aynı hedefe (keyfi koda tam ayrıcalık) ulaşır; ama felsefe ayrılır. Android çoğu cihazda <em>meşru</em> bir kapı sunar: sahip önyükleyici kilidini açar (OEM unlock), veri silinir, iş çoğu zaman rızalı bir boot-imaj yamasına iner. iOS'ta ise böyle bir kapı <em>yoktur</em>; önyükleyici kilitlidir, dolayısıyla her jailbreak bir yazılım <strong>exploit zinciridir</strong>. Bu karşıtlık, bu modülün Android ikizidir: [[android-rooting]].</p>
 
-      '<h3>2. Bootrom jailbreak vs kernel jailbreak</h3>' +
-      '<p>Jailbreak\'in hangi halkayı kırdığı, onun en önemli ayrımını belirler. İki uç vardır:</p>' +
-      '<div class="deflist">' +
-      '<div><dt>kernel jailbreak</dt><dd>Zincir, cihaz normal açıldıktan <em>sonra</em>, çalışan çekirdekteki bir bug ile kırılır. Çoğu modern jailbreak budur. Çekirdek ya da iBoot yazılımla korunduğu için Apple bu açığı bir yazılım güncellemesiyle <strong>kapatabilir</strong>; o yüzden bu tür jailbreak\'ler belirli sürümlere bağlıdır ve güncellemeyle ölür.</dd></div>' +
-      '<div><dt>bootrom jailbreak</dt><dd>Zincir en alttaki halkada, yani <strong>Boot ROM</strong>\'da (çipe fabrikada gömülen, değiştirilemez ilk kod) kırılır. Buradaki bir hata kalıcıdır: kod salt-okunur silikona yazılmıştır, yazılım güncellemesiyle <em>yamanamaz</em>. <code>checkm8</code> bu türe kavramsal bir örnektir — etkilenen çipler için düzeltme yalnızca yeni donanımla gelir. Bu modül onun tekniğini vermez; önemli olan <em>neden yamalanamaz</em> olduğudur.</dd></div>' +
-      '</div>' +
-      '<div class="manpage src-apple"><div class="ref">Platform Security · hardware root of trust</div><p class="orig">This immutable code, known as the hardware root of trust, is laid down during chip fabrication and is implicitly trusted.</p><p>Boot ROM\'daki bu <em>değiştirilemez</em> (immutable) kod, çip üretimi sırasında (during chip fabrication) döşenir ve <em>örtük olarak güvenilir</em> (implicitly trusted) kabul edilir. Değiştirilemez olması güvenliğin temelidir — ama aynı özellik, oradaki bir hatanın da asla yazılımla düzeltilememesi demektir. Donanım güven kökünü kırmak en zorudur; kırılırsa da sonucu en kalıcısıdır.</p></div>' +
+<h3>2. Savunma merdiveni: bir jailbreak neyi, hangi sırayla yenmek zorunda</h3>
+<p>Bir jailbreak dıştan içe ilerler: en erişilebilir yüzeyden başlar, donanım güven köküne doğru iner. Her basamak bir Apple savunmasıdır; basamağın varlığı, jailbreak'e bir "zorunlu adım" dayatır. Merdiven ne kadar uzunsa, savunma o kadar derindir:</p>
+<div class="deflayers">
+  <div class="dlayer"><span class="dn">dış · 1</span><div class="dc"><b>İlk kod çalıştırma</b><span class="must">yenmesi gereken: güvenilmez girdi ayrıştırmasının sağlamlığı <em>→ bir bellek hatası bul</em></span></div></div>
+  <div class="dlayer"><span class="dn">2</span><div class="dc"><b>App Sandbox (Seatbelt)</b><span class="must">yenmesi gereken: profil kısıtları <em>→ sandbox escape</em></span></div></div>
+  <div class="dlayer"><span class="dn">3</span><div class="dc"><b>Kullanıcı↔çekirdek sınırı + KASLR</b><span class="must">yenmesi gereken: sınır doğrulaması + adres gizleme <em>→ info leak + kernel bug</em></span></div></div>
+  <div class="dlayer hw"><span class="dn">donanım · 4</span><div class="dc"><b>PAN / PXN</b><span class="must">yenmesi gereken: çekirdek, kullanıcı belleğine güvenemez <em>→ her şeyi çekirdek içinde kur</em></span></div></div>
+  <div class="dlayer hw"><span class="dn">donanım · 5</span><div class="dc"><b>KTRR / CTRR</b><span class="must">yenmesi gereken: çekirdek kodu salt-okunur kilitli <em>→ kodu yamalayamazsın</em></span></div></div>
+  <div class="dlayer hw"><span class="dn">donanım · 6</span><div class="dc"><b>PPL / SPTM</b><span class="must">yenmesi gereken: sayfa tabloları çekirdekten korunur <em>→ sayfa iznini çeviremezsin</em></span></div></div>
+  <div class="dlayer hw"><span class="dn">donanım · 7</span><div class="dc"><b>PAC</b><span class="must">yenmesi gereken: işaretçi bütünlüğü <em>→ R/W'yi kod akışına çeviremezsin</em></span></div></div>
+  <div class="dlayer"><span class="dn">8</span><div class="dc"><b>AMFI / kod imzalama / TXM</b><span class="must">yenmesi gereken: imza zorlaması <em>→ imzasız kodu çalıştırılabilir kıl</em></span></div></div>
+  <div class="dlayer hw"><span class="dn">ayrı kök · 9</span><div class="dc"><b>Secure Enclave (SEP)</b><span class="must">yenmesi gereken: ayrı işlemci/güven zinciri <em>→ ulaşılamaz (kazancı sınırlar)</em></span></div></div>
+  <div class="dlayer"><span class="dn">kalıcılık · 10</span><div class="dc"><b>Güvenli açılış + kişiselleştirme</b><span class="must">yenmesi gereken: her açılışta yeniden doğrulama + downgrade kilidi <em>→ untethered olmak</em></span></div></div>
+</div>
+<p class="dlrail">↑ dışarıdan içeriye: her basamak jailbreak'e ayrı bir zorunlu adım dayatır — bu yüzden modern jailbreak tek hata değil, tam zincirdir</p>
 
-      '<h3>3. Tethered vs untethered: kalıcılık güven zincirine karşı</h3>' +
-      '<p>Bir jailbreak çekirdeği bir kez ele geçirse bile, cihaz yeniden başladığında güven zinciri sıfırdan, temiz haliyle yeniden çalışır. Jailbreak\'in yeniden başlatmaya nasıl dayandığı onu ikiye ayırır:</p>' +
-      '<div class="deflist">' +
-      '<div><dt>tethered</dt><dd>Her yeniden başlatmada zincirin yeniden uygulanması gerekir (genelde bir bilgisayara bağlanarak). Cihaz tek başına yeniden açıldığında stok (temiz) duruma döner. Çünkü açılış exploit\'i açılış anında yeniden tetiklenmek zorundadır.</dd></div>' +
-      '<div><dt>untethered</dt><dd>Jailbreak yeniden başlatmadan sağ çıkar: güven zincirinin kendisine, imzasız kodun açılışta yeniden çalışmasını sağlayan kalıcı bir kanca kurulmuştur. Bu çok daha zordur, çünkü doğrulanmış açılış (verified boot) zincirini her açılışta yeniden yenmek gerekir.</dd></div>' +
-      '</div>' +
-      '<p class="prose">Kalıcılığın zor olması tesadüf değil, tasarımdır: Secure Enclave bile kendi yazılımını (sepOS) açılışta ayrıca doğrular. Apple\'ın ifadesiyle, "The Secure Enclave also performs a secure boot that checks its software (sepOS) is verified and signed by Apple." Yani ana çekirdek ele geçse dahi, ayrı bir güven alanı kendi zincirini bağımsızca denetlemeye devam eder.</p>' +
+<h3>3. Katman — Güvenli açılış: tethered/untethered ayrımının kaynağı</h3>
+<p>En alttaki savunma güvenli açılış zinciridir: değiştirilemez Boot ROM başlar, iBoot'u doğrular, o da çekirdeği doğrular — her halka bir sonrakinin Apple imzasını kontrol eder. Bir jailbreak imzasız/değiştirilmiş kod çalıştırmak istiyorsa, ya bu zincirin bir halkasını kırmalı ya da zinciri hiç kırmayıp yalnızca <em>çalışma anında</em> (açılıştan sonra) devreye girmelidir. İşte jailbreak türlerinin kaynağı budur: zincire kalıcı bir kanca kurabildin mi (untethered), yoksa her açılışta yeniden mi uygulaman gerekiyor (tethered)?</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Boot process</div><p class="orig">This is the first step in the chain of trust, in which each step checks that the next is signed by Apple.</p><p>Güven zincirinin temel kuralı: her adım, bir sonrakinin <em>Apple tarafından imzalandığını</em> doğrular. Bir halka bile kendinden sonrakini doğrulamazsa saldırgan oraya imzasız kod sokabilir. Jailbreak tam da bu doğrulama adımlarından birini hedefler ya da zincirin bittiği yerden, çalışan çekirdekten başlar. Zincirin tam anatomisi ve kişiselleştirme (APTicket) ile downgrade'in nasıl kapandığı: [[macos-secureboot]].</p></div>
+<p>Kritik ilke: <strong>halka ne kadar erken (köke yakın) kırılırsa saldırı o kadar güçlü, ama kök o kadar savunma değeri taşır.</strong> En alttaki Boot ROM değiştirilemez olduğu için oradaki bir hata yamalanamaz — ama aynı nedenle oraya kalıcı iz de yazılamaz, yani tethered kalır. Bu gerilim 9. başlıkta checkm8 ile somutlaşır.</p>
 
-      '<h3>4. Savunmanın dersi: ayrıcalığı çekirdekten almak</h3>' +
-      '<p>Jailbreak anatomisinin savunmaya kattığı en büyük içgörü şudur: zincirin en pahalı halkası "çekirdek R/W\'den korumaları kapatmaya" geçiştir. Eğer çekirdek R/W elde etmek sistemi tamamen teslim ediyorsa, tek bir çekirdek bug\'ı her şeyi verir. Apple\'ın modern mimarisi tam da bunu kırar: <strong>PPL</strong> ve halefi <strong>SPTM</strong> sayfa tablolarını çekirdekten bile korur, <strong>TXM</strong> kod imzalama kararlarını çekirdekten ayrı bir güven alanına taşır, <strong>PAC</strong> ise çekirdek R/W\'nin kontrol akışına kolayca çevrilmesini zorlaştırır. Sonuç: çekirdeği ele geçirmek artık "oyunu bitirmek" değildir — saldırganın önünde hâlâ ayrı ayrı kırması gereken donanım destekli halkalar durur.</p>' +
-      '<div class="deflist">' +
-      '<div><dt>eski model</dt><dd>Çekirdek R/W ≈ tam kontrol. Tek bir çekirdek açığı AMFI\'yi, sandbox\'ı ve sayfa tablolarını doğrudan değiştirmeye yeterdi.</dd></div>' +
-      '<div><dt>yeni model</dt><dd>Çekirdek R/W elde edilse bile sayfa tabloları (SPTM), imza kararları (TXM) ve işaretçi bütünlüğü (PAC) ayrı korunur. Ayrıcalık çekirdekten alınıp dağıtılmıştır — jailbreak zinciri uzar ve maliyeti artar.</dd></div>' +
-      '</div>' +
-      '<p class="prose">Bu yüzden jailbreak\'i okumak, aslında savunma mimarisini tersten okumaktır: zincirin uzaması, her yeni donanım korumasının bir halkayı nasıl pahalılaştırdığının doğrudan kanıtıdır. <code>macos-newsec</code> (SPTM/TXM/Exclaves) ve <code>macos-arm64</code> (PAC) modülleri bu halkaların nasıl kurulduğunu makine tarafından anlatıyor.</p>'
+<h3>4. Katman — Kod imzalama ve AMFI: imzasız kod neden çalışmaz</h3>
+<p>Diyelim ki saldırgan cihazda kod çalıştırdı ve hatta çekirdeğe ulaştı. Yine de <em>kendi</em> imzasız ikilisini normal yoldan çalıştıramaz: iOS'ta <strong>zorunlu kod imzalama (mandatory code signing)</strong> vardır ve bunu çalışma anında <strong>AMFI</strong> (AppleMobileFileIntegrity) zorlar. Her <code>execve</code>'de ve her sayfanın çalıştırılabilir yapılma isteğinde AMFI imzayı denetler; geçerli değilse süreç ölür. Apple'ın önceden imzaladığı sistem ikilileri bir <strong>trust cache</strong>'te hash listesi olarak tutulur, gerisi <code>amfid</code> ile doğrulanır. Dolayısıyla jailbreak'in nihai amacı — imzasız kod koşturmak — doğrudan bu katmanı hedef alır: ya imza zorlamasını çekirdek içinden gevşetmek, ya da kendi kodunu trust cache'e "meşru" göstermek gerekir.</p>
+<div class="manpage src-book"><div class="ref">iOS Hacker's Handbook · code signing / AMFI — paraphrase</div><p>Kaynak, iOS güvenlik modelinin temel taşlarından birinin "yalnızca imzalı kod çalışır" ilkesi olduğunu ve bunun çalışma anında bir çekirdek bileşeni (AMFI) tarafından zorlandığını vurgular: imza doğrulanmadan hiçbir sayfa çalıştırılabilir yapılmaz. Bu yüzden klasik jailbreak'lerin ortak bir adımı, çekirdekte imza zorlamasını etkisizleştirip imzasız kodun çalışabildiği bir duruma geçmektir. — Kamuya açık literatürün kavramsal özeti; birebir alıntı değildir.</p></div>
+<p>Modern Apple Silicon'da bu savunma bir adım daha sertleşir: imza/trust-cache kararları çekirdekten alınıp ayrı bir güven alanına (<strong>TXM</strong>, Trusted Execution Monitor) taşınır. Böylece "çekirdeği ele geçir, sonra imzayı kendin onayla" adımı da kesilir. AMFI'nin iç mekaniği: [[macos-amfi]]; imza biçimi ve cmd yapısı: [[macos-codesign]]; TXM/SPTM: [[macos-newsec]].</p>
+
+<h3>5. Katman — Sandbox: kod çalışsa bile hapis</h3>
+<p>İlk kod çalıştırma neredeyse her zaman sıkı bir <strong>sandbox</strong> içinde olur (iOS App Sandbox, XNU'da <code>Sandbox.kext</code> + MACF profilleri). Yani saldırgan bir uygulamanın içinde kod çalıştırsa bile dosya sistemine, IPC'ye ve syscall'lara erişimi profille kısıtlıdır; doğrudan çekirdeğe geniş bir yüzeyle konuşamaz. Savunmanın amacı: tek bir bileşenin ele geçirilmesini o bileşenle <em>sınırlı</em> tutmak. Bu yüzden jailbreak'in erken bir halkası bir <strong>sandbox escape</strong>'tir — profilin izin verdiğinden fazlasına ulaşıp çekirdeğe konuşabilen daha ayrıcalıklı bir konuma geçmek.</p>
+<div class="manpage src-book"><div class="ref">*OS Internals · sandbox (Seatbelt) — paraphrase</div><p>Çalışma, iOS sandbox'ının MACF (Mandatory Access Control Framework) üzerine kurulu profil-tabanlı bir hapis olduğunu ve her uygulamanın kendi profiliyle sınırlandığını anlatır; kaçış, tipik olarak profil-dışı bir yeteneğe erişim veren ayrı bir zafiyet gerektirir. Bu, "code-exec elde ettim" ile "sistemi etkileyebilirim" arasındaki boşluğu kasıtlı olarak genişletir. — Kavramsal özet.</p></div>
+<p>Sandbox kaçışının savunmacı detayı ayrı bir modüldedir: [[macos-sandbox]], [[offensive-sandbox]]. Ders nettir: sandbox, "bir hata = tam kontrol" denklemini bozan ilk katmandır.</p>
+
+<h3>6. Katman — Çekirdek sertleştirme: R/W artık "her şey" değil</h3>
+<p>Bir jailbreak çekirdeğe ulaşıp bir hata tetiklediğinde amacı bunu <strong>keyfi okuma/yazma (arbitrary kernel R/W)</strong> primitifine çevirmektir — klasik olarak bu "oyunu bitirirdi". Apple Silicon bu varsayımı katman katman çürütür. Önce KASLR, çekirdeğin adresini gizler (önce bir info leak gerekir). Sonra donanım gelir ve <em>çekirdek R/W'si olsa bile</em> kalıcı kontrolü keser:</p>
+<div class="deflist">
+<div><dt>KASLR</dt><dd>Çekirdek, açılışta rastgele bir adrese yüklenir; saldırgan nereye yazacağını bilmek için önce bir çekirdek bilgi sızıntısı (info leak) bulmalıdır.</dd></div>
+<div><dt>PAN / PXN</dt><dd>Çekirdek, kullanıcı belleğini doğrudan veri gibi okuyup yazamaz (PAN) ve kullanıcı sayfalarındaki kodu çalıştıramaz (PXN). "Çekirdeği bir kullanıcı tamponuna atlat" numaraları donanımla kapanır.</dd></div>
+<div><dt>KTRR / CTRR</dt><dd>Çekirdek metni (kernel text) açılıştan sonra bellek denetleyicisinde <strong>salt-okunur</strong> kilitlenir. Çekirdek R/W ile bile kod yamalanamaz; yazma denemesi istisna üretir.</dd></div>
+<div><dt>PPL / SPTM</dt><dd>Sayfa tablolarını yalnızca ayrıcalıklı bir bağlam değiştirebilir; EL1'deki çekirdek doğrudan yazamaz. "Sayfa iznini RWX yap / sahte tablo kur" adımı kesilir — modern jailbreak'in en ünlü duvarı.</dd></div>
+<div><dt>PAC</dt><dd>İşaretçiler kriptografik bir imza taşır; keyfi R/W'yi keyfi <em>kod akışına</em> (sahte fonksiyon işaretçisi) çevirmek çok pahalılaşır.</dd></div>
+</div>
+<p>Toplam etki: "çekirdek R/W = tam kontrol" denklemi kırılır. Saldırganın önünde hâlâ ayrı ayrı kırması gereken donanım halkaları durur — bu yüzden modern jailbreak zinciri uzundur. Bu korumaların makine tarafı: [[macos-mitigations]] (KTRR/PPL), [[macos-pac]] ve [[macos-arm64]] (PAC), [[macos-newsec]] (SPTM/TXM).</p>
+
+<h3>7. Katman — Secure Enclave: jailbreak'in ulaşamadığı kök</h3>
+<p>En değerli sırlar — şifreleme anahtarları, parola doğrulaması, biyometri (Touch/Face ID) verisi — ana çekirdekte <em>değildir</em>. Bunlar <strong>Secure Enclave</strong>'de (SEP), ana uygulama işlemcisinden fiziksel olarak ayrı, kendi güven zinciri ve kendi belleği olan bir alt-işlemcide tutulur. Bu, jailbreak için bir tavan koyar: ana çekirdek tamamen ele geçse bile SEP düşmez, kullanıcı verisi hâlâ parolaya ve SEP'e bağlı kalır. Savunmanın dersi: en kritik varlıkları, sistemin geri kalanı çökse bile ayakta kalan ayrı bir köke taşı.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave boot</div><p class="orig">The Secure Enclave also performs a secure boot that checks its software (sepOS) is verified and signed by Apple.</p><p>Secure Enclave <em>kendi</em> güvenli açılışını yapar ve yazılımının (sepOS) Apple tarafından imzalandığını ayrıca doğrular. Yani ana çekirdek ele geçse dahi, ayrı bir güven alanı kendi zincirini bağımsızca denetlemeye devam eder — bu yüzden bir AP (uygulama işlemcisi) jailbreak'i otomatik olarak SEP'i düşürmez. SEP'in anahtar hiyerarşisi ve neden anahtarların çekirdeğe hiç düşmediği: [[macos-sep]], [[macos-dataprotection]].</p></div>
+
+<h3>8. Jailbreak türleri: kalıcılık ve boot zincirine göre</h3>
+<p>Bir jailbreak <em>hangi</em> halkayı, <em>ne kadar kalıcı</em> kırdığına göre sınıflanır. Temel eksen, yeniden başlatmaya dayanıp dayanmadığıdır:</p>
+<div class="bitstrip">
+  <div class="bitcell sec wide"><span class="r">en zayıf kalıcılık</span><span class="nm">tethered (bağlı)</span></div>
+  <div class="bitcell wide"><span class="r">cihaz açılır, jb kapalı</span><span class="nm">semi-tethered (yarı-bağlı)</span></div>
+  <div class="bitcell wide"><span class="r">cihazdaki app ile yeniden</span><span class="nm">semi-untethered (yarı-bağımsız)</span></div>
+  <div class="bitcell ok wide"><span class="r">en güçlü kalıcılık</span><span class="nm">untethered (bağımsız)</span></div>
+  <span class="legend">Soldan sağa: yeniden başlatmaya dayanma arttıkça jailbreak güçlenir ama kurmak zorlaşır — çünkü sağa gittikçe güvenli açılış zincirini daha kalıcı yenmek gerekir.</span>
+</div>
+<div class="deflist">
+<div><dt>tethered (bağlı)</dt><dd>Her yeniden başlatmada zincir yeniden uygulanmalıdır (genelde bir bilgisayara bağlanarak). Cihaz tek başına açılırsa stok (temiz) duruma döner — hatta açılmayabilir. Açılış exploit'i her seferinde yeniden tetiklenmek zorundadır.</dd></div>
+<div><dt>semi-tethered (yarı-bağlı)</dt><dd>Cihaz tek başına <em>normal</em> (jailbreak'siz) açılabilir; jailbreak'i geri kazanmak için bir bilgisayara bağlanıp yeniden uygulamak gerekir. Tethered'den daha kullanışlı: en azından telefon temel haliyle çalışır.</dd></div>
+<div><dt>semi-untethered (yarı-bağımsız)</dt><dd>Yeniden başlatmadan sonra jailbreak <em>cihazın kendi üstündeki</em> bir uygulamayla (bilgisayarsız) yeniden uygulanır. Çoğu modern jailbreak bu kategoridedir — bilgisayar gerektirmez ama her açılışta bir kez "yeniden-jailbreak" dokunuşu ister.</dd></div>
+<div><dt>untethered (bağımsız)</dt><dd>Jailbreak yeniden başlatmadan kendiliğinden sağ çıkar; güven zincirine imzasız kodun açılışta otomatik çalışmasını sağlayan kalıcı bir kanca kurulmuştur. En zoru, çünkü doğrulanmış açılış her seferinde yeniden yenilmelidir. Modern cihazlarda nadirdir.</dd></div>
+</div>
+<p>İkinci bir eksen de modern cihazlarda önemlidir: <strong>rootful vs rootless</strong>. Eski jailbreak'ler kök dosya sistemini (<code>/</code>) yeniden bağlayıp değiştirirdi (rootful). Ama Apple sistem birimini kriptografik olarak mühürleyince (Signed System Volume) bu yol kapandı; <strong>rootless</strong> jailbreak'ler mühürlü sistem birimine hiç dokunmaz, değişikliklerini ayrı bir alanda (kavramsal olarak <code>/var</code> tarafında) tutar. Bu, Android'deki "systemless root" fikrinin birebir ikizidir: dokunulamayan bir bölüme dokunmadan ayrıcalık kazanmak ([[android-rooting]]).</p>
+<p class="note"><em>Belirsizlik:</em> Belirli bir aracın tam olarak hangi kategoriye düştüğü (semi-tethered mi semi-untethered mi, rootful mı rootless mı) cihaz nesline, iOS sürümüne ve araç sürümüne göre değişir; buradaki tanımlar kavramsaldır.</p>
+
+<h3>9. Tarihsel yay: checkm8 ve silahlanma yarışı</h3>
+<p>Jailbreak'in tarihi, aslında Apple'ın savunmayı katman katman kalınlaştırmasının hikâyesidir. <strong>Erken dönem</strong> (ör. tarayıcı tabanlı <strong>JailbreakMe</strong>) çoğu zaman <em>tek bir hatayla</em> iş görürdü: bir web sayfasını açmak yetiyordu çünkü yukarıdaki katmanların çoğu henüz yoktu. Apple her katmanı ekledikçe (sandbox, KASLR, KTRR, PPL, PAC, SEP) gereken adım sayısı arttı; bugün bir jailbreak çoğu zaman bir <strong>tam exploit zinciri</strong> ister — ki bu tam olarak Apple'ın hedefidir. Zincirin uzaması, savunmanın kazandığının doğrudan kanıtıdır. Bu yayın ayrıntılı, sorumlu analizi ayrı bir modüldedir: [[offensive-ios-chains]].</p>
+<p><strong>checkm8</strong> bu hikâyenin ders kitabı örneğidir: belirli eski nesil cihazların (yaklaşık A5–A11) <em>Boot ROM</em>'undaki bir USB/DFU zafiyeti. Savunma gözüyle üç özelliği öğreticidir:</p>
+<div class="deflist">
+<div><dt>yamalanamaz</dt><dd>Zafiyet değiştirilemez ROM'da olduğundan Apple onu yazılımla <em>kapatamaz</em>; o donanım nesli için kalıcıdır. Bu, "güven kökünü neden minimal ve kusursuz tutmak gerektiğinin" en net kanıtıdır.</dd></div>
+<div><dt>tethered / kalıcı değil</dt><dd>ROM'a <em>yazamadığı</em> için kalıcı iz bırakamaz; istismar her açılışta yeniden uygulanmalıdır. Yani "unpatchable" (yamalanamaz) ≠ "persistent" (kalıcı) — çarpıcı ve öğretici bir ayrım.</dd></div>
+<div><dt>SEP'i kırmaz</dt><dd>AP'nin Boot ROM'unu ele geçirmek, ayrı güven zincirine sahip Secure Enclave'i düşürmez: cihaz kilitliyken kullanıcı verisi hâlâ parolaya ve SEP'e bağlıdır. checkm8 kaybı sınırlar, her şeyi açmaz: [[macos-sep]].</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">The iPhone Wiki · checkm8 (kamuya açık) — paraphrase</div><p>Topluluk belgeleri checkm8'i, belirli nesil Apple SoC'lerin SecureROM'undaki bir bellek zafiyeti olarak tanımlar; ROM değiştirilemediği için düzeltme yalnızca yeni silikonla gelir, ama istismar da tethered kalır ve kalıcı değildir. — Kamuya açık referansın kavramsal özeti; teknik ayrıntı/istismar burada verilmez.</p></div>
+<p class="note"><em>Belirsizlik:</em> checkm8'in etkilediği tam cihaz/çip aralığı ve SEP ile etkileşiminin ayrıntıları (bazı eski SEP nesillerinde ayrı araştırma vardır) kamuya açık kaynaklarda nüanslıdır; buradaki anlatım yönü verir, kesin bir donanım tablosu değil.</p>
+
+<h3>10. Güvenlik takası: jailbreak güven modelini neden bozar</h3>
+<p>Jailbreak'in özü bir takastır: cihazı tam sahiplenirsin, ama <em>tam da seni koruyan</em> savunmaları kaparsın. İmzasız kod çalışabildiği an, kötü amaçlı yazılım için de yüzey açılır; sandbox ve imza zorlaması gevşediği için bir uygulamayı ele geçiren saldırgan artık çok daha fazlasını yapabilir. Bu yüzden rooted/jailbreak'li cihaz daha büyük bir hedeftir.</p>
+<p>İkinci ve daha derin sonuç: jailbreak <strong>attestation</strong> (uzaktan cihaz kanıtı) modelini bozar. Bir banka ya da kurumsal uygulama, cihazın "bütün ve güvenilir" olduğunu kanıtlamasını ister; bu kanıt donanım köküne bağlı imzalanır ve jailbreak durumu bu kanıtta görünür — yazılımla gizlense bile donanım köküne dayanan güçlü kararlar atlatılamaz. iOS'ta bu taraf App Attest / DeviceCheck ile, Android'de Play Integrity ile yürür; ikisi de aynı ilkeyi paylaşır: <strong>sorguyu, yazılımın asla yalan söyleyemeyeceği bir yere — donanım köküne — taşı.</strong> Android ikizindeki ayrıntı: [[android-attestation]]. Tespit tarafının neden bir "duvar" değil bir "yarış" olduğu: [[offensive-jbdetect]].</p>
+<div class="duo">
+  <div class="col mach"><h5>iOS jailbreak</h5><ul>
+    <li>Kilitli model: meşru kapı <strong>yok</strong>; her root bir exploit zinciri</li>
+    <li>Kalıcılık: tethered → untethered; güvenli açılış + APTicket downgrade'i kapatır</li>
+    <li>Modern: rootless (mühürlü sistem birimine dokunmaz)</li>
+    <li>Kanıt: App Attest / DeviceCheck — donanım köküne bağlı</li>
+  </ul></div>
+  <div class="col"><h5>Android rooting</h5><ul>
+    <li>Açık model: <strong>meşru</strong> kapı (OEM unlock) var, bedeli veri silme + güven düşüşü</li>
+    <li>Kalıcılık: kilit açıkken systemless boot yaması (ör. Magisk)</li>
+    <li>Modern: systemless (dm-verity'li <code>/system</code>'e dokunmaz)</li>
+    <li>Kanıt: Play Integrity — TEE/StrongBox'ta imzalı</li>
+  </ul></div>
+</div>
+<p class="duo-link">ikisi de aynı yetkiye ulaşır; fark, iOS'ta kapının hiç olmaması, Android'de görünür bir bedelle var olmasıdır</p>
+<p>Ders, yasak değil <em>bilinçli takas</em>'tır — ve tam da bu kayıpların listesi (sandbox, imza zorlaması, attestation rozeti), Apple'ın güvenlik modelinin ne iş gördüğünün haritasıdır. Jailbreak'i okumak, savunma mimarisini tersten okumaktır.</p>`
   },
   pipeline: { intro: 'Zincirin "çekirdeğe geçiş" ve "çekirdek R/W" halkaları, önceki modüllerdeki sömürü boru hattının (exploitation pipeline) çekirdek bağlamındaki tekrarıdır: bug → sızıntı → keyfi okuma/yazma → kontrol.' },
   tryIt: {
-    heading: 'Oku ve analiz et',
+    heading: 'Oku ve analiz et (kavramsal · gözlemsel · çalıştırılacak jailbreak yok)',
     items: [
-      { h3: '1. Zinciri aşama aşama haritala', p: 'Bu modülde komut çalıştırılmaz. Bunun yerine, kamuya açık bir jailbreak write-up\'ı seç ve onu buradaki altı aşamaya oturt: hangi zafiyet hangi halkaya denk geliyor, her biri hangi korumayı yeniyor? Bir saldırıyı savunma katmanlarına eşlemek, bu modülün asıl alıştırmasıdır.' },
-      { h3: '2. Savunmacı gözüyle tersine çevir', p: 'Aynı write-up için şunu sor: bu zincirin hangi tek halkası kapatılsaydı jailbreak çökerdi? Bu soru, katmanlı savunmanın (defense in depth) neden değerli olduğunu doğrudan gösterir.' }
+      { h3: '1. Zinciri savunma merdivenine oturt (düşünce deneyi)', p: 'Bu modülde hiçbir jailbreak çalıştırılmaz. Bunun yerine, kamuya açık bir jailbreak write-up\'ı seç ve onu bu modüldeki savunma merdivenine (deepDive 2) oturt: hangi zafiyet hangi katmanı yeniyor — sandbox mı, KASLR mı, PPL mi, AMFI mi? Bir saldırıyı savunma katmanlarına eşlemek, bu modülün asıl alıştırmasıdır.' },
+      { h3: '2. Tek halkayı çek: hangisi olmasa çökerdi? (düşünce deneyi)', p: 'Aynı write-up için sor: bu zincirin hangi tek katmanı eklenseydi (ya da kaldırılmasaydı) jailbreak çökerdi? Örneğin PPL olmasa hangi adım gereksizleşirdi, ya da AMFI olmasa zincir nerede kısalırdı? Bu soru, katmanlı savunmanın (defense in depth) her halkasının somut değerini gösterir.' },
+      { h3: '3. Türü sınıflandır: tethered mı, rootless mı? (gözlem)', p: 'Seçtiğin jailbreak\'i iki eksende sınıflandır: (a) kalıcılık — tethered / semi-tethered / semi-untethered / untethered; bunu nasıl anlarsın? "Yeniden başlatınca ne oluyor, bilgisayar gerekiyor mu?" sorusu türü ele verir. (b) rootful / rootless — mühürlü sistem birimine dokunuyor mu? Bu, Apple\'ın hangi savunmasının (SSV) o aracı rootless olmaya zorladığını gösterir.' },
+      { h3: '4. Jailbreak-durumu tespiti = artefakt aramak (kavramsal)', p: 'Bir uygulama "bu cihaz jailbreak\'li mi?" diye sorduğunda aslında artefakt arar: beklenmedik dosyalar, yazılabilir sistem yolları, imzasız kod işaretleri. Savunmacı içgörü: bu kaba sinyaller yazılımla gizlenebilir, bu yüzden sağlam kanıt donanım-destekli attestation\'a (App Attest / Play Integrity) dayanmalıdır. Tespit neden bir "duvar" değil bir "yarış"tır: [[offensive-jbdetect]]. Burada hiçbir tespit atlatma kodu yoktur; yalnızca mantığı okunur.' },
+      { h3: '5. checkm8\'in üç dersini ayır (düşünce deneyi)', p: 'checkm8 örneğinde üç bağımsız fikri birbirinden ayır: "yamalanamaz" (ROM değiştirilemez), "kalıcı değil" (ROM\'a yazılamaz → tethered) ve "SEP\'i kırmaz" (ayrı güven kökü). Neden bir zafiyet aynı anda hem yamalanamaz hem kalıcı-değil olabilir? Bu çelişki gibi görünen durum, güven kökü tasarımının kalbini anlatır: [[macos-secureboot]].' }
     ]
   },
   quiz: {
@@ -172,14 +285,22 @@ var MODULE = {
       { q: 'Zincirde "çekirdek okuma/yazma (kernel R/W)" halkası neden kritiktir?', opts: ['Ekranı kapatır', 'Sistemin kurallarını değiştirebilecek yeteneği verir', 'Pili korur'], answer: 'Sistemin kurallarını değiştirebilecek yeteneği verir',
         ok: 'Doğru. Çekirdek belleğini okuyup yazabilen saldırgan, imza zorlamasını ve sandbox politikasını hedefleyebilir; bu yüzden R/W zincirin bel kemiğidir.', no: 'İpucu: çekirdek belleğine yazabilen biri hangi kontrolleri değiştirebilir?' },
       { q: 'Her yeniden başlatmada yeniden çalıştırılması gereken jailbreak\'e ne denir?', opts: ['Bağımsız (untethered)', 'Bağlı (tethered)', 'Kalıcı (persistent)'], answer: 'Bağlı (tethered)',
-        ok: 'Doğru. Bağlı (tethered) jailbreak yeniden başlatmada tekrar uygulanmalıdır; kendiliğinden hayatta kalan ise bağımsız (untethered) adını alır. Kalıcılık, güvenli açılışa karşı ayrı bir mücadeledir.', no: 'İpucu: yeniden başlatmaya dayanamayıp tekrar çalıştırılması gerekenin adı ne?' }
+        ok: 'Doğru. Bağlı (tethered) jailbreak yeniden başlatmada tekrar uygulanmalıdır; kendiliğinden hayatta kalan ise bağımsız (untethered) adını alır. Kalıcılık, güvenli açılışa karşı ayrı bir mücadeledir.', no: 'İpucu: yeniden başlatmaya dayanamayıp tekrar çalıştırılması gerekenin adı ne?' },
+      { q: 'checkm8 gibi bir Boot ROM zafiyeti neden "yamalanamaz ama kalıcı değil" olabilir?', opts: ['ROM değiştirilemez → Apple yazılımla kapatamaz; ama aynı nedenle ROM\'a kalıcı iz de yazılamaz → tethered kalır', 'Apple onu umursamadığı için', 'SEP\'i de kırdığı için kalıcıdır'], answer: 'ROM değiştirilemez → Apple yazılımla kapatamaz; ama aynı nedenle ROM\'a kalıcı iz de yazılamaz → tethered kalır',
+        ok: 'Doğru. Değiştirilemezlik hem "yamalanamaz" (Apple düzeltemez) hem "kalıcı değil" (saldırgan da yazamaz) sonucunu verir; bu yüzden istismar her açılışta yeniden uygulanır ve ayrı güven kökü SEP düşmez.', no: 'İpucu: ROM\'a ne Apple ne de saldırgan yazabilir. Bu her ikisi için ne anlama gelir?' },
+      { q: 'Çekirdekte keyfi R/W elde eden modern bir jailbreak neden hâlâ "her şeyi" yapamaz?', opts: ['Çekirdek R/W zaten yetersizdir', 'KTRR kodu salt-okunur kilitler, PPL/SPTM sayfa tablolarını korur, PAC işaretçi bütünlüğünü zorlar — R/W tek başına kontrole yetmez', 'Apple her jailbreak\'i uzaktan siler'], answer: 'KTRR kodu salt-okunur kilitler, PPL/SPTM sayfa tablolarını korur, PAC işaretçi bütünlüğünü zorlar — R/W tek başına kontrole yetmez',
+        ok: 'Doğru. Apple Silicon "çekirdek R/W = tam kontrol" denklemini kırar: kod donanımca kilitli (KTRR), sayfa tabloları çekirdekten korunur (PPL/SPTM), işaretçiler imzalı (PAC). Zincir bu yüzden uzar.', no: 'İpucu: donanım hangi üç şeyi çekirdeğin bile değiştirmesini engeller?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Ofansif Modül 10', title: 'Tarihsel zincirlerin analizi', desc: 'evasi0n, Pangu, mach_portal ve benzeri kamuya açık zincirlerin aşama aşama çözümlenmesi.' },
   sources: [
-    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'jailbreak mimarisi ve vaka analizleri' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'güven zinciri, SEP, kod imzalama (birincil)' },
+    { href: 'https://support.apple.com/guide/security/boot-process-secb167583f6/web', text: 'Apple Platform Security — Boot process', note: 'chain of trust / imza doğrulama' },
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — *OS Internals Cilt III', note: 'jailbreak mimarisi, AMFI, sandbox (paraphrase)' },
     { href: 'https://projectzero.google/', text: 'Project Zero', note: 'zincirlerin derin, sorumlu analizleri' },
-    { href: 'https://www.theiphonewiki.com/wiki/Jailbreak', text: 'The iPhone Wiki — Jailbreak', note: 'tarihsel referans' }
+    { href: 'https://www.theiphonewiki.com/wiki/Jailbreak', text: 'The iPhone Wiki — Jailbreak', note: 'türler + tarihsel referans (kamuya açık)' },
+    { href: 'https://www.theiphonewiki.com/wiki/Checkm8', text: 'The iPhone Wiki — checkm8', note: 'BootROM zafiyeti (kavramsal/savunma)' },
+    { href: 'https://developer.apple.com/documentation/devicecheck', text: 'Apple — DeviceCheck / App Attest', note: 'donanım-destekli cihaz kanıtı' }
   ],
   pageTitle: 'Jailbreak Anatomisi'
 };

@@ -22,8 +22,18 @@
 .copies { font-family: var(--f-mono); font-size: 11px; justify-self: start; padding: 2px 8px; border-radius: 999px; background: var(--sunk); color: var(--muted); }
 .copies.two { background: var(--warn-soft); color: var(--warn); }
 .copies.one { background: var(--ok-soft); color: var(--ok); }
+/* halka tampon / cmsg bit şeridi (linux-vm'den) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -32,7 +42,7 @@ var MODULE = {
   eyebrow: 'Modül 10 · Linux · Süreçler arası iletişim',
   titleHTML: 'Süreçler nasıl konuşur? <code>pipe</code>, socket, paylaşımlı bellek',
   lede: 'Ayrı süreçlerin bellekleri birbirinden yalıtılmıştır; biri diğerinin değişkenine doğrudan erişemez. Çekirdek bu yüzden aralarına kanallar koyar. Bu modülde bir boru (pipe) üzerinden veri akışını adım adım izleyecek, kopya maliyetini görecek ve bunun Android Binder ile macOS Mach port\'una nasıl bağlandığını anlayacaksın.',
-  meta: ['~18 dk', 'ön koşul: fork, fd', 'bağlam: Linux'],
+  meta: ['~28 dk', 'ön koşul: fork, fd, VFS', 'bağlam: Linux', 'derinlik: man + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'Her sürecin kendi sanal bellek alanı vardır (fork modülünü hatırla). Bu yalıtım güvenliğin temelidir ama bir sorun doğurur: iki süreç bir iş birliği yapacaksa veriyi nasıl paylaşır? Cevap, çekirdeğin sağladığı <strong>süreçler arası iletişim (IPC, inter-process communication)</strong> mekanizmalarıdır.',
@@ -103,83 +113,157 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: süreçler nasıl konuşur?",
-    html: `<p class="lead">IPC (interprocess communication) yöntemleri aynı soruyu farklı maliyetlerle çözer: iki process arasında veri nasıl taşınır? Seçim, verinin kaç kez kopyalandığına, iletişimin tek yönlü mü çift yönlü mü olduğuna ve senkronizasyon gerekip gerekmediğine bağlıdır. Bu bölüm man sayfalarına dayanır.</p>
+    heading: "Derinlemesine: IPC taksonomisi — kanaldan paylaşılan sayfaya",
+    html: `<p class="lead">IPC (inter-process communication) yöntemlerinin hepsi tek bir soruyu çözer — yalıtılmış iki süreç veriyi nasıl paylaşır? — ama farklı maliyetlerle. Bir yöntemi seçerken dört eksene bakarsın: veri <strong>kaç kez kopyalanır</strong> (yazan→çekirdek→okuyan iki kopya mı, sıfır kopya mı), akış <strong>tek yönlü mü çift yönlü mü</strong>, kanala <strong>kim bağlanabilir</strong> (yalnızca akraba süreçler mi, bir yol adını bilen herkes mi), ve <strong>senkronizasyonu</strong> çekirdek mi yoksa sen mi yaparsın. Bu bölüm o eksenleri man sayfaları ve çekirdek kaynağı seviyesinde açar.</p>
 
-<h3>1. Pipe: tek yönlü kanal</h3>
-<p>Anonymous pipe, iki process arasında (genelde parent–child) tek yönlü bir bayt akışı sağlar. Veri bir kernel buffer'da tutulur: yazan uca yazılır, okuyan uçtan okunur. Çift yönlü iletişim için iki ayrı pipe gerekir.</p>
-<div class="manpage"><div class="ref">7 pipe · DESCRIPTION</div><p class="orig">Pipes and FIFOs (also known as named pipes) provide a unidirectional interprocess communication channel.</p><p>pipe ve FIFO, tek yönlü (unidirectional) bir IPC kanalı sağlar; tek bir pipe ile veri yalnızca bir yöne akar.</p></div>
-<p>Küçük yazmalar <strong>atomic</strong>tir: <code>PIPE_BUF</code> baytından (Linux'ta 4096) küçük bir <code>write</code>, araya başka bir yazanın verisi karışmadan tek parça olarak yazılır. Bu, birden çok process aynı pipe'a yazarken satırların birbirine karışmamasını sağlar.</p>
-<div class="manpage"><div class="ref">7 pipe · PIPE_BUF</div><p class="orig">POSIX.1 says that writes of less than PIPE_BUF bytes must be atomic:</p><p>PIPE_BUF'tan küçük yazmalar atomic olmak zorundadır; bundan büyük yazmalar parçalanabilir ve araya başka verinin girmesine izin verebilir.</p></div>
-<p>Okuyan uç kapanmışsa yazan process'e <code>SIGPIPE</code> gönderilir; process bu sinyali yok sayıyorsa <code>write</code> çağrısı <code>EPIPE</code> ile başarısız olur. Boş bir pipe'tan okuma veri gelene kadar bloklanır; dolu bir pipe'a yazma yer açılana kadar bloklanır (blocking mode).</p>
-<div class="manpage"><div class="ref">7 pipe · DESCRIPTION</div><p class="orig">If the calling process is ignoring this signal, then write(2) fails with the error EPIPE.</p><p>Kabuğun "Broken pipe" mesajı tam da budur: okuyucu kalmayınca gelen SIGPIPE ya da EPIPE.</p></div>
-
-<h3>2. Named pipe (FIFO)</h3>
-<p>FIFO, pipe'ın dosya sistemi üzerinde isimlendirilmiş hâlidir (<code>mkfifo</code>). Akraba olmayan (unrelated) process'ler onu bir yol adıyla açıp aynı kanalı paylaşabilir; anonymous pipe'ın aksine ortak bir ata (parent) gerekmez.</p>
-
-<h3>3. Unix domain socket: çift yönlü ve daha güçlü</h3>
-<p>Unix domain socket (AF_UNIX), aynı makinedeki process'ler arasında çift yönlü, güvenilir iletişim sağlar. Ağ soketlerinin aksine TCP/IP yığınına girmez; doğrudan çekirdek içinde çalışır, bu yüzden hızlıdır.</p>
-<div class="manpage"><div class="ref">7 unix · DESCRIPTION</div><p class="orig">...is used to communicate between processes on the same machine efficiently.</p><p>AF_UNIX, aynı makinedeki process'ler arasında verimli iletişim için kullanılır.</p></div>
-<p>Üç soket türü vardır:</p>
-<div class="deflist">
-<div><dt>SOCK_STREAM</dt><dd>Akış yönelimli (stream-oriented) bayt akışı; TCP benzeri.</dd></div>
-<div><dt>SOCK_DGRAM</dt><dd>Datagram yönelimli; mesaj sınırlarını korur.</dd></div>
-<div><dt>SOCK_SEQPACKET</dt><dd>Sıralı paket; bağlantı yönelimli ve mesaj sınırlarını koruyan.</dd></div>
+<h3>1. Anonymous pipe: çekirdekteki halka tampon</h3>
+<p>Anonymous pipe, iki süreç arasında (genelde parent–child) tek yönlü bir bayt akışıdır. <code>pipe()</code> iki file descriptor döndürür — <code>fd[0]</code> okuma ucu, <code>fd[1]</code> yazma ucu — ve bu ikisinin arkasında tek bir çekirdek nesnesi, bir <code>pipe_inode_info</code> vardır. Veri bu nesnenin içindeki bir <strong>halka tampona (ring buffer)</strong> yazılır ve okunana kadar çekirdekte bekler. Çift yönlü konuşmak istiyorsan iki ayrı pipe açman gerekir.</p>
+<div class="manpage src-posix"><div class="ref">7 pipe · DESCRIPTION</div><p class="orig">Pipes and FIFOs (also known as named pipes) provide a unidirectional interprocess communication channel.</p><p>pipe ve FIFO tek yönlü (unidirectional) bir IPC kanalı sağlar; tek bir pipe ile veri yalnızca bir yöne akar.</p></div>
+<p>Tampon sonsuz değildir: Linux'ta pipe kapasitesi 16 sayfadır, yani tipik 4 KB sayfada 64 KiB. Halka, her biri bir sayfaya işaret eden 16 <code>pipe_buffer</code> slotundan oluşur; bir <code>head</code> (yazma konumu) ve bir <code>tail</code> (okuma konumu) ile yönetilir. head ile tail eşitse tampon boştur (okuyan uyur), 16 slot da doluysa tampon doludur (yazan uyur).</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">slot 0</span><span class="nm">—</span></div>
+  <div class="bitcell"><span class="r">slot 1</span><span class="nm">—</span></div>
+  <div class="bitcell k"><span class="r">slot 2</span><span class="nm">tail→</span></div>
+  <div class="bitcell k"><span class="r">slot 3</span><span class="nm">veri</span></div>
+  <div class="bitcell k"><span class="r">slot 4</span><span class="nm">veri</span></div>
+  <div class="bitcell k"><span class="r">slot 5</span><span class="nm">veri</span></div>
+  <div class="bitcell k"><span class="r">slot 6</span><span class="nm">veri</span></div>
+  <div class="bitcell"><span class="r">slot 7</span><span class="nm">←head</span></div>
+  <div class="bitcell"><span class="r">slot 8</span><span class="nm">—</span></div>
+  <div class="bitcell"><span class="r">…</span><span class="nm">—</span></div>
+  <div class="bitcell"><span class="r">slot 15</span><span class="nm">—</span></div>
+  <span class="legend">pipe_inode_info: 16 pipe_buffer slotundan oluşan halka. tail okur, head yazar; head==tail → boş, dolu 16 slot → yazan bloklanır. Kapasite F_SETPIPE_SZ ile değiştirilebilir.</span>
 </div>
-<p>Unix domain socket'in en güçlü özelliği <strong>fd passing</strong>: bir process, açık bir file descriptor'ı <code>SCM_RIGHTS</code> ancillary mesajıyla başka bir process'e gönderebilir. Karşı taraf aynı kaynağa erişen yeni bir file descriptor alır. Bu, ayrıcalıklı bir process'in açtığı bir kaynağı sandbox'lı bir process'e devretmesini sağlar ve tam da bu yüzden güvenlik açısından önemli bir yüzeydir.</p>
-<div class="manpage"><div class="ref">7 unix · ANCILLARY MESSAGES</div><p class="orig">Send or receive a set of open file descriptors from another process.</p><p>Açık file descriptor'ları başka bir process'e gönder veya ondan al. Taşınan şey bir sayı değil, çekirdekteki open file description'a bir referanstır.</p></div>
+<div class="manpage src-posix"><div class="ref">7 pipe · PIPE CAPACITY</div><p class="orig">Since Linux 2.6.11, the pipe capacity is 16 pages (i.e., 65,536 bytes in a system with a page size of 4096 bytes).</p><p>Pipe kapasitesi 16 sayfa = 64 KiB'dir; bu değer <code>fcntl(F_GETPIPE_SZ / F_SETPIPE_SZ)</code> ile okunup değiştirilebilir. Bir pipe bu sınırı aşan veri biriktiremez: tampon dolunca yazan süreç yer açılana dek uyur.</p></div>
+<p>Pipe'ın uçları birer <code>struct file</code> olduğundan <code>fork()</code>'ta fd tablosuyla birlikte çocuğa miras kalır — kanalın parent ile child arasında kurulabilmesinin tek sebebi budur (bkz. [[linux-fork]]). Aynı nedenle her süreç kullanmayacağı ucu kapatmalıdır: okuma uçlarının tümü kapanmadan yazan EOF göremez.</p>
+<div class="manpage src-code"><div class="ref">include/linux/pipe_fs_i.h — pipe_inode_info</div><p>Çekirdek pipe'ı <code>pipe_inode_info</code> yapısıyla temsil eder: <code>head</code>/<code>tail</code> indeksleri, <code>ring_size</code> ve bir <code>pipe_buffer</code> dizisi. Varsayılan slot sayısı <code>PIPE_DEF_BUFFERS</code> = 16'dır. Her <code>pipe_buffer</code> bir <code>struct page</code>, bir ofset ve bir uzunluk tutar — veri çekirdek sayfalarında yaşar, fd'lerde değil.</p></div>
 
-<h3>4. Shared memory: en hızlı, senkronizasyon sizde</h3>
-<p>Shared memory, iki process'in aynı fiziksel belleği kendi address space'lerine eşlemesidir (POSIX: <code>shm_open</code> + <code>mmap</code>; System V: <code>shmget</code>). Veri hiç kopyalanmaz: bir process yazar, diğeri aynı anda görür. Bu onu en hızlı IPC yapar; ama çekirdek araya girmediği için race condition'ları önlemek — semaphore, mutex ya da futex ile — sizin sorumluluğunuzdadır.</p>
+<h3>2. Atomiklik, PIPE_BUF ve bloklama kipleri</h3>
+<p>Küçük yazmalar <strong>atomic</strong>tir: <code>PIPE_BUF</code> baytından (Linux'ta 4096) küçük bir <code>write</code>, araya başka bir yazanın verisi karışmadan tek parça olarak tampona girer. Çok sayıda süreç aynı pipe'a (ör. ortak bir log) yazarken satırların birbirine karışmamasının sebebi budur; <code>PIPE_BUF</code>'tan büyük yazmalar parçalanabilir.</p>
+<div class="manpage src-posix"><div class="ref">7 pipe · PIPE_BUF</div><p class="orig">writes of less than PIPE_BUF bytes must be atomic: the output data is written to the pipe as a contiguous sequence.</p><p>PIPE_BUF'tan küçük yazmalar bitişik tek bir dizi olarak yazılmak zorundadır; araya başka verinin girmesine izin verilmez.</p></div>
+<p>Varsayılan (blocking) kipte boş bir pipe'tan okuma veri gelene kadar, dolu bir pipe'a yazma yer açılana kadar uyur. <code>O_NONBLOCK</code> ile bu bekleme yerini anında <code>EAGAIN</code> hatasına bırakır — olay döngüleri (event loop) tam da bunu ister.</p>
+<div class="manpage src-posix"><div class="ref">7 pipe · O_NONBLOCK</div><p class="orig">If the pipe is full, then write(2) fails, with errno set to EAGAIN.</p><p>O_NONBLOCK açıkken dolu pipe'a yazma bloklanmaz, <code>EAGAIN</code> döner; boş pipe'tan okuma da aynı şekilde <code>EAGAIN</code> verir. Çağıran uyumak yerine başka işe döner.</p></div>
+<p>Okuma ucunun tümü kapanmışsa yazan sürece <code>SIGPIPE</code> gönderilir; süreç bu sinyali yok sayıyorsa <code>write</code> çağrısı <code>EPIPE</code> ile başarısız olur (bkz. [[linux-signals]]). Kabuğun ünlü "Broken pipe" iletisi tam olarak budur.</p>
+<div class="manpage src-posix"><div class="ref">7 pipe · DESCRIPTION</div><p class="orig">If the calling process is ignoring this signal, then write(2) fails with the error EPIPE.</p><p>Okuyucu kalmayınca gelen sinyal SIGPIPE'tır; yok sayılırsa write EPIPE ile döner. <code>yes | head</code> boru hattının head çıkınca durmasının mekanizması budur.</p></div>
 
-<h3>5. Hangisi ne zaman?</h3>
+<h3>3. Named pipe (FIFO): dosya sistemindeki boru</h3>
+<p>FIFO, anonymous pipe'ın dosya sisteminde bir isim kazanmış hâlidir (<code>mkfifo</code> ile yaratılır, <code>ls -l</code>'de tip harfi <code>p</code> görünür). Akraba olmayan (unrelated) süreçler ortak bir ata gerektirmeden onu bir yol adıyla açıp aynı kanalı paylaşabilir — anonymous pipe'ın yapamadığı tam da budur.</p>
+<div class="manpage src-posix"><div class="ref">7 fifo · DESCRIPTION</div><p class="orig">A FIFO special file (a named pipe) is similar to a pipe, except that it is accessed as part of the filesystem.</p><p>FIFO, bir pipe'a benzer ama dosya sisteminin bir parçası olarak erişilir: bir yol adı vardır, izinleri dosya izinleridir.</p></div>
+<p>Açılış senkronizasyonu özeldir: bir uç salt okuma için açıldığında, karşı uç yazmaya açılana dek <code>open</code> bloklanır (ve tersi). Yani FIFO hem kanal hem de bir buluşma (rendezvous) noktasıdır.</p>
+<div class="manpage src-posix"><div class="ref">7 fifo · DESCRIPTION</div><p class="orig">Normally, opening the FIFO blocks until the other end is opened also.</p><p>Normalde FIFO'yu açmak, karşı uç da açılana kadar bloklanır; iki taraf böylece buluşur.</p></div>
+
+<h3>4. Unix domain socket: çift yönlü ve socketpair</h3>
+<p>Unix domain socket (<code>AF_UNIX</code>), aynı makinedeki süreçler arasında çift yönlü, güvenilir iletişim sağlar. Ağ soketlerinin aksine TCP/IP yığınına, checksum'a, pencere yönetimine girmez; doğrudan çekirdek içinde kopyalar — bu yüzden <code>127.0.0.1</code> üzerinden TCP'den belirgin biçimde hızlıdır.</p>
+<div class="manpage src-posix"><div class="ref">7 unix · DESCRIPTION</div><p class="orig">...is used to communicate between processes on the same machine efficiently.</p><p>AF_UNIX, aynı makinedeki süreçler arasında verimli iletişim için kullanılır; adresleme dosya sistemi yolu (ör. <code>/run/docker.sock</code>) ile yapılır.</p></div>
+<p>Üç soket türü, üç farklı teslim semantiği sunar:</p>
 <div class="deflist">
-<div><dt>pipe / FIFO</dt><dd>Basit, tek yönlü akış. Veri iki kez kopyalanır (yazan → kernel buffer → okuyan).</dd></div>
-<div><dt>Unix socket</dt><dd>Çift yönlü, mesaj sınırlı, fd passing destekli. İki kopya ama en esnek.</dd></div>
-<div><dt>shared memory</dt><dd>Sıfır kopya, en hızlı. Senkronizasyon elle. Büyük veri için ideal.</dd></div>
+<div><dt>SOCK_STREAM</dt><dd>Akış yönelimli (stream-oriented) bayt akışı; TCP benzeri, mesaj sınırı yoktur.</dd></div>
+<div><dt>SOCK_DGRAM</dt><dd>Datagram yönelimli; mesaj sınırlarını korur, yerel olduğundan güvenilirdir.</dd></div>
+<div><dt>SOCK_SEQPACKET</dt><dd>Sıralı paket: bağlantı yönelimli, güvenilir ve mesaj sınırlarını koruyan. Binder/sistem servisleri bu kombinasyonu sever.</dd></div>
 </div>
+<p><code>socketpair()</code> tek çağrıda, birbirine bağlı iki uçlu <em>çift yönlü</em> bir kanal verir — adeta iki yönlü bir pipe. pipe'ın tek yönlülüğü yüzünden iki pipe açmak yerine akraba süreçler çoğunlukla bir socketpair kurar.</p>
 
-<h3>6. Android ve macOS'ta karşılığı</h3>
-<p>Aynı problem her platformda çözülür ama farklı soyutlamalarla. Android'in <strong>Binder</strong>'ı tek kopyalı (one-copy) bir IPC sağlar ve nesne referansı taşıyabilir; macOS/iOS'un <strong>Mach port</strong>'ları mesaj kuyruklarına dayalı, yetki (capability) tabanlı bir model sunar. Üçü de aynı çekirdek sorusunu — "veriyi ve erişim hakkını güvenle nasıl taşırım?" — kendi tasarım felsefesiyle yanıtlar.</p>`
+<h3>5. SCM_RIGHTS: file descriptor geçirme ve abstract namespace</h3>
+<p>Unix soketinin en güçlü yeteneği <strong>fd passing</strong>: bir süreç açık bir file descriptor'ı <code>SCM_RIGHTS</code> yardımcı (ancillary) mesajıyla gönderebilir. Burada kritik ayrıntı şudur — karşı tarafa giden bir <em>sayı</em> değil, çekirdekteki <strong>open file description</strong>'a bir referanstır; alıcıda o kaynağa erişen yeni bir fd belirir (bkz. [[linux-vfs]]).</p>
+<div class="manpage src-posix"><div class="ref">7 unix · SCM_RIGHTS</div><p class="orig">Send or receive a set of open file descriptors from another process.</p><p>Açık file descriptor kümesini başka bir süreçten gönder veya al. Taşınan şey fd numarası değil, açık dosya tanımına (open file description) referanstır — ofset ve durum paylaşılır.</p></div>
+<p>Bu, güvenliğin kalbindeki bir desendir: ayrıcalıklı bir süreç bir kaynağı (soket, dosya, cihaz) açıp onu sandbox'lı bir sürece devredebilir; sandbox o kaynağı kendi açamazdı. Aynı güç, yanlış kurulduğunda bir güvenlik yüzeyidir — bu desen Android Binder'da da nesne/fd taşıma olarak görülür ([[android-binder]]).</p>
+<p>Adresleme tarafında Linux'a özel bir incelik, <strong>abstract namespace</strong>'tir: adı bir dosya değil, soyut bir etiket olan soketler. Dosya sisteminde iz bırakmazlar, temizlenmeleri gerekmez; ama dosya izinleriyle de korunamazlar — erişim denetimi başka yollarla (ör. <code>SO_PEERCRED</code>) yapılmalıdır.</p>
+<div class="manpage src-posix"><div class="ref">7 unix · ABSTRACT</div><p class="orig">an abstract socket address is distinguished (from a pathname socket) by the fact that sun_path[0] is a null byte ('\\0').</p><p>Abstract soket adresi, <code>sun_path[0]</code>'ın bir null bayt olmasıyla ayrılır; dosya sistemiyle bağı yoktur (<code>sun_path[0] == '\\0'</code>).</p></div>
+<p>Kimlik doğrulama için sunucu, bağlanan istemcinin kimlik bilgilerini (pid/uid/gid) çekirdekten doğrudan sorabilir; bu, "karşımdaki gerçekten o ayrıcalıklı süreç mi?" sorusunu sahteciliğe kapalı biçimde yanıtlar.</p>
+<div class="manpage src-posix"><div class="ref">7 unix · SO_PEERCRED</div><p class="orig">This read-only socket option returns the credentials of the peer process connected to this socket.</p><p>SO_PEERCRED, soketin karşı ucundaki sürecin kimlik bilgilerini (<code>struct ucred</code>: pid, uid, gid) döndürür — çekirdek doldurduğundan taklit edilemez.</p></div>
+<div class="manpage src-code"><div class="ref">net/core/scm.c · net/unix/af_unix.c — scm_detach_fds</div><p>Gönderen taraf <code>unix_stream_sendmsg()</code> içinde cmsg'yi çözer; alıcıya teslimde <code>scm_detach_fds()</code> taşınan her open file description için alıcının fd tablosunda yeni bir giriş kurar. Yani fd "kopyalanmaz", <code>dup</code> benzeri yeni bir referans doğar.</p></div>
+
+<h3>6. System V IPC: shm, sem, msg ve key/ftok</h3>
+<p>UNIX'in klasik IPC ailesi üç mekanizma sunar ve hepsi aynı eski API kalıbını paylaşır (<code>*get</code> ile al, <code>*ctl</code> ile yönet):</p>
+<div class="deflist">
+<div><dt>Shared memory · <code>shmget</code> + <code>shmat</code></dt><dd>Bir bellek segmenti yaratıp onu sürecin adres uzayına <em>attach</em> eder; iki süreç aynı fiziksel sayfaları görür, kopya yoktur.</dd></div>
+<div><dt>Semaphore · <code>semget</code></dt><dd>Süreçlerin eylemlerini eşzamanlamak için sayaç kümeleri; paylaşımlı belleğe erişimi korumanın klasik yolu.</dd></div>
+<div><dt>Message queue · <code>msgget</code></dt><dd>Veriyi <em>mesaj</em> birimleriyle değiş tokuş eder; her mesajın bir tipi vardır, alıcı tipe göre seçebilir.</dd></div>
+</div>
+<div class="manpage src-posix"><div class="ref">7 sysvipc · DESCRIPTION</div><p class="orig">System V message queues allow data to be exchanged in units called messages.</p><p>System V mesaj kuyrukları veriyi "mesaj" birimleriyle taşır; semaforlar ise (aynı sayfadan) süreçlerin eylemlerini eşzamanlamasını sağlar.</p></div>
+<p>Nesneler dosya tanımlayıcısıyla değil, <code>ftok()</code>'un bir yol+proje baytından türettiği sayısal bir <strong>key</strong> ile adreslenir; <code>*get</code> çağrısı bu key'den bir <code>id</code> üretir. Tasarımın en can yakan tarafı <strong>kalıcılıktır</strong>: bu nesneler yaratan süreç ölse bile çekirdekte kalır, ancak <code>ipcrm</code> ile ya da yeniden başlatmada silinir. Sızdırılmış bir segment sessizce bellek tutmaya devam eder — <code>ipcs</code> bu yüzden vardır. Bu hantallık, çoğu yeni kodun POSIX IPC'yi tercih etmesinin sebebidir.</p>
+
+<h3>7. POSIX IPC: shm_open, sem_open, mq_open</h3>
+<p>POSIX IPC, aynı üç yeteneği daha temiz ve <em>file-descriptor tabanlı</em> bir arayüzle sunar — bu yüzden <code>select</code>/<code>poll</code>/<code>epoll</code> ile doğal çalışır:</p>
+<div class="deflist">
+<div><dt><code>shm_open</code> + <code>mmap</code></dt><dd>Bir isim verip (ör. <code>/myregion</code>) geri bir fd alırsın; o fd'yi <code>mmap</code> ile adres uzayına eşlersin. Segment <code>/dev/shm</code> altındaki bir <strong>tmpfs</strong>'te yaşar.</dd></div>
+<div><dt><code>sem_open</code></dt><dd>İsimli semafor: akraba olmayan süreçler bir adla aynı semaforu açar.</dd></div>
+<div><dt><code>mq_open</code></dt><dd>Öncelikli mesaj kuyruğu; mesajlar önceliğe göre sıralanır, fd olduğu için olay döngüsüne takılabilir.</dd></div>
+</div>
+<div class="manpage src-posix"><div class="ref">7 shm_overview · POSIX shared memory</div><p>POSIX paylaşımlı bellek nesneleri <code>/dev/shm</code> altında bir tmpfs'te tutulur; <code>shm_open</code> bir fd verir, <code>ftruncate</code> ile boyutlandırılır, <code>mmap</code> ile eşlenir ve <code>shm_unlink</code> ile silinir. System V'nin ham key'lerinin aksine burada her şey normal dosya semantiğiyle yürür.</p></div>
+
+<h3>8. Paylaşımlı bellek neden en hızlı: sayfa tabloları ve sıfır kopya</h3>
+<p>pipe ve socket veriyi iki kez kopyalar: yazanın belleğinden çekirdek tamponuna, oradan okuyanın belleğine. Paylaşımlı bellek bu iki kopyayı da siler. <code>mmap(MAP_SHARED)</code> ile iki sürecin <strong>sayfa tabloları</strong> aynı fiziksel çerçevelere işaret eder (bkz. [[linux-vm]]); biri yazdığında öbürü <em>aynı anda</em> görür, çünkü ortada tek bir fiziksel sayfa vardır. Bu, onu en hızlı IPC yapar.</p>
+<p>Bedeli şudur: çekirdek araya girmediği için senkronizasyon tümüyle sana kalır. İki süreç aynı sayfaya aynı anda yazarsa yarış durumu (race condition) oluşur; bunu bir kilit, semafor ya da futex ile kendin önlemelisin (bkz. [[linux-sync]], [[linux-threads]]). Yani pipe "güvenli ama 2 kopya", paylaşımlı bellek "sıfır kopya ama senkronizasyon sende" ikilemidir.</p>
+<div class="manpage src-posix"><div class="ref">2 mmap · MAP_SHARED</div><p>Bir dosyayı/segmenti <code>MAP_SHARED</code> ile eşlemek, yazmaları aynı eşlemeyi paylaşan diğer süreçlere görünür kılar — eşleme altındaki tek fiziksel sayfa kümesi iki adres uzayında birden eşlidir. Paylaşımlı belleğin sıfır-kopya özelliği doğrudan bu semantiğin sonucudur.</p></div>
+
+<h3>9. eventfd, signalfd, timerfd ve splice: "her şey bir fd"</h3>
+<p>Modern Linux, bildirim (notification) mekanizmalarını da file descriptor'a dönüştürür; böylece hepsi tek bir <code>epoll</code> döngüsünde beklenebilir. <strong>eventfd</strong> çekirdekte 64-bit bir sayaç tutar: bir süreç yazar (sayaca ekler), öbürü okuyunca uyanır — thread'ler veya süreçler arası hafif bir uyandırma sinyali.</p>
+<div class="manpage src-posix"><div class="ref">2 eventfd · DESCRIPTION</div><p class="orig">The object contains an unsigned 64-bit integer (uint64_t) counter that is maintained by the kernel.</p><p>eventfd nesnesi çekirdekçe tutulan 64-bit işaretsiz bir sayaç içerir; yazma sayaca ekler, okuma onu sıfırlayıp değeri döndürür. fd olduğu için epoll ile beklenebilir.</p></div>
+<p>Aynı felsefeyle <strong>signalfd</strong> sinyalleri (bkz. [[linux-signals]]) asenkron handler yerine okunabilir bir fd'ye, <strong>timerfd</strong> ise zamanlayıcı dolumlarını bir fd'ye çevirir. Hepsi "olayı bir dosyaymış gibi oku" fikrini paylaşır.</p>
+<p>Veri taşımanın sıfır-kopya ucunda <strong>splice()</strong> ailesi durur: iki fd arasında veriyi, çekirdek ve kullanıcı alanı arasında kopyalamadan taşır — tek koşul, uçlardan birinin bir <em>pipe</em> olmasıdır (pipe burada bir çekirdek-içi tampon boru hattı gibi kullanılır). <code>vmsplice()</code> kullanıcı sayfalarını pipe'a bağlar, <code>tee()</code> bir pipe'ın içeriğini tüketmeden ikincisine kopyalar. Büyük dosyaları sokete pompalarken (ör. web sunucuları) bu, user-space'e hiç uğramadan kopyalamayı mümkün kılar.</p>
+<div class="manpage src-posix"><div class="ref">2 splice · DESCRIPTION</div><p class="orig">splice() moves data between two file descriptors without copying between kernel address space and user address space.</p><p>splice(), iki fd arasında veriyi çekirdek ve kullanıcı adres uzayı arasında kopyalamadan taşır; uçlardan biri pipe olmak zorundadır.</p></div>
+
+<h3>10. Android ve macOS'ta karşılığı</h3>
+<p>Aynı problem her platformda çözülür ama farklı soyutlamalarla. Android'in <strong>Binder</strong>'ı tek kopyalı (one-copy) bir IPC sağlar ve nesne referansı taşıyabilir ([[android-binder]]); macOS/iOS'un <strong>Mach port</strong>'ları mesaj kuyruklarına dayalı, yetki (capability) tabanlı bir model sunar ([[macos-mach-ports]]), üstüne daha yüksek seviyeli <strong>XPC</strong> oturur ([[macos-xpc]]). Üçü de aynı çekirdek sorusunu — "veriyi ve erişim hakkını güvenle nasıl taşırım?" — kendi tasarım felsefesiyle yanıtlar.</p>`
   },
   underHood: {
-    html: '<p class="prose">Boru, dosya soyutlamasının (VFS) üstüne kuruludur: uçları birer <code>struct file</code>\'dır, bu yüzden <code>read</code>/<code>write</code> aynı sistem çağrılarıyla çalışır. Çekirdekteki yol:</p>' +
+    html: '<p class="prose">Boru, dosya soyutlamasının (VFS) üstüne kuruludur: uçları birer <code>struct file</code>\'dır, bu yüzden <code>read</code>/<code>write</code> aynı sistem çağrılarıyla çalışır (bkz. [[linux-vfs]]). Bir <code>write</code>/<code>read</code> çiftinin çekirdekteki yolu — ve iki kopyanın tam nerede olduğu:</p>' +
       '<ol class="chain">' +
       '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/pipe.2.html" target="_blank" rel="noopener">pipe()</a><span class="where">glibc</span><p>pipe2 sistem çağrısını (syscall) yapar; iki fd döndürür.</p></div></li>' +
       '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_pipe2" target="_blank" rel="noopener">do_pipe2()</a><span class="where">fs/pipe.c</span><p>Bir pipe inode\'u ve halka tampon (ring buffer) kurar, iki <code>struct file</code> ayırır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pipe_write" target="_blank" rel="noopener">pipe_write()</a><span class="where">fs/pipe.c</span><p>Veriyi tampona kopyalar; tampon doluysa yazanı uyutur, okuyanı uyandırır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pipe_read" target="_blank" rel="noopener">pipe_read()</a><span class="where">fs/pipe.c</span><p>Tampondan okuyanın belleğine kopyalar; boş ve yazan ucu kapanmışsa EOF döner.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_pipe2" target="_blank" rel="noopener">do_pipe2()</a><span class="where">fs/pipe.c</span><p>Bir pipe inode\'u yaratır (<code>get_pipe_inode</code>), <code>pipe_inode_info</code> + 16 slotlu halka tamponu kurar ve iki <code>struct file</code> ayırır (okuma/yazma uçları).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pipe_inode_info" target="_blank" rel="noopener">pipe_inode_info</a><span class="where">include/linux/pipe_fs_i.h</span><p>Kanalın durumu: <code>head</code>/<code>tail</code> indeksleri ve <code>pipe_buffer</code> dizisi. Veri bu çekirdek sayfalarında yaşar; iki fd aynı yapıya bakar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pipe_write" target="_blank" rel="noopener">pipe_write()</a><span class="where">fs/pipe.c</span><p><strong>1. kopya:</strong> <code>copy_page_from_iter</code> ile yazanın belleğini bir <code>pipe_buffer</code> sayfasına kopyalar; tampon doluysa yazanı uyutur, bekleyen okuyanı uyandırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pipe_read" target="_blank" rel="noopener">pipe_read()</a><span class="where">fs/pipe.c</span><p><strong>2. kopya:</strong> <code>copy_page_to_iter</code> ile tampondan okuyanın belleğine kopyalar; tampon boş ve tüm yazma uçları kapanmışsa EOF (0) döner.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Üç sistem, aynı problem: <strong>Linux</strong> pipe/socket/shm, <strong>Android</strong> Binder (tek kopya mmap ile iki yerine bir kopya), <strong>macOS/iOS</strong> Mach port (mesaj + hak taşıma). Hepsi yalıtılmış süreçler arasında denetimli veri aktarımı sağlar; tasarım farkı güvenlik ve hız dengesidir.</p>'
+      '<p class="prose" style="margin-top:14px">Üç sistem, aynı problem: <strong>Linux</strong> pipe/socket/shm, <strong>Android</strong> Binder ([[android-binder]], tek kopya mmap ile iki yerine bir kopya), <strong>macOS/iOS</strong> Mach port ([[macos-mach-ports]], mesaj + hak taşıma). Hepsi yalıtılmış süreçler arasında denetimli veri aktarımı sağlar; tasarım farkı güvenlik ve hız dengesidir.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Boruyu çalıştır', p: 'Çocuk yazar, ebeveyn okur. Çıktı tek satır: ebeveynin tampondan aldığı 12 bayt.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'gcc -o pipedemo pipedemo.c && ./pipedemo', pre: '<span class="c">$</span> gcc -o pipedemo pipedemo.c &amp;&amp; ./pipedemo\nebeveyn okudu (12 bayt): merhaba boru' }] },
-      { h3: '2. Sistem çağrılarını izle', p: 'strace ile pipe2, write ve read\'i gör: write yazma ucuna (4), read okuma ucuna (3) gidiyor; aradaki veri çekirdek tamponunda.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'strace -f -e trace=pipe2,read,write ./pipedemo', pre: '<span class="c">$</span> strace -f -e trace=pipe2,read,write ./pipedemo\n<span class="y">pipe2([3, 4], 0)</span>            = 0\n<span class="ch">[pid 1148] write(4, "merhaba boru", 12)</span> = 12\n<span class="pa">read(3, "merhaba boru", 32)</span>  = 12' }] },
-      { h3: '3. Kabuktaki | operatörü', p: 'Kabuk iki komutu bağlarken tam da bunu yapar: ilkinin stdout\'unu (fd 1) bir borunun yazma ucuna, ikincinin stdin\'ini (fd 0) okuma ucuna dup2 eder.',
-        shells: [{ label: 'terminal', copy: 'ls | wc -l', pre: '<span class="c">$</span> ls | wc -l   <span class="c"># ls\'in çıktısı boru üzerinden wc\'ye akar</span>' }] }
+      { h3: '1. Boruyu yaz ve çalıştır', p: 'Aşağıdaki programı pipedemo.c olarak kaydet: ebeveyn bir boru açar, fork eder; çocuk yazar, ebeveyn okur. Derleyip çalıştırınca ebeveynin tampondan aldığı 12 baytı tek satır olarak basar.',
+        shells: [
+          { label: 'pipedemo.c', copy: '#include <stdio.h>\n#include <unistd.h>\n\nint main(void) {\n    int fd[2];\n    pipe(fd);                       // fd[0]=okuma, fd[1]=yazma\n    if (fork() == 0) {              // çocuk: yazar\n        close(fd[0]);\n        write(fd[1], "merhaba boru", 12);\n        return 0;\n    }\n    close(fd[1]);                   // ebeveyn: okur\n    char buf[32];\n    int n = read(fd[0], buf, 32);\n    printf("ebeveyn okudu (%d bayt): %.*s\\n", n, n, buf);\n    return 0;\n}',
+            pre: '<span class="c">// pipedemo.c — boru üzerinden çocuk → ebeveyn</span>\n<span class="pa">#include</span> &lt;stdio.h&gt;\n<span class="pa">#include</span> &lt;unistd.h&gt;\n\n<span class="y">int</span> main(<span class="y">void</span>) {\n    <span class="y">int</span> fd[<span class="y">2</span>];\n    pipe(fd);                       <span class="c">// fd[0]=okuma, fd[1]=yazma</span>\n    <span class="y">if</span> (fork() == <span class="y">0</span>) {              <span class="c">// çocuk: yazar</span>\n        close(fd[<span class="y">0</span>]);\n        write(fd[<span class="y">1</span>], <span class="g">"merhaba boru"</span>, <span class="y">12</span>);\n        <span class="y">return</span> <span class="y">0</span>;\n    }\n    close(fd[<span class="y">1</span>]);                   <span class="c">// ebeveyn: okur</span>\n    <span class="y">char</span> buf[<span class="y">32</span>];\n    <span class="y">int</span> n = read(fd[<span class="y">0</span>], buf, <span class="y">32</span>);\n    printf(<span class="g">"ebeveyn okudu (%d bayt): %.*s\\n"</span>, n, n, buf);\n}' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc -o pipedemo pipedemo.c && ./pipedemo', pre: '<span class="c">$</span> gcc -o pipedemo pipedemo.c &amp;&amp; ./pipedemo\nebeveyn okudu (12 bayt): merhaba boru' }
+        ] },
+      { h3: '2. Sistem çağrılarını izle (strace)', p: 'strace ile pipe2, write ve read\'i gör: write yazma ucuna (4), read okuma ucuna (3) gidiyor; aradaki veri çekirdek tamponunda bekliyor. fd numaraları ve pid makineye göre değişir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'strace -f -e trace=pipe2,read,write ./pipedemo', pre: '<span class="c">$</span> strace -f -e trace=pipe2,read,write ./pipedemo\n<span class="y">pipe2([3, 4], 0)</span>            = 0\n<span class="ch">[pid 1148] write(4, "merhaba boru", 12)</span> = 12\n<span class="pa">read(3, "merhaba boru", 32)</span>  = 12' }] },
+      { h3: '3. Kabuktaki | operatörü', p: 'Kabuk iki komutu bağlarken tam da bunu yapar: ilkinin stdout\'unu (fd 1) bir borunun yazma ucuna, ikincinin stdin\'ini (fd 0) okuma ucuna dup2 eder. Boru hattı, çekirdeğin pipe\'ının kullanıcıya en tanıdık yüzüdür.',
+        shells: [{ label: 'terminal', copy: 'ls | wc -l', pre: '<span class="c">$</span> ls | wc -l   <span class="c"># ls\'in çıktısı boru üzerinden wc\'ye akar</span>' }] },
+      { h3: '4. fd tablosunda boruyu gör', p: 'Bir sürecin açık fd\'leri /proc/&lt;pid&gt;/fd altında semboliktir. Bir boru hattında stdout bir pipe\'a bağlıdır; link hedefi pipe:[inode] olarak görünür. Soketler de aynı yolla socket:[inode] diye görünür. inode numaraları her çalıştırmada değişir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: "bash -c 'ls -l /proc/$$/fd' | cat", pre: '<span class="c">$</span> bash -c <span class="g">\'ls -l /proc/$$/fd\'</span> | cat\n0 -&gt; /dev/pts/1\n1 -&gt; <span class="hi">pipe:[821456]</span>      <span class="c"># stdout → cat\'e giden borunun yazma ucu</span>\n2 -&gt; /dev/pts/1\n<span class="c">$</span> ls -l /proc/$(pgrep -n dbus-daemon)/fd 2&gt;/dev/null | grep socket | head -1\n5 -&gt; <span class="ch">socket:[34127]</span>   <span class="c"># Unix domain socket ucu</span>' }] },
+      { h3: '5. socketpair: çift yönlü tek-makine kanalı', p: 'pipe tek yönlüdür; socketpair tek çağrıda birbirine bağlı, çift yönlü iki uç verir. Aşağıda iki uç da hem yazıp hem okuyor — iki ayrı pipe\'a gerek yok.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'python3 -c \'import socket; a,b=socket.socketpair(); a.send(b"ping"); print(b.recv(8)); b.send(b"pong"); print(a.recv(8))\'', pre: '<span class="c">$</span> python3 -c <span class="g">\'import socket; a,b=socket.socketpair();\n  a.send(b"ping"); print(b.recv(8));\n  b.send(b"pong"); print(a.recv(8))\'</span>\nb\'ping\'    <span class="c"># a → b yönü</span>\nb\'pong\'    <span class="c"># b → a yönü (aynı kanal, çift yönlü)</span>' }] },
+      { h3: '6. Paylaşımlı bellek sınırları ve nesneleri', p: 'System V paylaşımlı bellek limitleri ipcs -lm ile; çekirdek üst sınırı shmmax dosyasında. POSIX paylaşımlı bellek ise /dev/shm (tmpfs) altında dosya gibi görünür. Değerler çekirdek sürümüne ve yapılandırmaya göre değişir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ipcs -lm; cat /proc/sys/kernel/shmmax; ls -l /dev/shm', pre: '<span class="c">$</span> ipcs -lm\n------ Shared Memory Limits --------\nmax number of segments = 4096\nmax seg size (kbytes) = 18014398509465599\nmin seg size (bytes) = 1\n<span class="c">$</span> cat /proc/sys/kernel/shmmax\n18446744073692774399          <span class="c"># pratikte "sınırsız"</span>\n<span class="c">$</span> ls -l /dev/shm               <span class="c"># POSIX shm nesneleri burada tmpfs dosyası olur</span>\ntotal 0' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'Bir boru (pipe) ile 1 KB veri göndermek kaç kez kopyalanır?', opts: ['Hiç (sıfır kopya)', '2 kez (yazan→çekirdek→okuyan)', '4 kez'], answer: '2 kez (yazan→çekirdek→okuyan)',
-        ok: 'Doğru. Veri önce yazanın belleğinden çekirdek tamponuna, sonra okuyanın belleğine kopyalanır. Paylaşımlı bellekte ise sıfır kopya olur.', no: 'İpucu: veri çekirdek tamponundan geçer. Kaç sınır aşıyor?' },
+        ok: 'Doğru. Veri önce yazanın belleğinden çekirdek tamponuna (copy_page_from_iter), sonra okuyanın belleğine (copy_page_to_iter) kopyalanır. Paylaşımlı bellekte ise sıfır kopya olur.', no: 'İpucu: veri çekirdek tamponundan geçer. Kaç sınır aşıyor?' },
       { q: 'Paylaşımlı belleğin (shared memory) borular karşısındaki ana dezavantajı nedir?', opts: ['Daha yavaş', 'Senkronizasyonu kendin yapmalısın', 'Sadece aynı kullanıcıda çalışır'], answer: 'Senkronizasyonu kendin yapmalısın',
-        ok: 'Doğru. Kopya yok, çok hızlı; ama iki süreç aynı sayfaya aynı anda erişebildiği için kilit/semafor ile yarış durumunu (race condition) sen önlemelisin.', no: 'İpucu: paylaşımlı bellek en hızlısıdır. Peki aynı sayfaya iki süreç yazarsa?' },
-      { q: 'Android Binder ve macOS Mach port hangi temel problemi çözer?', opts: ['Dosya sıkıştırma', 'Yalıtılmış süreçler arası veri aktarımı', 'Disk bölümleme'], answer: 'Yalıtılmış süreçler arası veri aktarımı',
-        ok: 'Doğru. Üçü de (Linux IPC, Binder, Mach port) aynı işi yapar: belleği ayrı süreçler arasında denetimli biçimde taşımak. Binder bunu tek kopya ile optimize eder.', no: 'İpucu: bu modülün ana fikri — hepsi aynı sorunu farklı çözer.' }
+        ok: 'Doğru. Kopya yok, çok hızlı; ama iki süreç aynı sayfaya aynı anda erişebildiği için kilit/semafor/futex ile yarış durumunu (race condition) sen önlemelisin.', no: 'İpucu: paylaşımlı bellek en hızlısıdır. Peki aynı sayfaya iki süreç yazarsa?' },
+      { q: 'SCM_RIGHTS ile bir Unix soketi üzerinden fd geçirdiğinde karşı tarafa aslında ne gider?', opts: ['Sadece fd numarası (tamsayı)', 'Çekirdekteki açık dosya tanımına (open file description) bir referans', 'Dosyanın bir kopyası'], answer: 'Çekirdekteki açık dosya tanımına (open file description) bir referans',
+        ok: 'Doğru. Numara süreçten sürece anlamsızdır; çekirdek alıcıda, aynı open file description\'a işaret eden yeni bir fd kurar — dup gibi. Ofset ve durum paylaşılır.', no: 'İpucu: fd numarası her süreçte farklıdır. Peki iki süreç aynı "açık dosyayı" nasıl paylaşır?' },
+      { q: 'Anonymous pipe\'ın aksine, akraba olmayan (unrelated) süreçler bir FIFO ile neden konuşabilir?', opts: ['FIFO çift yönlüdür', 'FIFO\'nun dosya sisteminde bir adı vardır', 'FIFO veriyi kopyalamaz'], answer: 'FIFO\'nun dosya sisteminde bir adı vardır',
+        ok: 'Doğru. mkfifo ile bir yol adı oluşur; ortak ata (parent) gerekmeden herkes o adı açarak aynı kanala katılır. Anonymous pipe yalnızca fork mirasıyla paylaşılabilir.', no: 'İpucu: anonymous pipe fd mirasıyla paylaşılır. FIFO\'yu farklı kılan nedir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 11', title: 'Thread\'ler ve futex', desc: 'Thread fork\'tan nasıl farklı? Kullanıcı alanı kilitleri (futex) nasıl çalışır?' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man2/pipe.2.html', text: 'man 2 pipe', note: 'uçlar ve EOF' },
-    { href: 'https://man7.org/linux/man-pages/man7/unix.7.html', text: 'man 7 unix', note: 'Unix domain socket' },
+    { href: 'https://man7.org/linux/man-pages/man7/pipe.7.html', text: 'man 7 pipe', note: 'kapasite, atomiklik, EOF' },
+    { href: 'https://man7.org/linux/man-pages/man7/fifo.7.html', text: 'man 7 fifo', note: 'named pipe, açılış buluşması' },
+    { href: 'https://man7.org/linux/man-pages/man7/unix.7.html', text: 'man 7 unix', note: 'AF_UNIX, SCM_RIGHTS, abstract' },
+    { href: 'https://man7.org/linux/man-pages/man2/socketpair.2.html', text: 'man 2 socketpair', note: 'çift yönlü uç çifti' },
+    { href: 'https://man7.org/linux/man-pages/man7/sysvipc.7.html', text: 'man 7 sysvipc', note: 'shm / sem / msg genel bakış' },
+    { href: 'https://man7.org/linux/man-pages/man7/shm_overview.7.html', text: 'man 7 shm_overview', note: 'POSIX shm + /dev/shm' },
+    { href: 'https://man7.org/linux/man-pages/man2/splice.2.html', text: 'man 2 splice', note: 'sıfır kopya aktarım' },
+    { href: 'https://man7.org/linux/man-pages/man2/eventfd.2.html', text: 'man 2 eventfd', note: 'fd tabanlı bildirim' },
     { href: 'https://man7.org/linux/man-pages/man2/mmap.2.html', text: 'man 2 mmap', note: 'MAP_SHARED paylaşımlı bellek' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/', text: 'linux-insides', note: 'kaynak gezintisi' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/pipe.c', text: 'fs/pipe.c', note: 'Elixir' }
+    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/pipe.c', text: 'fs/pipe.c', note: 'Elixir: pipe_write / pipe_read' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/net/unix/af_unix.c', text: 'net/unix/af_unix.c', note: 'Elixir: Unix soket + fd passing' }
   ],
   pageTitle: 'IPC: Pipe, Socket, Paylaşımlı Bellek'
 };

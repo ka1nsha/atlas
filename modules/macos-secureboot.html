@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Apple güvenli açılış zinciri</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: açılış zinciri lab görseli */
+.boot { display: grid; gap: 7px; margin-top: 4px; }
+.boot .st { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 9px 12px; transition: border-color .15s, background .15s; }
+.boot .st.hot { border-color: var(--track); background: var(--track-soft); }
+.boot .st.rom { border-style: dashed; }
+.boot .st b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.boot .st span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.boot .st .vf { display: inline-block; font-size: 10.5px; font-family: var(--f-mono); border: 1px solid var(--track); color: var(--track); border-radius: 5px; padding: 0 5px; margin-left: 6px; }
+.chainline { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--muted); }
+.chainline b { color: var(--track); }
+/* derinlemesine: şerit görseli (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* derinlemesine: Apple ↔ Android Verified Boot karşılaştırma (sep .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'macos',
+  crumbs: 'macos › güvenli açılış › modül 29',
+  eyebrow: 'Modül 29 · macOS / iOS · Güvenlik',
+  titleHTML: 'Apple güvenli açılış zinciri: güvenin kökü',
+  lede: 'Bir cihazın tüm güvenliği, açılışın ilk anında yüklenen koda güvenebilmesine dayanır. Apple bunu bir "güven zinciri" (chain of trust) ile çözer: değiştirilemez bir Boot ROM, her sonraki aşamanın imzasını kendisinden sonrakine kontrolü devretmeden önce doğrular. Bu modül, silikona gömülü güven kökünden XNU çekirdeğine kadar her halkanın bir sonrakini nasıl doğruladığını, imzalı firmware kabını (Image4), kişiselleştirme (APTicket) ile downgrade saldırılarının nasıl kapandığını ve zincirin kırıldığı yerleri (checkm8) savunma gözüyle gösterir.',
+  meta: ['~30 dk', 'ön koşul: kod imzalama · Mach-O · ECID/nonce', 'bağlam: Apple Silicon / iOS / T2', 'derinlik: Apple Platform Security + Levin + deney (macOS)'],
+  ethic: '<b>Not.</b> Bu modül güvenli açılış zincirinin <b>tasarımını ve savunma mantığını</b> anlatır. Jailbreak, checkm8 ve downgrade gibi konular yalnızca <b>kavramsal</b> olarak — zincirin nerede ve neden kırılabildiğini, bir savunucunun hangi halkayı sertleştirmesi gerektiğini anlamak için — ele alınır; sömürü adımı, kod ya da araç verilmez. iBoot/Boot ROM kapalı kaynaktır; iç ayrıntıların bir kısmı kamuya açık tersine mühendislik ve Apple belgelerinden gelir ve açıkça işaretlenir.',
+  intuition: {
+    paras: [
+      'Güvenlik bir yerden <i>başlamak</i> zorundadır — kendisi doğrulanmış, güvenilen bir ilk nokta. Apple cihazlarında bu nokta <b>Boot ROM</b>\'dur (SecureROM): çip üretimi sırasında silikona maske-ROM olarak yazılmış, <b>değiştirilemez</b> salt-okunur kod. Değiştirilemez olduğu için saldırgan onu yamalayamaz; bu yüzden <b>güvenin kökü</b> (hardware root of trust) odur. Boot ROM, Apple\'ın kök açık anahtarını içerir ve bir sonraki aşamayı çalıştırmadan önce onun imzasını bu anahtarla doğrular — imza geçerli değilse açılış durur.',
+      'Bu doğrulama her aşamada tekrarlanır ve bir <b>zincir</b> oluşturur: Boot ROM → LLB/iBoot → XNU kernelcache → imzalı sistem birimi. Her halka, bir sonraki halkayı çalıştırmadan <i>önce</i> imzasını doğrular; güven kökten ileriye doğru tek yönde akar. Tek bir halka bile doğrulamayı geçemezse zincir kırılır ve cihaz kurtarma/DFU moduna düşer. Ayrıca her imge cihaza <b>kişiselleştirilir</b> (cihazın benzersiz kimliği ECID + taze bir nonce ile): bu, eski ve zafiyetli bir sürümün geri yüklenmesini (downgrade) engeller. Böylece "güvenilen kod" hem Apple imzalı hem de bu cihaz için taze olmalıdır. Zincir XNU\'ya ulaştıktan <i>sonraki</i> çekirdek bring-up\'ı ayrı bir modülün konusudur: [[macos-kernel-boot]].'
+    ],
+    ideas: [
+      { b: 'Güvenin kökü = değiştirilemez ROM', span: 'Boot ROM çipe maske-ROM olarak yazılı, salt-okunur. Yamalanamadığı için güvenin başlangıç noktası olabilir ve Apple kök anahtarını taşır.' },
+      { b: 'Her halka bir sonrakini doğrular', span: 'Boot ROM→iBoot→XNU: her aşama, çalıştırmadan önce sonraki aşamanın Apple imzasını kontrol eder. Güven tek yönde akar.' },
+      { b: 'Kişiselleştirme = downgrade koruması', span: 'İmgeler cihaz kimliği (ECID) + nonce ile imzalanır (APTicket). Apple o sürümü imzalamayı kesince eski imge artık açılamaz.' }
+    ]
+  },
+  lab: {
+    heading: 'Zinciri aşama aşama doğrula',
+    intro: 'Bir iPhone/Apple silikon cihaz açılıyor. Adımla: her aşamanın bir sonrakini nasıl doğruladığını ve bir imza geçersiz olduğunda ne olduğunu izle.',
+    codeLabel: 'açılış zinciri',
+    cmd: 'power on → boot chain',
+    foot: 'Basitleştirilmiş model. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// güç verildi</span>' },
+      { t: 'Boot ROM çalışır (değiştirilemez güven kökü)' },
+      { t: 'Boot ROM: iBoot imzasını doğrula → iBoot\'u çalıştır' },
+      { t: 'iBoot: XNU kernelcache imzasını doğrula → XNU\'yu çalıştır' },
+      { t: 'XNU: imzalı sistem birimini (sealed) doğrula' },
+      { t: '<span class="c">// her aşama: kişiselleştirme (ECID+nonce) kontrolü</span>' },
+      { t: '→ zincir tam mı?' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Boot ROM: güvenin kökü', hot: ['rom'], rom: true,
+        text: 'Güç verildiğinde CPU, çipe kalıcı olarak yazılmış <b>Boot ROM</b>\'dan (SecureROM) başlar. Bu kod salt-okunurdur ve üretimde maskelenmiştir; hiçbir yazılım onu değiştiremez. Apple\'ın kök açık anahtarını içerir ve güvenin matematiksel başlangıç noktasıdır — çünkü yamalanamadığı için her zaman "bilinen iyi" durumdadır.',
+        term: ['Boot ROM: salt-okunur, değiştirilemez', 'Apple kök anahtarı → güven kökü'] },
+      { pc: [3], title: 'Boot ROM → iBoot doğrulaması', hot: ['rom','iboot'],
+        text: 'Boot ROM, bir sonraki aşama olan <b>iBoot</b>\'u (bazı cihazlarda önce LLB) belleğe yükler ama <i>çalıştırmadan önce</i> imzasını doğrular: imge gerçekten Apple tarafından mı imzalanmış ve bu cihaz için mi kişiselleştirilmiş? Geçerliyse kontrol iBoot\'a devredilir; değilse açılış durur (DFU/kurtarma).',
+        term: ['iBoot imzası doğrulandı → çalıştır', 'geçersiz → DFU/kurtarma'] },
+      { pc: [4], title: 'iBoot → XNU doğrulaması', hot: ['iboot','xnu'],
+        text: '<b>iBoot</b>, çekirdeği (<code>kernelcache</code>) yükler ve aynı adımı tekrar eder: XNU imgesinin imzasını ve kişiselleştirmesini doğrular. Zincirin özü budur — <i>güvenilen</i> her aşama, kendisinden <i>sonraki</i> aşamaya güvenmeden önce onu doğrular. Güven, kökten ileriye doğru tek yönde akar.',
+        term: ['iBoot: XNU kernelcache doğrula → çalıştır', 'güven kökten ileri akar'] },
+      { pc: [5], title: 'XNU → imzalı sistem birimi', hot: ['xnu','sys'],
+        text: 'XNU başladığında, çalışma zamanı imza zorlaması (AMFI) ve <b>mühürlü sistem birimi</b> (Signed System Volume) devreye girer: sistem dosyalarının bütünlüğü kriptografik bir hash ağacıyla doğrulanır. Böylece güven, açılıştan sonra da çalışan koda uzanır. Açılış zinciri burada kod imzalama ve dosya sistemi mühürüyle birleşir: [[macos-fs]].',
+        term: ['XNU: SSV + AMFI → çalışma anı zorlama', 'güven çalışan sisteme uzanır'] },
+      { pc: [6,7], title: 'Kişiselleştirme: downgrade engeli', hot: ['rom','iboot','xnu'], final: true,
+        text: 'Her aşamadaki imza doğrulaması yalnızca "Apple imzaladı mı"yı değil, "bu cihaz için, şu anda geçerli mi"yi de sorar. İmgeler cihazın benzersiz kimliği (<b>ECID</b>) ve bir <b>nonce</b> ile kişiselleştirilir (APTicket). Apple imza sunucusu artık eski bir sürümü imzalamıyorsa, saldırgan zafiyetli bir eski iBoot/çekirdeği geri yükleyemez. Böylece "yamalanmış bir zafiyete geri dön" saldırısı kapanır — zincir hem imzalı hem taze olmayı şart koşar.',
+        term: ['imza + ECID + nonce → APTicket', 'eski sürüm imzalanmıyor → downgrade yok', '→ zincir tam: güvenilir açılış'] }
+    ],
+    render: function (s, el, u) {
+      var stages = [
+        { id: 'rom', b: 'Boot ROM / SecureROM', s: 'değiştirilemez güven kökü · Apple kök anahtarı', rom: true },
+        { id: 'iboot', b: 'LLB / iBoot (önyükleyici)', s: 'XNU\'yu yükler, imzasını doğrular' },
+        { id: 'xnu', b: 'XNU çekirdeği', s: 'kernelcache — SSV + AMFI zorlaması' },
+        { id: 'sys', b: 'imzalı sistem', s: 'mühürlü sistem birimi, çalışma anı imza' }
+      ];
+      var hot = s.hot || [];
+      var html = stages.map(function (st) {
+        var on = hot.indexOf(st.id) >= 0;
+        return '<div class="st' + (on ? ' hot' : '') + (st.rom ? ' rom' : '') + '"><b>' + st.b + (on ? '<span class="vf">doğrulandı ✓</span>' : '') + '</b><span>' + u.esc(st.s) + '</span></div>';
+      }).join('');
+      var line = s.final
+        ? '<b>zincir tam:</b> her halka öncekince doğrulandı + kişiselleştirme downgrade\'i engelledi.'
+        : 'güven kökten ileri akar: her aşama bir sonrakini çalıştırmadan önce doğrular.';
+      el.innerHTML = '<div class="boot">' + html + '</div><div class="chainline">' + line + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: güven kökünden XNU\'ya zincir',
+    html: `<p class="lead">Lab zincirin iskeletini gösterdi; asıl ayrıntı her halkanın <i>neyi</i> doğruladığında, imzalı imgenin biçiminde (Image4), imzanın neden cihaza ve ana kilitlendiğinde (kişiselleştirme), nonce\'un replay\'i nasıl kapattığında ve zincirin kırıldığı yerlerde saklı. Bu bölüm o katmanı Apple Platform Security belgelerine, Jonathan Levin\'in <i>*OS Internals</i> serisine ve kamuya açık biçimde belgelenmiş (The iPhone Wiki / BlackHat) ayrıntılara dayanarak açar. iBoot ve Boot ROM kapalı olduğundan, bazı ayrıntılar tersine mühendislik bulgularıdır ve işaretlenir.</p>
+
+<h3>1. Güvenin kökü: Boot ROM neden değiştirilemez olmak zorunda</h3>
+<p>Bir güven zinciri, kökü güvenilir olduğu <i>varsayılabilen</i> bir noktaya ihtiyaç duyar — çünkü onu doğrulayacak daha önceki bir şey yoktur. Apple\'da bu nokta <strong>Boot ROM</strong>\'dur: çip üretim hattında silikona <strong>maske-ROM</strong> olarak basılır. Maske-ROM, lojik kapıların fiziksel düzeniyle kodlanmış salt-okunur bellektir; yazılımla güncellenemez, flash\'lanamaz, yamalanamaz. Tam da bu değiştirilemezlik onu güven kökü yapar: saldırgan bir Spectre-benzeri yan kanaldan değil, hiçbir yoldan ROM\'un içeriğini değiştiremez, dolayısıyla açılışın ilk talimatı her zaman "bilinen iyi" koddur.</p>
+<p>Boot ROM yalnızca iki şey taşır: minimal bir donanım başlatması + DFU modu, ve <strong>Apple\'ın kök açık anahtarı</strong> (ya da onun hash\'i). Bir sonraki aşamayı (LLB/iBoot) belleğe koyar, imzasını bu gömülü anahtarla doğrular ve <i>yalnızca</i> doğrulama geçerse kontrolü devreder. Bu, asimetrik imza mantığının klasik kullanımıdır: Apple özel anahtarıyla imzalar, cihaz gömülü açık anahtarla doğrular; özel anahtar Apple\'ın altyapısından hiç çıkmaz.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Boot process</div><p class="orig">Each step of the startup process contains components that are cryptographically signed by Apple to verify integrity and that proceed only after verifying the chain of trust.</p><p>Açılışın her adımı, Apple tarafından kriptografik olarak imzalanmış bileşenler içerir; her bileşen ancak güven zinciri doğrulandıktan <i>sonra</i> ilerler. Zincirin köküne (Boot ROM) kadar geriye gidildiğinde doğrulamayı başlatan şey, silikona gömülü ve değiştirilemez olan koddur — bu yüzden zincirin güvenliği en fazla kökü kadardır.</p></div>
+
+<h3>2. Zincirin halkaları: Boot ROM → LLB/iBoot → kernelcache → SSV</h3>
+<p>Güven kökten yaprağa doğru <i>tek yönde</i> akar: her halka, kendisinden sonrakini çalıştırmadan önce doğrular, ama tersi olmaz (XNU, Boot ROM\'u doğrulamaz — ona zaten güvenilir). Apple Silicon/iOS zincirinin halkaları:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">silikon · değiştirilemez</span><span class="nm">Boot ROM (kök)</span></div>
+  <div class="bitcell wide"><span class="r">1. aşama yükleyici</span><span class="nm">LLB → iBoot</span></div>
+  <div class="bitcell wide"><span class="r">XNU + çekirdek kext\'leri</span><span class="nm">kernelcache (BootKC)</span></div>
+  <div class="bitcell ok wide"><span class="r">mühürlü · hash ağacı</span><span class="nm">Signed System Volume</span></div>
+  <span class="legend">Ok yönü = doğrulama yönü. Boot ROM iBoot\'u, iBoot kernelcache\'i, XNU da SSV\'yi doğrular. Her kutu bir sonrakinin imzasını Apple anahtarıyla + cihaz kişiselleştirmesiyle kontrol eder; biri bile geçmezse zincir kurtarma moduna düşer.</span>
+</div>
+<div class="deflist">
+<div><dt>Boot ROM (SecureROM)</dt><dd>Çipe maske-ROM olarak yazılı ilk kod; güvenin kökü. DFU modunu ve ilk aşama imza doğrulamasını barındırır. Değiştirilemez.</dd></div>
+<div><dt>LLB / iBoot</dt><dd>Low-Level Bootloader ve ana önyükleyici. Donanımı başlatır, çekirdek önbelleğini (kernelcache) yükler ve doğrular; kurtarma/güncelleme (restore) akışlarını yönetir. Boot ROM\'dan <i>sonraki</i> tek yazılım halka.</dd></div>
+<div><dt>kernelcache (XNU)</dt><dd>Çekirdek + açılışta gereken kext\'lerin önceden bağlanmış, tek imzalı imgesi (BootKC). iBoot bunu bir bütün olarak doğrular. Bundan sonraki çekirdek başlatması: [[macos-kernel-boot]].</dd></div>
+<div><dt>Signed System Volume</dt><dd>Sistem dosyalarının salt-okunur, kriptografik hash ağacıyla mühürlenmiş birimi; güveni açılıştan <i>sonra</i> da sürdürür. APFS tarafı: [[macos-fs]].</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">iOS Hacker\'s Handbook · Reduced Attack Surface — paraphrase</div><p>Kaynak, iOS güvenlik modelinin temelinin açılıştan itibaren kurulan bir güven zinciri olduğunu vurgular: her aşama yalnızca Apple tarafından imzalanmış bir sonraki aşamayı çalıştırır, böylece cihaz yalnızca Apple\'ın onayladığı kodu koşar. Bu "yalnızca imzalı kod" ilkesi, kod imzalama, DEP, ASLR ve sandbox ile birleşerek saldırı yüzeyini daraltan bütünün ilk ve en temel katmanıdır — çünkü zincirin kökü bozulmadıkça üstteki tüm güvenlik varsayımları ayakta kalır. — Bu özet kavramsaldır, kaynak metin birebir aktarılmamıştır.</p></div>
+
+<h3>3. Image4 (IMG4): imzalı firmware kabının anatomisi</h3>
+<p>Zincirin her halkası bir sonrakini bir imge <i>dosyası</i> olarak doğrular — peki o dosyanın imzası nerede durur? Apple bunun için <strong>Image4</strong> (IMG4) adlı, ASN.1/DER ile serileştirilmiş bir kap formatı kullanır. Bir IMG4, doğrulama için gereken her şeyi tek bir yapıda toplar:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">payload</span><span class="nm">IM4P (yük)</span></div>
+  <div class="bitcell sec wide"><span class="r">manifest + imza</span><span class="nm">IM4M</span></div>
+  <div class="bitcell wide"><span class="r">restore info / nonce</span><span class="nm">IM4R</span></div>
+  <span class="legend">IM4P = asıl yük (iBoot, kernelcache, SEP firmware...), genelde sıkıştırılmış, dört-harfli bir etiketle (ör. "krnl", "ibot"). IM4M = imzalı manifest: Apple\'ın imzası + sertifika zinciri + izin verilen bileşenlerin ölçülerini (hash) listeleyen "properties/tags". IM4R = restore sırasındaki değerler, özellikle boot nonce\'un hash\'i.</span>
+</div>
+<p>Doğrulama yalnızca "imza geçerli mi"yi değil, <strong>manifest içindeki özellikleri</strong> de kontrol eder. IM4M, bu güncellemeye izin verilen her bileşenin ölçüsünü (digest) ve bir dizi bayrağı taşır: <code>ECID</code> (cihaz kimliği), <code>CHIP</code>/<code>BORD</code> (çip ve kart tipi), <code>CPRO</code>/<code>CSEC</code> (üretim/güvenlik modu), ve her bileşen için beklenen hash. iBoot kernelcache\'i yüklerken, kernelcache\'in gerçek hash\'ini hesaplar ve IM4M\'deki beklenen değerle karşılaştırır; ayrıca IM4M\'nin kendisinin Apple imzası ve bu cihazın ECID\'siyle eşleştiğini doğrular. Yani "doğru imge + doğru cihaz + izin verilen sürüm" üçünü birden şart koşar.</p>
+<div class="manpage src-book"><div class="ref">The iPhone Wiki · IMG4 File Format (kamuya açık) — paraphrase</div><p>Topluluk tersine mühendislik belgeleri IMG4\'ü üç DER alt-yapısıyla tarif eder: IM4P (etiketli, sıkıştırılmış yük), IM4M (Apple imzalı manifest; bileşen ölçüleri ve ECID/CHIP gibi kısıtlama etiketlerini taşır) ve IM4R (restore/nonce bilgisi). Doğrulayan taraf (Boot ROM/iBoot) yükün hash\'ini manifest\'teki değerle, manifest\'in imzasını Apple anahtarıyla ve kısıtlama etiketlerini cihazın gerçek değerleriyle karşılaştırır. — Kamuya açık belgelerin özeti; cihaz nesline göre ayrıntı değişebilir.</p></div>
+
+<h3>4. Kişiselleştirme ve APTicket: neden downgrade yapamazsın</h3>
+<p>Buraya kadar bir sorun var: imza <i>statiktir</i>. Apple bir iBoot sürümünü bir kez imzalayıp sonra onda bir zafiyet bulsa, o imza hâlâ geçerli kalırdı; saldırgan eski, imzalı-ama-zafiyetli imgeyi yeniden yükleyip (downgrade) açığı kullanabilirdi. Apple bunu <strong>kişiselleştirme (personalization)</strong> ile kapatır. Mekanik şöyle işler:</p>
+<div class="deflist">
+<div><dt>1 · cihaz istek üretir</dt><dd>Güncelleme/restore sırasında cihaz, benzersiz kimliğini (<strong>ECID</strong>) ve taze bir <strong>nonce</strong>\'u, yüklenecek bileşenlerin listesiyle birlikte Apple\'ın imza sunucusuna (<strong>TSS</strong> — Tatsu Signing Server) gönderir.</dd></div>
+<div><dt>2 · sunucu o ana imzalar</dt><dd>TSS yalnızca <i>şu anda</i> izin verilen sürümler için, bu cihazın ECID\'sine ve nonce\'una bağlı bir manifest imzalar. Sonuç, bu cihaza özel imzalı bir "bilet"tir: <strong>APTicket</strong> (SHSH blob). Başka ECID\'de ya da başka nonce\'la geçersizdir.</dd></div>
+<div><dt>3 · imza penceresi kapanır</dt><dd>Bir sürümdeki zafiyet yamalandıktan sonra Apple o sürümü TSS\'te imzalamayı keser (<strong>signing window</strong> kapanır). Artık hiçbir cihaz o eski imge için taze bir APTicket alamaz; kaydedilmiş eski biletler ise nonce uyuşmazlığından çöker.</dd></div>
+</div>
+<p>Sonuç: bir imgenin açılması için hem Apple imzalı olması, hem bu cihaz için, hem de <i>şu an</i> geçerli olması gerekir. "Eski ve yamalı bir sürüme geri dön" saldırısı böylece kapanır. Bu, bir <strong>anti-replay</strong> uygulamasıdır: ECID imzayı cihaza, nonce ise <i>bu açılış girişimine</i> bağlar.</p>
+<div class="manpage src-book"><div class="ref">Levin · *OS Internals — açılış ve kişiselleştirme (paraphrase)</div><p>Çalışma, kişiselleştirmenin downgrade saldırılarına karşı merkezî savunma olduğunu açıklar: cihaz ECID + nonce ile sunucudan cihaza özel bir imza (APTicket/SHSH) ister; Apple bir sürümü "imzalamayı kestiğinde" o sürüm için yeni bilet üretilemez. İstisna, güven kökünün <i>kendisindeki</i> — değiştirilemez Boot ROM\'daki — bir zafiyettir: ROM yamalanamadığı için böyle bir hata kalıcıdır ve yazılım güncellemesiyle kapatılamaz. — Bu özet kavramsaldır.</p></div>
+
+<h3>5. Nonce ve anti-replay: BootNonce, SEP nonce ve taze olmanın kanıtı</h3>
+<p>Kişiselleştirmenin kalbi <strong>nonce</strong>\'tur (number used once): her imza isteğinde taze üretilen rastgele bir değer. Nonce olmasaydı, saldırgan bir keresinde geçerli olan bir APTicket\'i kaydedip (SHSH toplama) sonsuza dek "tekrar oynatabilir"di (replay). Nonce bunu kırar: imzalanan manifest nonce\'un hash\'ini içerir, ve cihaz açılışta <i>o anki</i> nonce\'uyla eşleşmeyen bir bileti reddeder.</p>
+<p>İki ayrı nonce dünyası vardır:</p>
+<div class="deflist">
+<div><dt>BootNonce (AP tarafı)</dt><dd>Uygulama işlemcisi (AP) açılışı için; NVRAM\'de bir "boot-nonce" tohumu (<code>com.apple.System.boot-nonce</code>) tutulur, iBoot bunu hash\'leyip APTicket\'le karşılaştırır. Yeni bir restore için nonce değişir, eski biletler geçersizleşir. Tarihsel "nonce collision/entangle" teknikleri tam bu değeri hedefliyordu.</dd></div>
+<div><dt>SEP / güvenli depolama nonce\'u</dt><dd>Secure Enclave de kendi sepOS imgesini kişiselleştirir ve kritik sayaç durumunu bir monotonik sayaç/nonce ile <strong>anti-replay</strong> altında tutar (ayrı Secure Storage Component). Böylece "deneme sayacını geri sar" ya da "eski keybag durumunu geri oynat" saldırıları da kapanır. SEP\'in ayrı güven zinciri ve bu mekanik: [[macos-sep]].</dd></div>
+</div>
+<p>Özetle: imza "kim imzaladı" sorusunu, ECID "hangi cihaz" sorusunu, nonce ise "ne zaman — bu girişim taze mi" sorusunu yanıtlar. Üçü birlikte hem forgery hem replay/downgrade\'i kapatır.</p>
+
+<h3>6. Intel Mac ve T2: ikinci bir güven kökü, UEFI politikasıyla</h3>
+<p>Apple Silikon öncesi Intel Mac\'lerde ana CPU x86 ve firmware UEFI\'dir; buranın güven kökü ana CPU değil, ayrı bir <strong>T2 güvenlik çipi</strong>dir (aslında bir Apple SoC; içinde SEP de barındırır). Açılışta T2\'nin kendi Boot ROM\'u önce T2\'nin kendi (Apple Silikon\'a benzer) güven zincirini doğrular; sonra T2, Intel tarafının <code>boot.efi</code>\'sini doğrulayarak UEFI secure boot\'u uygular. Yani güven kökü silikona yine kilitlidir, ama Intel CPU\'ya bir çip <i>üzerinden</i> dayatılır.</p>
+<p>Kullanıcıya görünen yüz <strong>Startup Security Utility</strong>\'dir (recoveryOS). T2\'li Mac\'lerde üç secure boot seviyesi sunar:</p>
+<div class="deflist">
+<div><dt>Full Security</dt><dd>Varsayılan. Yalnızca o anda imzalanan, bu cihaza kişiselleştirilmiş bir OS açılır — iOS\'un güvencesiyle aynı sıkılık. Downgrade kapalı.</dd></div>
+<div><dt>Medium Security</dt><dd>İmzalı ama <i>o anda</i> imzalanıyor olması şart değil: cihaz, herhangi bir zamanda Apple tarafından imzalanmış bir sürümü açar. Eski (ama imzalı) bir macOS\'a izin verir — anti-downgrade gevşer.</dd></div>
+<div><dt>No Security</dt><dd>Secure boot zorlaması yok; imzasız/üçüncü taraf çekirdeklere kapı açar. Araştırma/kurtarma içindir, üretim için önerilmez.</dd></div>
+</div>
+<p>Bu seçimin kendisi de T2 tarafından korunur ve değiştirmek için fiziksel erişim + yönetici kimlik doğrulaması gerekir — yani uzaktan sessizce düşürülemez.</p>
+
+<h3>7. LocalPolicy ve bputil: Apple Silikon\'da OS-başına açılış politikası</h3>
+<p>Apple Silikon Mac\'ler, iOS\'tan farklı olarak <i>birden çok</i> macOS kurulumuna ve kullanıcının açılış güvenliğini ayarlamasına izin vermek zorundadır — ama bunu güven zincirini bozmadan yapmalı. Çözüm <strong>LocalPolicy</strong>\'dir: her kurulu OS (her sistem birimi) için ayrı, cihazda üretilen ve <strong>SEP</strong> tarafından imzalanıp anti-replay ile korunan bir açılış politikası nesnesi. iBoot, bir OS\'u açmadan önce onun LocalPolicy\'sini doğrular. Böylece "bu Mac\'teki A kurulumu Full Security, B kurulumu Reduced olsun" gibi <i>per-OS</i> kararlar, kökten kopmadan ifade edilebilir.</p>
+<p>Apple Silikon\'da seviyeler Intel\'den farklı adlanır ve recoveryOS\'tan <code>bputil</code> ile (ya da Startup Security Utility GUI\'siyle) yönetilir:</p>
+<div class="deflist">
+<div><dt>Full Security</dt><dd>En yüksek: yalnızca o anda imzalanan, kişiselleştirilmiş OS; downgrade yok. Kutudan çıkan durum.</dd></div>
+<div><dt>Reduced Security</dt><dd>Eski imzalı sürümlere, üçüncü taraf kext\'lere ve bazı <code>boot-args</code>\'a izin verir — ama bu seçim LocalPolicy\'ye <i>ölçülerek</i> yazılır; cihazın güvenlik durumu gözle görülür biçimde düşer, gizlenemez.</dd></div>
+<div><dt>Permissive Security</dt><dd>Daha da düşük; imzasız çekirdek/araştırma senaryoları. Apple bunu "normal kullanım için desteklenen bir durum değildir" diye işaretler.</dd></div>
+</div>
+<p><code>bputil -d</code> o anki boot policy\'yi döker; pratikte GUI yeterlidir ve Apple doğrudan <code>bputil</code> kullanımını uzman olmayanlara önermez. Önemli nokta: güvenliği düşürmek bile <i>kökten kopuş değildir</i> — karar yine SEP-imzalı, anti-replay korumalı LocalPolicy\'de yaşar. Bu kapının SIP/boot-args tarafı: [[macos-sip]].</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Boot process (reduced security) — paraphrase</div><p>Apple Silikon\'da güvenlik seviyesi cihaz/OS bazındadır (Full / Reduced / Permissive) ve recoveryOS\'tan yönetilir. Kernel debugging, imzasız üçüncü taraf kext ya da tehlikeli boot-args yalnızca Reduced (veya daha düşük) durumda etkinleşir — ve bu seçim açılış politikasına ölçülerek yazıldığından gizlice yapılamaz. — Belgenin Türkçe özeti.</p></div>
+
+<h3>8. Zincir nerede kırılır: checkm8 ve jailbreak (kavramsal, savunma gözüyle)</h3>
+<p>Bir jailbreak, özünde bu güven zincirinin bir halkasını kırmaktır: imza doğrulamasını atlatıp imzasız kod çalıştırabilmek. Burada kilit ilke şudur: <strong>halka ne kadar erken (köke yakın) kırılırsa saldırı o kadar güçlü ama kök o kadar savunma değeri taşır.</strong></p>
+<p><strong>checkm8</strong> bunun ders kitabı örneğidir: belirli eski nesil cihazların (A5–A11) <i>Boot ROM</i>\'undaki bir USB/DFU zafiyetidir. Savunma açısından üç özelliği öğreticidir:</p>
+<div class="deflist">
+<div><dt>yamalanamaz</dt><dd>Zafiyet değiştirilemez ROM\'da olduğundan Apple onu yazılımla <i>kapatamaz</i>; o donanım nesli için kalıcıdır. Bu, "güven kökünü neden minimal ve kusursuz tutmak gerektiğinin" en net kanıtıdır.</dd></div>
+<div><dt>tethered / kalıcı değil</dt><dd>ROM\'a yazamadığı için kalıcı iz bırakamaz: istismar her açılışta USB ile yeniden uygulanmalıdır (tethered) ve cihaz yeniden başlayınca kaybolur. Yani "unpatchable" ≠ "persistent".</dd></div>
+<div><dt>SEP\'i kırmaz</dt><dd>AP\'nin Boot ROM\'unu ele geçirmek, <i>ayrı</i> güven zincirine sahip Secure Enclave\'i düşürmez: cihaz kilitliyken kullanıcı verisi hâlâ parolaya ve SEP\'e bağlıdır. checkm8 kaybı sınırlar, her şeyi açmaz: [[macos-sep]].</dd></div>
+</div>
+<p>Daha üst halkalardaki (iBoot, çekirdek) hatalar ise yazılım güncellemeleriyle kapatılabilir; bu yüzden modern cihazlarda saldırı yüzeyi yukarı, çekirdek sonrası aşamalara kaymıştır. Savunma tarafında ders nettir: güven kökünü değiştirilemez ve <i>minimal</i> tut, her halkayı imza + kişiselleştirme ile bağla, signing window\'u yöneterek downgrade\'i kapat, ve en değerli sırları ayrı bir köke (SEP) taşı. Jailbreak anatomisinin bütünü — tethered/untethered, bootrom vs kernel — ayrı bir modülde <b>kavramsal</b> olarak ele alınır: [[offensive-jailbreak]].</p>
+
+<h3>9. Android Verified Boot ile karşılaştırma</h3>
+<p>Aynı problemi (yalnızca güvenilir kodu aç) Android <strong>Verified Boot</strong> (AVB) ile çözer. İskelet benzer — donanım kök güveni → doğrulanmış önyükleyici → doğrulanmış çekirdek — ama felsefe ve esneklik ayrılır:</p>
+<div class="duo">
+  <div class="col"><h5>Android Verified Boot (AVB)</h5><ul>
+    <li>Kök güven: donanım anahtarı; <code>vbmeta</code> imzalı, <code>dm-verity</code> ile blok-blok bütünlük</li>
+    <li>Rollback index ile anti-downgrade (nonce yerine sayaç)</li>
+    <li>Açılabilir bootloader: kullanıcı kendi anahtarını kaydedip kilidi açabilir → "yellow/orange" durum uyarısı</li>
+    <li>Uzaktan kanıt ayrı katmanda: Play Integrity / key attestation</li>
+  </ul></div>
+  <div class="col mach"><h5>Apple güvenli açılış</h5><ul>
+    <li>Kök güven: değiştirilemez Boot ROM + Apple kök anahtarı</li>
+    <li>Kişiselleştirme: ECID + nonce → APTicket (per-cihaz, per-girişim)</li>
+    <li>Kilitli model: üretim cihazında kullanıcı anahtarı kaydedilemez; yalnızca recoveryOS\'tan seviye düşürülür</li>
+    <li>Signing window: Apple sürümü imzalamayı kesince downgrade kapanır</li>
+  </ul></div>
+</div>
+<p class="duo-link">ikisi de "yalnızca doğrulanmış kodu aç" der; fark, Apple cihaza+ana kilitlerken Android kullanıcı-açılabilir bir kök ve ayrı uzaktan-kanıt katmanı sunar</p>
+<p>Pratik sonuç: Apple\'ın modeli daha kapalı ve daha sıkı anti-downgrade sağlar; Android\'inki daha açık (kendi ROM\'unu yükleyebilme) ama bunu görünür bir güven-durumu düşüşüyle işaretler. Android tarafının bütünlük ve attestation ayrıntısı: [[android-attestation]].</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Bu modül zincirin <em>XNU\'ya kadarki</em> kısmını — güven kökünden kernelcache\'e — sahiplenir; çekirdeğin kendini ayağa kaldırması [[macos-kernel-boot]]\'un konusudur. Aşağıdaki zincir, güç düğmesinden XNU\'ya geçişe kadar her halkanın <em>neyi doğrulayıp</em> kime devrettiğini izler. Boot ROM ve iBoot kapalı kaynaktır; XNU açık (<code>apple-oss-distributions/xnu</code>).</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Boot ROM (SecureROM)</span><span class="where">silikon · değiştirilemez</span><p>Güç verilince çalışan ilk kod. Apple kök açık anahtarını taşır; LLB/iBoot imgesini belleğe alır, Image4 manifest\'inin imzasını ve cihaz kişiselleştirmesini doğrular, geçerse devreder — değilse DFU.</p></div></li>' +
+      '<li class="boundary"><div>donanım kök güveni · ROM → ilk yazılım</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">LLB → iBoot</span><span class="where">kapalı kaynak</span><p>Donanımı başlatır. kernelcache\'i (Image4 kabında) yükler ve aynı doğrulamayı yapar: yük hash\'i ↔ IM4M ölçüsü, IM4M imzası ↔ Apple anahtarı, etiketler ↔ bu cihazın ECID\'si + taze nonce (APTicket). Geçerse çekirdeğin giriş noktasına atlar.</p></div></li>' +
+      '<li class="boundary"><div>önyükleyici sınırı · iBoot → XNU</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/startup.c" target="_blank" rel="noopener">XNU kernelcache</a><span class="where">apple-oss-distributions/xnu</span><p>Doğrulanmış çekirdek devralır ve kendini ayağa kaldırır (Mach → BSD → launchd). Bu bring-up\'ın ayrıntısı ve kaynağı: [[macos-kernel-boot]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SSV mount + AMFI</span><span class="where">bsd/vfs · AMFI</span><p>XNU, mühürlü sistem birimini (Signed System Volume) kriptografik hash ağacıyla doğrulayarak mount eder; AMFI çalışma anında kod imzalarını zorlar. Güven, açılıştan sonra çalışan koda ve dosyalara uzanır: [[macos-fs]].</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: doğrulama <em>tek yönlüdür</em> — her halka yalnızca kendisinden <em>sonrakini</em> doğrular; kök (Boot ROM) doğrulanmaz, ona güvenilir. Zincirin herhangi bir noktasında imza/kişiselleştirme uyuşmazsa akış kurtarma/DFU\'ya düşer, imzasız kod hiç çalışmaz. SEP bu zincire paralel, ondan bağımsız ikinci bir güven zinciri yürütür: [[macos-sep]].</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. SIP durumunu gör (yalnızca macOS)', p: 'csrutil, güvenli açılış kapılarının (imzasız kext, tehlikeli boot-args) üstündeki SIP maskesini özetler. "enabled" = üretim/Full Security dünyası; bu durumda zincir en sıkıdır.',
+        shells: [{ label: 'terminal · macOS (temsilî; makineye göre değişir)', copy: 'csrutil status', pre: '<span class="c">$</span> csrutil status\nSystem Integrity Protection status: enabled.\n<span class="c"># "disabled" / "Custom Configuration" → bazı kapılar açık (araştırma makinesi)</span>' }] },
+      { h3: '2. Apple Silikon açılış politikasını (LocalPolicy) sor (yalnızca macOS)', p: 'bputil, o anki per-OS boot policy\'yi döker: Full / Reduced / Permissive hangisi, imzasız kext izni var mı. Yönetici hakkı ister; Apple doğrudan kullanımı uzmanlara bırakır, GUI karşılığı Startup Security Utility\'dir.',
+        shells: [{ label: 'terminal · macOS Apple Silikon (temsilî)', copy: 'sudo bputil -d', pre: '<span class="c">$</span> sudo bputil -d\n<span class="c"># Current local policy (örnek alanlar):</span>\nOS environment:  Full Security\n  Security mode:  Full\n  Signing: ... (bu OS\'a kişiselleştirilmiş)\n<span class="c"># Reduced olsaydı imzasız kext / eski sürüm kapıları açılırdı</span>' }] },
+      { h3: '3. T2 / köprü çipini sor (yalnızca macOS)', p: 'Intel Mac\'lerde güven kökü ayrı T2 güvenlik çipindedir ve secure boot\'u o yürütür. system_profiler köprü donanımını raporlar. Apple Silikon\'da güven kökü ana SoC içinde olduğundan bu bölüm boş dönebilir.',
+        shells: [{ label: 'terminal · macOS (temsilî)', copy: 'system_profiler SPiBridgeDataType', pre: '<span class="c">$</span> system_profiler SPiBridgeDataType\nApple T2 Security Chip:\n      Model Name: Apple T2 Security Chip\n      Boot UUID: ...\n<span class="c"># T2 secure boot\'u yürütür (Intel Mac). Apple Silikon: boş olabilir.</span>' }] },
+      { h3: '4. Boot nonce tohumunu NVRAM\'de ara (yalnızca macOS)', p: 'Kişiselleştirmenin "taze" ayağı bir nonce\'tur; AP tarafı tohumu NVRAM\'de tutulur. Değer/erişim cihaza, sürüme ve güvenlik durumuna göre değişir — üretimde çoğu zaman okunamaz ya da tanımsızdır. Amaç: nonce\'un gerçek bir NVRAM değişkeni olduğunu görmek.',
+        shells: [{ label: 'terminal · macOS (temsilî; çıktı değişir/boş olabilir)', copy: 'nvram -p | grep -i nonce', pre: '<span class="c">$</span> nvram -p | grep -i nonce\n<span class="c"># ör. bir tohum görünebilir:</span>\ncom.apple.System.boot-nonce\t0x....\n<span class="c"># ya da hiç satır dönmez → değişken tanımlı/erişilebilir değil</span>' }] },
+      { h3: '5. Image4 kabını (IMG4) kavramsal olarak incele (not)', p: 'Bir firmware imgesinin IM4P/IM4M/IM4R yapısı, üçüncü taraf açık kaynak araçlarla (ör. img4/img4tool/pyimg4) ayrıştırılabilir — bu bir çözümleme işidir, imza kırma değildir. Burada yalnızca kavramsal yapıyı veriyoruz; araç kurmaya gerek yok.',
+        shells: [{ label: 'not · IMG4 yapısı (kavramsal)', copy: 'IMG4: IM4P (payload) + IM4M (manifest/imza) + IM4R (nonce)', pre: 'IMG4 kabı (DER/ASN.1):\n  IM4P = yük   (iBoot / kernelcache / SEP fw, etiketli, sıkıştırılmış)\n  IM4M = manifest + Apple imzası + ECID/CHIP etiketleri + bileşen ölçüleri\n  IM4R = restore / boot nonce hash\'i\n<span class="c"># doğrulama: yük hash\'i ↔ IM4M ölçüsü, IM4M imzası ↔ Apple anahtarı, etiketler ↔ cihaz</span>' }] },
+      { h3: '6. Düşün: neden eski bir sürüme dönemezsin?', p: 'Elinde Apple\'ın bir zamanlar imzaladığı, geçerli imzalı eski bir iBoot imgesi var. Üretim bir Apple Silikon cihazda onu açamazsın. Neden?',
+        shells: [{ label: 'cevap (kavramsal)', pre: '<span class="c">#</span> İmza geçerli olsa bile yetmez: açılış hem imza,\n<span class="c">#</span> hem ECID (bu cihaz), hem de taze nonce (bu girişim) ister.\n<span class="c">#</span> Apple o sürümü TSS\'te artık imzalamıyorsa → yeni APTicket alınamaz;\n<span class="c">#</span> kaydedilmiş eski bilet ise nonce uyuşmazlığından reddedilir.\n<span class="c">#</span> İstisna: değiştirilemez Boot ROM\'daki bir hata (checkm8) — ama o da\n<span class="c">#</span> tethered\'dir, kalıcı değildir ve SEP\'i kırmaz.' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Neden Boot ROM güvenin "kökü" olabilir?', opts: ['En hızlı kod olduğu için', 'Çipe maske-ROM olarak yazılı, değiştirilemez (salt-okunur) olduğu için saldırgan onu yamalayamaz — her zaman bilinen iyi durumdadır', 'Şifreli olduğu için'], answer: 'Çipe maske-ROM olarak yazılı, değiştirilemez (salt-okunur) olduğu için saldırgan onu yamalayamaz — her zaman bilinen iyi durumdadır',
+        ok: 'Doğru. Değiştirilemezlik, güvenin matematiksel başlangıç noktası olmasını sağlar; Boot ROM ayrıca Apple kök anahtarını taşır.', no: 'İpucu: yamalanabilen bir kök güvenilir olamaz. Boot ROM nasıl üretilir?' },
+      { q: 'Image4 (IMG4) kabında imza ve bileşen ölçüleri hangi parçada durur?', opts: ['IM4P (yük)', 'IM4M (manifest)', 'IM4R (nonce)'], answer: 'IM4M (manifest)',
+        ok: 'Doğru. IM4M = Apple imzalı manifest: sertifika zinciri, ECID/CHIP gibi kısıtlama etiketleri ve her bileşenin beklenen hash\'i. IM4P yüktür, IM4R restore/nonce bilgisidir.', no: 'İpucu: "manifest + imza" hangi dört-harfli etiket? P=payload, R=restore...' },
+      { q: 'Kişiselleştirme (ECID + nonce → APTicket) hangi saldırıyı engeller?', opts: ['Ağ dinlemeyi', 'Downgrade/replay — zafiyetli eski bir sürümü geri yükleme; Apple o sürümü imzalamayı kesince ve nonce uyuşmayınca bilet geçersiz olur', 'XSS'], answer: 'Downgrade/replay — zafiyetli eski bir sürümü geri yükleme; Apple o sürümü imzalamayı kesince ve nonce uyuşmayınca bilet geçersiz olur',
+        ok: 'Doğru. İmza "kim", ECID "hangi cihaz", nonce "ne zaman/taze mi" sorularını yanıtlar; üçü birlikte forgery ve replay/downgrade\'i kapatır.', no: 'İpucu: eski ve yamalı sürüme geri dönüş. ECID cihaza, nonce girişime bağlar.' },
+      { q: 'checkm8 gibi bir Boot ROM zafiyeti için aşağıdakilerden hangisi doğrudur?', opts: ['Yazılım güncellemesiyle kapatılır', 'Yamalanamaz (ROM değiştirilemez) ama tethered\'dir, yeniden başlatmayı aşamaz ve SEP\'i kırmaz', 'Hem kalıcıdır hem SEP\'in UID anahtarını okur'], answer: 'Yamalanamaz (ROM değiştirilemez) ama tethered\'dir, yeniden başlatmayı aşamaz ve SEP\'i kırmaz',
+        ok: 'Doğru. ROM yamalanamadığı için o nesil için kalıcı bir hata; ama ROM\'a yazılamadığından tethered kalır (her açılışta yeniden uygulanır) ve ayrı güven zinciri olan SEP\'i düşürmez — kaybı sınırlar.', no: 'İpucu: "unpatchable" ≠ "persistent". Ayrıca AP\'yi kırmak SEP\'i kırar mı?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · macOS Modül 30', title: 'iOS Data Protection ve dosya şifreleme', desc: 'Sınıf anahtarları, keybag, parola örgüsü (entangle) ve SEP destekli anahtar hiyerarşisi — zincirin koruduğu kullanıcı verisinin kendisi.', href: 'macos-dataprotection.html' },
+  sources: [
+    { href: 'https://support.apple.com/guide/security/boot-process-secb167583f6/web', text: 'Apple Platform Security — Boot process', note: 'güven zinciri / iBoot (birincil)' },
+    { href: 'https://support.apple.com/guide/security/secure-boot-sec5d0fab7c6/web', text: 'Apple Platform Security — Secure boot (Mac)', note: 'startup security / boot policy' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security — tüm kılavuz', note: 'SSV, LocalPolicy, kişiselleştirme' },
+    { href: 'https://newosxbook.com/', text: 'Levin — *OS Internals', note: 'açılış + kişiselleştirme (paraphrase)' },
+    { href: 'https://www.theiphonewiki.com/wiki/IMG4_File_Format', text: 'The iPhone Wiki — IMG4 File Format', note: 'IM4P/IM4M/IM4R (kamuya açık)' },
+    { href: 'https://www.theiphonewiki.com/wiki/APTicket', text: 'The iPhone Wiki — APTicket / SHSH', note: 'kişiselleştirme / nonce (kamuya açık)' },
+    { href: 'https://www.theiphonewiki.com/wiki/Checkm8', text: 'The iPhone Wiki — checkm8', note: 'BootROM zafiyeti (kavramsal/savunma)' }
+  ],
+  pageTitle: 'Apple güvenli açılış zinciri'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

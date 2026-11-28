@@ -8,7 +8,19 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: evrim/UID bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -16,8 +28,8 @@ var MODULE = {
   crumbs: 'android › mimari › modül 1',
   eyebrow: 'Modül 1 · Android · Mimari',
   titleHTML: 'Android\'in katmanları: çekirdekten uygulamaya',
-  lede: 'Android, Linux çekirdeğinin üstüne kurulu altı katmanlı bir yığındır. Bu modülde her katmanı aşağıdan yukarıya gezecek, ne iş yaptığını görecek ve Android\'i saf bir Linux\'tan ayıran parçaları (Binder, Zygote, Bionic) tanıyacaksın.',
-  meta: ['~12 dk', 'ön koşul: temel Linux', 'bağlam: AOSP'],
+  lede: 'Android bir Linux <em>dağıtımı</em> değildir: bir Linux çekirdeği alır, GNU userspace\'ini tümüyle atar ve üstüne sıfırdan tasarlanmış altı katmanlı bir yığın (Bionic, HAL, ART, framework) kurar. Bu modülde o yığını aşağıdan yukarıya gezecek, Android\'i saf Linux\'tan ayıran parçaları (Binder, Zygote, Bionic, zorunlu SELinux) tanıyacak; ardından çekirdeğe eklenenlerden ART\'ın evrimine, Treble\'dan APEX\'e ve UID tabanlı güvenlik modeline kadar derinleşeceğiz.',
+  meta: ['~30 dk', 'ön koşul: temel Linux', 'bağlam: AOSP / Android 14+', 'derinlik: AOSP kaynağı + docs + deney (adb)'],
   intuition: {
     paras: [
       'Bir Android cihazı özünde bir Linux sistemidir: altta değiştirilmiş bir Linux çekirdeği (kernel) çalışır. Ama bir uygulama geliştiricisinin gördüğü dünya — Activity\'ler, servisler, izinler — çok daha yukarıdaki Java framework katmanındadır. Arada birkaç katman daha vardır ve her biri belirli bir işi üstlenir.',
@@ -77,70 +89,152 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: 'Derinlemesine: yığın neden böyle kuruldu?',
-    html: `<p class="lead">Android'in katmanlı yığını rastgele değil, iki baskı altında şekillendi: mobil donanımın kısıtları (bellek, pil, çeşitlilik) ve yüz milyonlarca cihazı güncelleyebilme ihtiyacı. Her katman bir soyutlama sınırıdır; bu sınırlar hem mühendislik hem güvenlik açısından nerede durduğunu belirler. Bu bölüm AOSP belgelerine dayanır.</p>
+    heading: 'Derinlemesine: Android neden "Linux ama değil"?',
+    html: `<p class="lead">Android bir Linux <em>dağıtımı</em> değildir — Ubuntu veya Debian gibi değil. Bir Linux <strong>çekirdeği</strong> alır, GNU userspace'ini (glibc, bash, coreutils, systemd, X11...) tümüyle atar ve yerine sıfırdan tasarlanmış dev bir userspace yığını koyar. Bu bölüm o yığını katman katman, AOSP kaynağı ve belgeleri ışığında açar: çekirdeğe eklenenlerden Bionic'e, Zygote'tan ART'ın evrimine, Treble'dan APEX'e kadar. Kaynaklar AOSP (source.android.com, cs.android.com), geliştirici belgeleri ve Jonathan Levin'in <em>Android Internals</em> serisidir.</p>
 
-<h3>1. Framework kodu nerede çalışır?</h3>
-<p>Yaygın bir yanılgı, framework'ün ayrı bir "sunucu" olduğudur. Aslında framework kodunun büyük kısmı <strong>her uygulamanın kendi process'inde</strong> çalışır; uygulama yalnızca gerçekten ayrıcalık gereken işler için system service'lere Binder üzerinden çağrı yapar. Yani <code>TextView</code> senin process'inde çizilir, ama "bu bildirimi göster" isteği system_server'a gider.</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · ARCHITECTURE</div><p class="orig">Framework code runs inside each app's process.</p><p>Framework sınıfları ayrı bir process'te değil, uygulamanın kendi adres alanında koşar. Bu yüzden bir uygulamanın çökmesi (crash) framework'ü değil yalnızca o process'i düşürür; sistem servisleri ayrı process'te (system_server) korunur.</p></div>
+<h3>1. Android bir Linux dağıtımı değil: çekirdek + bambaşka bir userspace</h3>
+<p>Bir masaüstü Linux dağıtımında çekirdeğin üstünde GNU dünyası vardır: <code>glibc</code>, <code>systemd</code> veya <code>SysV init</code>, <code>bash</code>, <code>coreutils</code>, X11/Wayland, paket yöneticisi. Android bunların <strong>hiçbirini</strong> kullanmaz. Çekirdek Linux'tur; ama onun üstündeki her şey Android'e özgüdür — kendi libc'si (<code>Bionic</code>), kendi <code>init</code>'i (<code>system/core/init</code>, <code>.rc</code> betikleriyle), kendi IPC'si (<code>Binder</code>), kendi çalışma zamanı (<code>ART</code>), kendi grafik yığını (<code>SurfaceFlinger</code>). Bu yüzden "Android Linux'tur" demek yarı doğrudur: <em>çekirdeği</em> Linux'tur, <em>sistemi</em> değil.</p>
+<p>Pratik sonuç: masaüstünde yazılmış bir C programı Android'de doğrudan derlenip çalışmayabilir (Bionic glibc değil); bir systemd servisi anlamsızdır (init farklı); <code>apt install</code> yoktur (uygulamalar APK olarak, Play veya paket yükleyici üzerinden gelir). Android'i anlamak, "hangi Linux parçası duruyor, hangisi atılıp yerine ne konuldu" sorusunu sormaktır.</p>
+<div class="manpage src-docs"><div class="ref">developer.android.com · Platform Architecture</div><p class="orig">The foundation of the Android platform is the Linux kernel.</p><p>Google'ın kendi ifadesi platformun <em>temelinin</em> Linux çekirdeği olduğudur — platformun kendisi değil. ART, çekirdeğin bellek yönetimi ve süreç izolasyonu gibi alt özelliklerine güvenir; ama üstündeki yığın (HAL, native kütüphaneler, runtime, framework) baştan aşağı Android tasarımıdır.</p></div>
 
-<h3>2. HAL: donanım çeşitliliğini soğurmak</h3>
-<p>Binlerce farklı yonga, kamera, modem var. Android bu çeşitliliği üst katmanlardan gizlemek için standart bir arayüz tanımlar; vendor bu arayüzü doldurur. Böylece framework "fotoğraf çek" der, altındaki sürücünün kim olduğunu bilmez.</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · HAL</div><p class="orig">A HAL is an abstraction layer with a standard interface for hardware vendors to implement.</p><p>HAL, framework ile donanım sürücüsü arasındaki sözleşmedir. Treble (Android 8.0) ile bu arayüzler "binderized" edildi ve vendor kodu ayrı bir bölüme (partition) taşındı — sonuç: sistem güncellemesi gelirken vendor kodu aynı kalabiliyor, bu da güncelleme hızını artırdı.</p></div>
-
-<h3>3. Çekirdek: Linux, ama Android'e göre eğilmiş</h3>
-<p>Altta gerçek bir Linux kernel çalışır, ama Android onu mobil ihtiyaçlar için genişletir. Bu eklentilerin çoğu yıllarca mainline dışındaydı; GKI (Generic Kernel Image) ile çekirdek, donanımdan bağımsız çekirdek ile vendor modülleri olarak ikiye ayrıldı.</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · KERNEL</div><p class="orig">The kernel is the central part of any operating system and talks to the underlying hardware on a device.</p><p>AOSP çekirdeği, mümkün olduğunca donanımdan bağımsız (hardware-agnostic) çekirdek ile vendor'a özel modüllere ayrılır. Android'e özgü başlıca eklentiler:</p></div>
+<h3>2. Çekirdeğe Android'in eklediği parçalar</h3>
+<p>Altta gerçek bir Linux çekirdeği çalışır, ama mobil ihtiyaçlar için eğilmiştir. Bu eklentilerin bir kısmı yıllarca mainline (upstream Linux) dışında, "androidizations" olarak yamalarla taşındı; zamanla çoğu upstream'e alındı. Başlıca Android'e özgü mekanizmalar:</p>
 <div class="deflist">
-<div><dt>binder</dt><dd>Android'in temel IPC mekanizması; bir kernel sürücüsü (<code>/dev/binder</code>) olarak çalışır. system service mimarisinin tamamı bunun üstündedir.</dd></div>
-<div><dt>ashmem / memfd</dt><dd>Anonymous shared memory — process'ler arası büyük veri (ör. ekran tamponu) kopyalamadan paylaşılır.</dd></div>
-<div><dt>lmkd</dt><dd>Low Memory Killer daemon; bellek azalınca, oom skoruna göre en az gereken uygulamayı sonlandırır. Masaüstü Linux'un OOM killer'ının mobil uyarlaması.</dd></div>
-<div><dt>wakelocks</dt><dd>Suspend'e geçişi engelleyen güç yönetimi mekanizması; pil ömrü için kritik.</dd></div>
+<div><dt>Binder</dt><dd>Android'in temel IPC omurgası; bir çekirdek sürücüsü olarak çalışır (<code>/dev/binder</code>, <code>/dev/hwbinder</code>, <code>/dev/vndbinder</code>). Tüm system service mimarisi, hatta HAL çağrıları bunun üstündedir. Ayrıntı: [[android-binder]].</dd></div>
+<div><dt>ashmem → memfd, ion → DMA-BUF</dt><dd>Paylaşımlı bellek (shared memory): process'ler arası büyük tamponlar (ör. ekran karesi, kamera görüntüsü) kopyalanmadan paylaşılır. Eski <code>ashmem</code> ve <code>ion</code> ayırıcıları modern Android'de upstream <code>memfd</code> ve <code>DMA-BUF heaps</code> ile değişti.</dd></div>
+<div><dt>lmkd (low memory killer)</dt><dd>Bellek azalınca hangi uygulamanın öldürüleceğine karar verir. Eskiden çekirdek içindeki <code>lowmemorykiller</code> sürücüsüydü; modern Android'de bu kaldırıldı ve iş, çekirdeğin PSI (pressure stall information) sinyallerini dinleyen <strong>kullanıcı-alanı</strong> <code>lmkd</code> daemon'una taşındı. Masaüstü Linux'un OOM killer'ının, uygulama yaşam döngüsüne duyarlı mobil uyarlaması.</dd></div>
+<div><dt>wakelocks / wakeup sources</dt><dd>Güç yönetimi: cihazın askıya alınmasını (suspend) engelleyen kilit mekanizması. Pil ömrü için kritik — bir uygulama kilit tutarsa ekran kapalıyken bile CPU uyanık kalır.</dd></div>
+<div><dt>GKI (Generic Kernel Image)</dt><dd>Android 11+ ile çekirdek, donanımdan bağımsız tek bir <strong>GKI çekirdeği</strong> ile ayrıca yüklenen <strong>vendor modülleri</strong> olarak ikiye bölündü. Böylece Google çekirdeğin ortak kısmını doğrudan güncelleyebilir; vendor yalnızca kendi modüllerini sağlar.</dd></div>
 </div>
+<p>Çekirdek tarafı Linux ile ortaktır: süreç ve thread yaratma hâlâ <code>fork</code>/<code>clone</code> üstünde döner ([[linux-fork]]), uygulama izolasyonunun bir ayağı namespace ve cgroup'lardır ([[linux-namespaces]]). Android bunları atmaz; üstüne kendi politikalarını kurar.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · KERNEL</div><p class="orig">The kernel is the central part of any operating system and talks to the underlying hardware on a device.</p><p>AOSP çekirdeği mümkün olduğunca donanımdan bağımsız (hardware-agnostic) tutulur; donanıma özel kod vendor modüllerine itilir. Google, Android'e özgü yamaları yıllar içinde kademeli olarak upstream Linux'a taşıyarak "fork"u kapatmaya çalışır — amaç, Android çekirdeğini standart Linux'a olabildiğince yakın tutmaktır.</p></div>
+
+<h3>3. HAL: donanım çeşitliliğini soğuran sözleşme</h3>
+<p>Binlerce farklı yonga, kamera sensörü, modem, parmak izi okuyucu var. Android bu çeşitliliği üst katmanlardan gizlemek için standart bir arayüz tanımlar; vendor (üretici) o arayüzü doldurur. Böylece framework "fotoğraf çek" der, altındaki sürücünün kim olduğunu bilmez — Donanım Soyutlama Katmanı (Hardware Abstraction Layer) tam bu sözleşmedir.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · HAL</div><p class="orig">A HAL is an abstraction layer with a standard interface for hardware vendors to implement.</p><p>HAL, framework ile donanım sürücüsü arasındaki arayüzdür. Treble'dan sonra bu arayüzler ayrı process'lerde çalışan, Binder üzerinden konuşulan servislere ("binderized HAL") dönüştü ve vendor kodu ayrı bir bölüme taşındı. Arayüzlerin nasıl tanımlandığı (HIDL/AIDL) ve katmanın ayrıntısı: [[android-hal]].</p></div>
 
 <h3>4. Bionic neden glibc değil?</h3>
-<p>Android masaüstü Linux'un libc'si glibc'yi kullanmaz; kendi libc'si olan <strong>Bionic</strong>'i kullanır. Üç neden: lisans (glibc LGPL'dir, Bionic BSD lisanslı — statik bağlamada daha rahat), boyut (Bionic çok daha küçük, her uygulama process'i onu yükler) ve mobil optimizasyon (daha hafif thread/locale desteği). Dönüşü de var: Bionic tam POSIX/glibc uyumlu değildir, bu yüzden bazı masaüstü C kodu doğrudan derlenmez.</p>
+<p>Android, masaüstü Linux'un libc'si olan glibc'yi kullanmaz; kendi C kütüphanesi <strong>Bionic</strong>'i kullanır (<code>bionic/</code> ağacında libc + libm + dinamik bağlayıcı/linker). Üç temel neden:</p>
+<ul>
+<li><strong>Lisans:</strong> glibc LGPL'dir; Bionic BSD/Apache lisanslıdır. BSD lisansı, kodu statik bağlayıp tescilli ürünlere koymayı hukuken rahatlatır — her uygulamanın libc'yi yüklediği bir ekosistemde bu önemlidir.</li>
+<li><strong>Boyut ve hız:</strong> Bionic glibc'den çok daha küçük ve hafiftir. Zygote onu bir kez yükleyip tüm uygulamalara paylaştırdığı için küçüklük doğrudan bellek tasarrufudur.</li>
+<li><strong>Mobil odak:</strong> Bionic, Android'e özgü ihtiyaçlar (property sistemi, özel linker davranışı, daha hafif thread/locale desteği) etrafında tasarlandı; tam POSIX/glibc uyumluluğu hedef değildi.</li>
+</ul>
+<p>Bedeli: Bionic glibc ile bire bir uyumlu değildir, bu yüzden bazı masaüstü C kodu doğrudan derlenmez veya beklediği davranışı bulamaz. NDK (native geliştirme) tarafında bu farklar sık karşılaşılan bir sürtünme kaynağıdır. Bionic'in iç yapısı, property sistemi ve linker'ı: [[android-bionic]].</p>
 
-<h3>5. Sürüm evrimi yığında okunur</h3>
-<p>Android'in tarihi bu katmanların değişimidir: Dalvik → ART (5.0, AOT derleme), runtime permissions (6.0, izin modeli framework'te değişti), Project Treble (8.0, HAL/vendor ayrımı), Project Mainline / APEX (10+, çekirdek dışı sistem bileşenleri Play üzerinden güncellenebilir hale geldi), GKI (çekirdek modülerleşmesi). Her biri yığının belirli bir katmanına dokunur.</p>
-<p>Uygulama geliştirici tarafında bu, <strong>API level</strong> ile görünür: her sürüm yeni API'ler ekler, eskileri "deprecated" yapar. <code>targetSdkVersion</code> uygulamanın hangi davranış kurallarına uyduğunu belirler.</p>`
+<h3>5. ART ve evrimi: Dalvik JIT → ART AOT → hibrit</h3>
+<p>Android uygulamaları Java/Kotlin'den derlenir ama standart JVM bytecode'u değil, <strong>DEX</strong> (Dalvik Executable) bytecode'u çalıştırır — JVM'in yığın tabanlı (stack-based) VM'inin aksine, mobil için tasarlanmış <em>register tabanlı</em> bir komut kümesi ([[android-dex]]). Bu bytecode'u çalıştıran çalışma zamanı yıllar içinde köklü biçimde değişti:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">2008–4.4</span><span class="nm">Dalvik + JIT</span></div>
+  <div class="bitcell"><span class="r">→</span><span class="nm"></span></div>
+  <div class="bitcell k"><span class="r">5.0 (2014)</span><span class="nm">ART + AOT</span></div>
+  <div class="bitcell"><span class="r">→</span><span class="nm"></span></div>
+  <div class="bitcell k wide"><span class="r">7.0+ (2016)</span><span class="nm">ART hibrit: JIT + profil güdümlü AOT</span></div>
+  <span class="legend">Dalvik (her çalıştırmada JIT) → ART (kurulumda tam AOT) → hibrit (yorumla başla, sıcak metotları profille, boşta AOT derle).</span>
+</div>
+<ul>
+<li><strong>Dalvik (Android 1.0–4.4):</strong> DEX'i yorumlayan (interpret) bir VM. Android 2.2'den itibaren bir <strong>JIT</strong> (just-in-time) derleyici, çalışma anında sıcak kod yollarını yerel makine koduna çevirerek hızlandırdı. Dezavantaj: her uygulama açılışında derleme maliyeti yeniden ödeniyordu.</li>
+<li><strong>ART (Android 5.0):</strong> Dalvik'in yerini aldı. Başlangıçta saf <strong>AOT</strong> (ahead-of-time): uygulama <em>kurulurken</em> <code>dex2oat</code> tüm DEX'i yerel koda (<code>.oat</code>/<code>.odex</code>) derliyordu. Sonuç: hızlı ve düşük-güç çalışma, ama uzun kurulum süreleri ve büyük depolama kullanımı.</li>
+<li><strong>Hibrit ART (Android 7.0+):</strong> İkisinin de dengesi. Uygulama önce yorumlanır + JIT edilir; ART hangi metotların sık çağrıldığını bir <strong>profile</strong> dosyasına yazar; cihaz boştayken (şarjda) <code>dex2oat</code> yalnızca o sıcak metotları AOT derler (profile-guided compilation). Böylece kurulum hızlıdır, zamanla uygulama "ısınır".</li>
+</ul>
+<p>Çöp toplama (garbage collection), bellek yönetimi ve <code>dex2oat</code>'ın ayrıntıları: [[android-art]]. Önemli nokta: bu evrim yığının <em>runtime</em> katmanında yaşandı; alt (çekirdek) ve üst (framework API) katmanlar büyük ölçüde sabit kalırken Google ortadaki motoru üç kez yeniden tasarladı.</p>
+<div class="manpage src-book"><div class="ref">Levin — Android Internals (ART / Dalvik)</div><p>Levin'in özetlediği gibi: Dalvik'ten ART'a geçiş yalnızca bir hız iyileştirmesi değil, derleme <em>zamanının</em> kaydırılmasıdır — işi çalışma anından kurulum/boşta zamanına taşımak. Hibrit model ise "her ikisinin en iyisi" arayışıdır: AOT'un çalışma hızını JIT'in hızlı kurulumuyla birleştirir, profil verisini ikisi arasında köprü yapar.</p></div>
+
+<h3>6. Zygote: her uygulama bir fork ile doğar</h3>
+<p>Android'de uygulamalar sıfırdan başlatılmaz. Boot sırasında <code>init</code>, <strong>Zygote</strong> adlı bir ana süreç başlatır (<code>app_process</code> → <code>ZygoteInit</code>). Zygote, henüz hiçbir uygulama yokken framework sınıflarını ve kaynaklarını (preloaded classes/resources) belleğe yükler ve bir soket üzerinde yeni uygulama isteklerini bekler. Bir uygulama açılacağında Zygote kendini <strong>fork</strong> eder; yeni process, Zygote'un zaten yüklediği her şeyi kopyalamadan devralır.</p>
+<p>Bunu mümkün kılan şey copy-on-write'tır: <code>fork</code> sonrası ana ve çocuk aynı fiziksel bellek sayfalarını paylaşır, yalnızca yazılan sayfalar kopyalanır ([[linux-fork]]). Pratik kazanç devasadır: yüzlerce uygulama aynı tek <code>libc</code>, framework ve ART kopyasını paylaşır — her biri için ayrı bir runtime kurup kütüphane yüklemek gerekmez. Bu, "her uygulama kendi ART örneğini alır ama onu sıfırdan kurmaz" paradoksunun cevabıdır. Zygote'un ayrıntısı, güvenlik rolü (ASLR zayıflığı dahil) ve <code>specialize</code> adımı: [[android-zygote]].</p>
+
+<h3>7. Uygulama = kendi UID'li bir Linux süreci (güvenlik modelinin temeli)</h3>
+<p>Android güvenliğinin çekirdeği şaşırtıcı derecede klasiktir: her uygulamaya kurulumda <strong>benzersiz bir Linux kullanıcı kimliği (UID)</strong> atanır ve o uygulama kendi process'inde, o UID altında çalışır. İki uygulama birbirinin dosyalarını göremez, çünkü çekirdeğin olağan dosya izinleri (DAC) onları birbirinden ayırır — tıpkı çok kullanıcılı bir Unix'te iki farklı kullanıcının ayrılması gibi. Android bu UID'leri sabit "AID" aralıklarına böler:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">0</span><span class="nm">root</span></div>
+  <div class="bitcell k"><span class="r">1000</span><span class="nm">AID_SYSTEM</span></div>
+  <div class="bitcell"><span class="r">1001–1999</span><span class="nm">servisler (radio, wifi...)</span></div>
+  <div class="bitcell sec wide"><span class="r">10000+</span><span class="nm">AID_APP_START — uygulamalar</span></div>
+  <span class="legend">Kaynak: system/core · android_filesystem_config.h. Uygulama UID'leri 10000'den başlar; çok kullanıcıda 100000'lik ofsetlerle katlanır.</span>
+</div>
+<p>Ama tek başına UID yetmez. Modern Android üç katmanlı bir koruma kurar:</p>
+<div class="deflist">
+<div><dt>UID sandbox (DAC)</dt><dd>Zorunlu temel: her uygulama ayrı UID, ayrı veri dizini (<code>/data/data/&lt;paket&gt;</code>). Çekirdeğin ayrık erişim denetimi (discretionary access control) uygulamaları birbirinden yalıtır. Ayrıntı: [[android-sandbox]].</dd></div>
+<div><dt>SELinux (MAC)</dt><dd>Android 5.0'dan beri tam <em>enforcing</em> modda zorunlu erişim denetimi (mandatory access control): kök (root) olsa bile bir process yalnızca politikasının izin verdiğini yapabilir. Her process bir SELinux <em>domain</em>'inde çalışır (ör. <code>untrusted_app</code>). Ayrıntı: [[android-selinux]].</dd></div>
+<div><dt>İzinler (permissions)</dt><dd>Framework düzeyi: kamera, konum, kişiler gibi hassas kaynaklara erişim, kullanıcının onayladığı izinlere bağlıdır. Android 6.0'dan beri tehlikeli izinler kurulumda değil, <em>çalışma anında</em> (runtime) istenir.</dd></div>
+</div>
+<p>Yani bir uygulamanın başka bir uygulamanın verisine ulaşması için önce DAC'ı (UID), sonra MAC'i (SELinux), sonra da izin katmanını aşması gerekir — savunma derinliği (defense in depth) bu üç katmanın üst üste binmesidir.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · Application Sandbox</div><p class="orig">Android uses the Linux user-based protection to identify and isolate app resources... assigns a unique user ID (UID) to each Android app.</p><p>Google'ın belgesi açık: yalıtım, Linux'un kullanıcı tabanlı korumasının üstüne kuruludur. Her uygulama bir UID alır ve kendi process'inde koşar; "sandbox" ilk olarak çekirdeğin standart kullanıcı ayrımıdır — SELinux ve izinler bunun üstüne eklenen katmanlardır.</p></div>
+
+<h3>8. Project Treble: vendor/sistem ayrımı ve güncellenebilirlik</h3>
+<p>Android'in en büyük kronik sorunu güncelleme hızıydı (fragmentation): yeni bir sürüm çıktığında, her vendor kendi donanım kodunu yeni sisteme uyarlamak zorunda olduğu için güncellemeler aylarca, bazen hiç gelmiyordu. <strong>Project Treble</strong> (Android 8.0) bunu mimari bir ayrımla çözdü: <em>sistem</em> (Google'ın OS'u) ile <em>vendor</em> (üreticinin donanım uyarlaması) birbirinden ayrıldı.</p>
+<ul>
+<li><strong>Bölüm ayrımı:</strong> Vendor kodu ayrı bir <strong>vendor partition</strong>'a taşındı; sistem güncellemesi gelirken vendor bölümü aynı kalabilir. Bölümlerin düzeni ve A/B güncellemesi: [[android-partitions]].</li>
+<li><strong>Kararlı HAL arayüzleri:</strong> HAL'ler artık sabit, sürümlenmiş arayüzlerin (önce HIDL, Android 11+ ile kararlı AIDL) arkasında, ayrı process'lerde çalışır. Sistem ve vendor yalnızca bu sözleşme üzerinden konuşur. Ayrıntı: [[android-hal]].</li>
+<li><strong>VINTF (Vendor Interface):</strong> Sistem ve vendor arasında bir uyumluluk matrisi tanımlanır; önyüklemede sistemin beklediği arayüzlerle vendor'un sağladıkları karşılaştırılarak uyum doğrulanır.</li>
+</ul>
+<p>Sonuç: Google, sistem imajını vendor kodundan bağımsız güncelleyebilir hale geldi; bu, GSI (Generic System Image) ile tek bir sistem imajının farklı cihazlarda çalışabilmesinin de temelidir.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · Treble</div><p class="orig">Treble separates the vendor implementation... from the Android OS framework via a new vendor interface.</p><p>Treble'ın özü, vendor uygulamasını (aygıta özel, alt seviye yazılım) Android OS framework'ünden yeni bir "vendor arayüzü" ile ayırmaktır. Bu arayüz kararlı ve sürümlü olduğundan, framework güncellense bile vendor tarafı dokunulmadan çalışmaya devam eder.</p></div>
+
+<h3>9. Project Mainline / APEX: çekirdek dışı bileşenleri Play ile güncellemek</h3>
+<p>Treble OTA (over-the-air) sistem güncellemelerini kolaylaştırdı ama hâlâ üreticiye bağımlıydı. <strong>Project Mainline</strong> (Android 10) bir adım daha attı: belirli sistem bileşenlerini (ör. medya codec'leri, ANGLE, DNS çözümleyici, zaman dilimi verisi, hatta bazı güvenlik parçaları) tam bir OS güncellemesi beklemeden, doğrudan <strong>Google Play system updates</strong> üzerinden güncellenebilir hâle getirdi.</p>
+<p>Bunu taşıyan biçim <strong>APEX</strong>'tir (Android Pony EXpress): APK'ya benzeyen ama sistem seviyesi bileşenleri (native kütüphaneler, HAL'ler, çalışma zamanı parçaları — hatta ART'ın kendisi bir APEX modülüdür) paketleyen, imzalı, önyüklemede bağlanan bir konteyner. Böylece bir güvenlik açığı, cihaz üreticisinin OTA'sını beklemeden milyonlarca cihazda Play üzerinden yamanabilir.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · Modular System Components (APEX)</div><p class="orig">The APEX container format... allows updating lower-level system components in a way similar to how apps are updated.</p><p>APEX, alt seviye sistem bileşenlerini uygulamalara benzer biçimde güncellenebilir kılar. APK'dan farkı: APEX önyüklemenin erken safhasında (uygulamalar başlamadan önce) bağlanır, çünkü içeriği native kütüphaneler ve servisler gibi sistemin temel parçalarıdır.</p></div>
+
+<h3>10. AOSP vs GMS, ve Android'in formları</h3>
+<p>Buraya kadar anlatılan her şey <strong>AOSP</strong>'dir (Android Open Source Project): Apache-2.0 lisanslı, açık, herkesin derleyebileceği temel. Ama çoğu ticari telefondaki Android bundan fazlasını içerir: <strong>GMS</strong> (Google Mobile Services) — Play Store, Play Services, Gmail, Haritalar gibi tescilli (proprietary) uygulama ve servisler. GMS açık kaynak değildir; Google, cihazların belirli uyumluluk testlerini (CTS) geçmesi koşuluyla lisanslar. Bu yüzden bir AOSP derlemesinde Play Store yoktur; GrapheneOS, /e/OS ya da Çin pazarındaki birçok cihaz GMS'siz çalışır.</p>
+<p>Aynı AOSP çekirdek yığını tek bir forma bağlı değildir; yapılandırma ve ek framework katmanlarıyla birçok cihaz sınıfına uyarlanır: telefon ve tablet, <strong>Wear OS</strong> (saat), <strong>Android TV / Google TV</strong>, <strong>Android Auto</strong> (telefonu arabaya yansıtır) ve <strong>Android Automotive OS</strong> (doğrudan araç bilgi-eğlence sistemi olarak çalışan tam OS). Alttaki mimari — Linux çekirdeği, Binder, Bionic, ART, UID sandbox — hepsinde ortaktır; değişen, üstteki ürün katmanı ve donanım profilidir.</p>
+<p>Geliştirici tarafında tüm bu evrim <strong>API level</strong> ile görünür: her sürüm (Android 14 = API 34, Android 15 = API 35...) yeni API'ler ekler, eskileri "deprecated" yapar. Bir uygulamanın <code>targetSdkVersion</code>'ı, hangi sürümün davranış kurallarına uyduğunu belirler — platform geriye dönük uyumluluğu bu numara üzerinden yönetir.</p>`
   },
   underHood: {
-    heading: 'Katman katman: kim ne yapar',
-    html: '<p class="prose">Her katmanın tek cümlelik görevi ve örnek bir bileşeni:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Katman</th><th>Örnek bileşen</th><th>Görevi</th></tr></thead><tbody>' +
-      '<tr><td><b>Uygulama</b></td><td>APK, Activity</td><td>Kullanıcının etkileşime girdiği program</td></tr>' +
-      '<tr><td><b>Java framework</b></td><td>ActivityManager, View</td><td>Geliştirici API\'si; sistem servislerine Binder köprüsü</td></tr>' +
-      '<tr><td><b>ART</b></td><td>dex2oat, GC</td><td>DEX bytecode\'u çalıştırır, derler, belleği yönetir</td></tr>' +
-      '<tr><td><b>Native + Bionic</b></td><td>libc.so, SurfaceFlinger</td><td>C/C++ kütüphaneleri ve Android\'in kendi libc\'si</td></tr>' +
-      '<tr><td><b>HAL</b></td><td>camera HAL, audio HAL</td><td>Framework ile sürücü arasında standart arayüz</td></tr>' +
-      '<tr><td><b>Çekirdek (kernel)</b></td><td>Binder sürücüsü, lmkd</td><td>Süreç, bellek, sürücüler; Android eklentileri</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Sürüm evrimi de bu yığının içinde okunur: Dalvik\'in yerini ART\'a bırakması (5.0), çalışma anı izinleri (runtime permissions, 6.0), Project Treble ile HAL/vendor ayrımı (8.0), APEX modülleri ve zorunlu/güncellenebilir bileşenler sonraki sürümlerde geldi.</p>'
+    heading: 'Bir uygulama simgesine dokununca ne oluyor?',
+    html: '<p class="prose">Katmanların nasıl bir arada çalıştığını en iyi somut bir akış gösterir: bir uygulamayı açmak. Tek bir dokunuş, yığının neredeyse tamamından geçer — Launcher\'dan (uygulama) framework\'e, Binder\'dan Zygote\'a, oradan ART\'a. Zincir (basitleştirilmiş):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Launcher · startActivity()</span><span class="where">uygulama katmanı · kendi UID\'i</span><p>Ana ekran da bir uygulamadır, kendi process\'inde çalışır. Simgeye dokunuşu bir <code>Intent</code>\'e çevirip framework\'e verir.</p></div></li>' +
+      '<li class="boundary"><div>Binder IPC · uygulama → system_server</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ActivityTaskManagerService</span><span class="where">framework · system_server process</span><p>Merkezi sistem servisi isteği alır (Binder üzerinden): hedef uygulamayı çözer, çağıranın iznini denetler, hedef için henüz bir process yoksa "yeni process gerekli" kararını verir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Process.start() → Zygote soketi</span><span class="where">framework · system_server</span><p>system_server, yeni uygulama için Zygote\'a bir soket mesajı gönderir: "şu paketi, şu UID ile doğur". Kendi başına bir runtime kurmaz — işi Zygote\'a devreder.</p></div></li>' +
+      '<li class="boundary"><div>soket · system_server → Zygote</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ZygoteInit · forkAndSpecialize()</span><span class="where">runtime · zygote process</span><p>Zygote kendini <code>fork</code> eder (copy-on-write: framework + ART + Bionic kopyalanmadan paylaşılır), sonra çocuğu "özelleştirir": uygulamanın UID\'ini ayarlar, gereksiz yetkileri düşürür, SELinux domain\'ini uygular. İzolasyon tam bu adımda kurulur. [[linux-fork]], [[android-zygote]]</p></div></li>' +
+      '<li class="boundary"><div>yeni uygulama process\'i doğdu · kendi UID + sandbox</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ActivityThread.main() · ART</span><span class="where">runtime + framework · uygulama process\'i</span><p>Yeni process\'te ART uygulamanın DEX kodunu yükler (gerekiyorsa <code>dex2oat</code>/JIT), <code>Application</code> nesnesini kurar, framework\'ü bağlar. Artık uygulama kendi adres uzayında çalışıyordur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Activity.onCreate()</span><span class="where">uygulama katmanı · senin kodun</span><p>En üstte: senin yazdığın Activity canlanır, arayüz çizilir. Buradan sonra hassas bir iş gerektiğinde (kamera, bildirim...) yine Binder üzerinden system_server\'daki servislere çağrı gider — döngü yığının içinde kapanır.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: tek bir açılış, yığının altı katmanının beşine dokundu — ve Android\'i saf Linux\'tan ayıran üç parça (<strong>Binder</strong> IPC, <strong>Zygote</strong> fork\'u, <strong>ART</strong> runtime) tam bu akışın düğüm noktalarında. Masaüstü Linux\'ta bir program <code>fork</code>+<code>exec</code> ile sıfırdan başlar; Android\'de ise önceden ısıtılmış bir Zygote\'tan çatallanarak doğar.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Çekirdek katmanını gör', p: 'Android cihazda da, bu konteynerde de en alttaki katman bir Linux çekirdeğidir. Sürümünü uname ile öğren.',
-        shells: [{ label: 'terminal (gerçek çıktı)', copy: 'uname -a', pre: '<span class="c">$</span> uname -a\nLinux vm <span class="y">6.18.44-fc-v139</span> #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux\n<span class="c"># Android\'de: adb shell uname -r → cihazın çekirdek sürümü</span>' }] },
-      { h3: '2. Yığının üst katmanlarını yokla', p: 'Android cihazda her katmanın izini bir komutla sürebilirsin (temsilî çıktılar).',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell getprop ro.build.version.release; adb shell getprop ro.build.version.sdk', pre: '<span class="c">$</span> adb shell getprop ro.build.version.release\n14\n<span class="c">$</span> adb shell getprop ro.build.version.sdk\n34\n<span class="c"># framework sürümü (release) ve API seviyesi (sdk)</span>' }] }
+      { h3: '1. Çekirdek katmanı: hangi Linux?', p: 'Yığının en altı bir Linux çekirdeğidir. /proc/version hem çekirdek sürümünü hem de onu derleyen araç zincirini (genelde Clang/AOSP) gösterir — "Linux ama Android tarafından derlenmiş" izini burada görürsün. Bir cihaz/emülatör ve adb gerekir.',
+        shells: [{ label: 'adb · beklenen çıktı (cihaza/sürüme göre değişir)', copy: 'adb shell cat /proc/version', pre: '<span class="c">$</span> adb shell cat /proc/version\nLinux version <span class="y">6.1.57-android14-11-...</span> (build-user@host) (Android (... based on ...) clang ...) #1 SMP PREEMPT ...\n<span class="c"># çekirdek Linux; ama "android14" eki ve Clang araç zinciri Android yapısını ele verir</span>' }] },
+      { h3: '2. Framework sürümü ve API seviyesi', p: 'ro.build.version.release pazarlama sürümünü (ör. 14), ro.build.version.sdk ise geliştiricinin gördüğü API seviyesini (ör. 34) verir. İkisi farklı numaralandırmalardır: Android 14 = API 34, Android 15 = API 35.',
+        shells: [{ label: 'adb · beklenen çıktı (cihaza/sürüme göre değişir)', copy: 'adb shell getprop ro.build.version.release; adb shell getprop ro.build.version.sdk; adb shell getprop ro.build.version.security_patch', pre: '<span class="c">$</span> adb shell getprop ro.build.version.release\n14\n<span class="c">$</span> adb shell getprop ro.build.version.sdk\n34\n<span class="c">$</span> adb shell getprop ro.build.version.security_patch\n2024-09-05\n<span class="c"># release = kullanıcı sürümü, sdk = API seviyesi, security_patch = yama tarihi</span>' }] },
+      { h3: '3. Mimari ve ABI: hangi makine kodu?', p: 'ART, DEX\'i cihazın işlemcisine özgü yerel koda derler. ro.product.cpu.abi birincil ABI\'yi (ör. arm64-v8a), abilist desteklenen tümünü gösterir. Çoğu modern cihaz arm64-v8a\'dır; emülatör x86_64 olabilir.',
+        shells: [{ label: 'adb · beklenen çıktı (cihaza/sürüme göre değişir)', copy: 'adb shell getprop ro.product.cpu.abi; adb shell getprop ro.product.cpu.abilist', pre: '<span class="c">$</span> adb shell getprop ro.product.cpu.abi\narm64-v8a\n<span class="c">$</span> adb shell getprop ro.product.cpu.abilist\narm64-v8a,armeabi-v7a,armeabi\n<span class="c"># dex2oat bu ABI için yerel kod üretir; NDK kütüphaneleri bu ABI klasörlerine konur</span>' }] },
+      { h3: '4. Zygote gerçekten çalışıyor mu?', p: 'Tüm uygulamaların fork ile doğduğu ana süreci listede gör. 64-bit cihazlarda hem zygote64 hem (32-bit uyumluluk için) zygote görülebilir; PID\'leri düşüktür çünkü boot\'ta erken başlarlar.',
+        shells: [{ label: 'adb · beklenen çıktı (cihaza/sürüme göre değişir)', copy: 'adb shell ps -A | grep -E "zygote|system_server"', pre: '<span class="c">$</span> adb shell ps -A | grep -E "zygote|system_server"\nroot   &nbsp;&nbsp;&nbsp;&nbsp;PID ... <span class="y">zygote64</span>\nroot   &nbsp;&nbsp;&nbsp;&nbsp;PID ... <span class="y">zygote</span>\nsystem &nbsp;&nbsp;&nbsp;&nbsp;PID ... <span class="y">system_server</span>\n<span class="c"># zygote = uygulamaların çatallandığı ana süreç; system_server = sistem servisleri</span>' }] },
+      { h3: '5. Güvenlik katmanları: SELinux ve Treble', p: 'getenforce SELinux\'un zorunlu (Enforcing) modda olduğunu doğrular — Android 5.0\'dan beri standart. ro.treble.enabled vendor/sistem ayrımının açık olup olmadığını söyler.',
+        shells: [{ label: 'adb · beklenen çıktı (cihaza/sürüme göre değişir)', copy: 'adb shell getenforce; adb shell getprop ro.treble.enabled', pre: '<span class="c">$</span> adb shell getenforce\nEnforcing\n<span class="c">$</span> adb shell getprop ro.treble.enabled\ntrue\n<span class="c"># Enforcing → SELinux MAC etkin; treble=true → vendor/sistem ayrılmış (Android 8.0+)</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Android\'in C kütüphanesi (libc) hangisidir?', opts: ['glibc', 'Bionic', 'musl'], answer: 'Bionic',
-        ok: 'Doğru. Android, glibc yerine kendi libc\'si olan Bionic\'i kullanır: daha küçük, mobil için optimize, BSD lisanslı.', no: 'İpucu: Android masaüstü Linux\'un glibc\'sini kullanmaz; kendi libc\'si vardır.' },
-      { q: 'Aşağıdakilerden hangisi Android\'i saf Linux\'tan ayıran, çekirdeğe eklenmiş bir parçadır?', opts: ['Binder IPC sürücüsü', 'ext4', 'TCP/IP yığını'], answer: 'Binder IPC sürücüsü',
-        ok: 'Doğru. Binder, Android\'in süreçler arası iletişim omurgasıdır ve çekirdeğe eklenmiş bir sürücüdür; saf Linux\'ta yoktur.', no: 'İpucu: ext4 ve TCP/IP zaten Linux\'ta var. Android\'e özgü IPC mekanizması hangisi?' },
-      { q: 'Project Treble hangi katmanı sistemden ayırarak güncellemeyi kolaylaştırdı?', opts: ['ART\'ı', 'HAL / vendor katmanını', 'Çekirdeği'], answer: 'HAL / vendor katmanını',
-        ok: 'Doğru. Treble, HAL/vendor katmanını "binderized" arayüzlerle sistemden ayırdı; böylece sistem güncellemeleri vendor kodundan bağımsızlaştı.', no: 'İpucu: üreticiye (vendor) özgü donanım kodu hangi katmanda?' }
+      { q: '"Android bir Linux dağıtımıdır" ifadesi için en doğru değerlendirme hangisi?', opts: ['Doğru; Android Debian tabanlı bir dağıtımdır', 'Yanlış; Android Linux çekirdeğini kullanır ama userspace\'i (libc, init, araçlar) tümüyle kendine özgüdür', 'Yanlış; Android Linux çekirdeğini bile kullanmaz'], answer: 'Yanlış; Android Linux çekirdeğini kullanır ama userspace\'i (libc, init, araçlar) tümüyle kendine özgüdür',
+        ok: 'Doğru. Çekirdek Linux\'tur; ama glibc yerine Bionic, systemd yerine kendi init\'i, GNU araçları yerine Android userspace\'i vardır. Dağıtım değil, "çekirdek + bambaşka bir userspace".', no: 'İpucu: çekirdek Linux. Ama glibc, systemd, bash, apt var mı? Userspace nereden geliyor?' },
+      { q: 'Android\'in C kütüphanesi neden glibc değil de Bionic\'tir?', opts: ['glibc Android\'de teknik olarak çalışmaz', 'Lisans (BSD), küçük boyut ve mobil odaklı tasarım', 'Bionic daha yeni ve daha hızlıdır, başka fark yok'], answer: 'Lisans (BSD), küçük boyut ve mobil odaklı tasarım',
+        ok: 'Doğru. BSD lisansı statik bağlamayı rahatlatır, küçük boyut Zygote\'un paylaştığı bellekte tasarruf sağlar, tasarım mobil ihtiyaçlara göredir. Bedeli: tam glibc uyumu yoktur.', no: 'İpucu: üç neden var ve biri hukuki (lisans).' },
+      { q: 'ART\'ın evrimi (Dalvik → ART → hibrit) özünde neyi değiştirdi?', opts: ['Bytecode\'u DEX\'ten JVM\'e çevirdi', 'Derlemenin ne zaman yapıldığını: çalışma anı JIT → kurulum AOT → profil güdümlü hibrit', 'Uygulamaları Java yerine C++\'a geçirdi'], answer: 'Derlemenin ne zaman yapıldığını: çalışma anı JIT → kurulum AOT → profil güdümlü hibrit',
+        ok: 'Doğru. Bytecode hep DEX kaldı; değişen, derlemenin zamanı oldu. Dalvik çalışırken JIT ederdi, ilk ART kurulumda tam AOT, modern ART ise sıcak metotları profille boşta AOT derler.', no: 'İpucu: DEX hep aynı kaldı. Değişen, kodun ne zaman yerel makine koduna derlendiği.' },
+      { q: 'Project Treble hangi ayrımı yaparak güncelleme sorununu hafifletti?', opts: ['ART\'ı framework\'ten ayırarak', 'Vendor (donanım) uygulamasını sistem (OS) framework\'ünden kararlı bir HAL arayüzüyle ayırarak', 'Çekirdeği kullanıcı alanından ayırarak'], answer: 'Vendor (donanım) uygulamasını sistem (OS) framework\'ünden kararlı bir HAL arayüzüyle ayırarak',
+        ok: 'Doğru. Treble (8.0) vendor kodunu ayrı bir bölüme taşıdı ve sistem ile vendor\'ı kararlı, sürümlü HAL arayüzleri (HIDL/AIDL) üzerinden konuşturdu; böylece sistem, vendor koduna dokunmadan güncellenebildi.', no: 'İpucu: üreticiye (vendor) özgü donanım kodu ile Google\'ın OS\'u arasındaki sınır.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 2', title: 'Bölümler ve dosya sistemleri', desc: 'A/B slot, dynamic partition ve APEX: Android diski nasıl böler ve günceller?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I, Bölüm 1' },
+    { href: 'https://developer.android.com/guide/platform', text: 'developer.android.com — Platform Architecture', note: 'katmanlı yığın (birincil)' },
     { href: 'https://source.android.com/docs/core/architecture', text: 'AOSP — Android mimarisi' },
-    { href: 'https://source.android.com/docs/core/architecture/hal', text: 'AOSP — HAL ve Treble' }
+    { href: 'https://source.android.com/docs/core/architecture/hal', text: 'AOSP — HAL ve Treble' },
+    { href: 'https://source.android.com/docs/core/architecture/kernel', text: 'AOSP — Android çekirdeği', note: 'GKI, androidizations' },
+    { href: 'https://source.android.com/docs/security/app-sandbox', text: 'AOSP — Application Sandbox', note: 'UID izolasyonu' },
+    { href: 'https://source.android.com/docs/security/features/selinux', text: 'AOSP — SELinux', note: 'zorunlu MAC' },
+    { href: 'https://source.android.com/docs/core/ota/modular-system', text: 'AOSP — Modular System / APEX', note: 'Mainline, Play system updates' },
+    { href: 'https://android.googlesource.com/platform/bionic/+/refs/heads/main/README.md', text: 'bionic/README.md', note: 'Android libc (kaynak)' },
+    { href: 'https://newandroidbook.com/', text: 'Levin — Android Internals', note: 'yığın ve evrim (paraphrase)' }
   ],
   pageTitle: 'Android Mimarisi'
 };

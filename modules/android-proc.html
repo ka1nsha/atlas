@@ -26,8 +26,17 @@
 .reg .rn { overflow-wrap: anywhere; } .reg .rp { color: var(--muted); }
 .reg .rt { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; }
 .reg .rt.sh { background: var(--warn-soft); color: var(--warn); } .reg .rt.pv { background: var(--track-soft); color: var(--track); }
+/* oom_score_adj öncelik şeridi (deepDive) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; flex: 1 1 118px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -36,7 +45,7 @@ var MODULE = {
   eyebrow: 'Modül 6 · Android · Süreç ve bellek',
   titleHTML: 'Bir uygulama aslında bir <code>Linux süreci</code>dir',
   lede: 'Android uygulaması kapağın altında sıradan bir Linux sürecidir: kendi PID\'si, kendi UID\'si ve /proc altında incelenebilen bir bellek haritası vardır. Bu modülde bir uygulamayı /proc üzerinden inceleyecek ve Android\'de en kritik bellek ölçüsü olan PSS\'in neden Zygote paylaşımıyla ilgili olduğunu göreceksin.',
-  meta: ['~15 dk', 'ön koşul: süreç, sanal bellek', 'bağlam: AOSP + Linux'],
+  meta: ['~30 dk', 'ön koşul: süreç, sanal bellek', 'bağlam: AOSP + Linux', 'derinlik: man + AOSP + kaynak + cihaz deneyi'],
   intuition: {
     paras: [
       'Android, Java framework\'ü ve ART ile üstte ne kadar farklı görünürse görünsün, her uygulama çekirdek gözünde bir Linux sürecidir. <code>ps</code> onu listeler, <code>/proc/PID</code> altında durumu okunur, kendi bellek alanı ve kimliği vardır. Güvenlik modelinin temeli de budur: her uygulamaya ayrı bir UID verilir, böylece biri diğerinin verisine Linux izinleriyle erişemez.',
@@ -150,52 +159,135 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: bir uygulamanın gerçek bellek ayak izi",
-    html: `<p class="lead">Android bir uygulamayı özel bir şey sanmak kolaydır, ama kernel için o sadece bir Linux process'tir: kendi UID'si vardır, <code>/proc/&lt;pid&gt;</code> altında görünür ve aynı araçlarla incelenir. İşin inceliği bellekte: Zygote'tan gelen paylaşım yüzünden "bu uygulama ne kadar RAM kullanıyor?" sorusunun tek bir doğru cevabı yoktur. PSS tam da bu yüzden icat edilmiştir.</p>
+    heading: "Derinlemesine: /proc, /sys ve bir uygulamanın bellek muhasebesi",
+    html: `<p class="lead">Android bir uygulamayı özel bir şey sanmak kolaydır, ama kernel için o sadece bir Linux process'tir: kendi UID'si vardır, <code>/proc/&lt;pid&gt;</code> altında görünür ve aynı araçlarla incelenir. Asıl incelik bellekte: Zygote'tan gelen dev paylaşım yüzünden "bu uygulama ne kadar RAM kullanıyor?" sorusunun tek bir doğru cevabı yoktur — PSS tam da bu yüzden vardır. Bu bölüm /proc arayüzünü, onu kısıtlayan sertleştirmeyi, PSS'in smaps'teki kaynağını, lmkd'nin PSI ile verdiği öldürme kararını ve App Freezer'ın cached uygulamaları nasıl dondurduğunu man sayfası, AOSP kaynağı ve source.android.com seviyesinde açar.</p>
 
-<h3>1. Uygulama = process</h3>
-<p>Her uygulama kendi UID'siyle (örn. <code>u0_a234</code>) çalışan bir process'tir; sandbox'ı bu UID kurar. <code>/proc/&lt;pid&gt;/status</code> UID'yi, thread sayısını ve <code>VmRSS</code>'i; <code>/proc/&lt;pid&gt;/maps</code> tüm memory mapping'leri (kod, native kütüphaneler <code>.so</code>, heap, stack) gösterir. Yani bir uygulamayı incelemek için özel Android aracı şart değil — Linux process araçları birebir geçerlidir.</p>
+<h3>1. /proc/&lt;pid&gt;: sürecin çekirdekteki şeffaf dizini</h3>
+<p>/proc gerçek bir disk dosya sistemi değildir; çekirdeğin o anki iç durumunu dosya gibi sunan bir sanal dosya sistemidir (procfs). Her çalışan süreç için <code>/proc/&lt;pid&gt;/</code> altında bir dizin açılır ve içindeki her "dosya" aslında okunduğu anda çekirdek tarafından üretilir. Bir Android uygulamasını incelemek için gereken hemen her şey buradadır:</p>
+<div class="deflist">
+<div><dt>status</dt><dd>Okunabilir özet: Uid/Gid, PPid (uygulamalarda Zygote), VmRSS/VmSize, Threads, SigQ. "Bu süreç kim, kaç thread'i var, ne kadar yerleşik belleği var" sorusunun hızlı cevabı.</dd></div>
+<div><dt>maps / smaps</dt><dd>Adres uzayının haritası: her satır bir VMA (sanal bellek bölgesi) — kod, <code>.so</code>, <code>.art</code>/<code>.dex</code>, heap, stack. <code>maps</code> yalnız aralık+izin verir; <code>smaps</code> her bölge için RSS/PSS/paylaşım kırılımını da ekler (bölüm 4). Kernel VM kavramları için [[linux-vm]].</dd></div>
+<div><dt>smaps_rollup</dt><dd>smaps'in tüm bölgelerinin tek seferde toplanmış hali: süreç başına tek PSS/RSS/USS. <code>dumpsys meminfo</code> bunu okur (bölüm 5).</dd></div>
+<div><dt>oom_score_adj</dt><dd>Yazılabilir: sürecin öldürülme önceliği (-1000..1000). AMS bunu süreç durumuna göre ayarlar, lmkd okur (bölüm 6-7).</dd></div>
+<div><dt>cmdline / fd / task</dt><dd><code>cmdline</code> süreç adı (uygulamada paket adı); <code>fd/</code> açık dosya tanıtıcıları; <code>task/</code> her thread için bir alt dizin (<code>/proc/&lt;pid&gt;/task/&lt;tid&gt;</code>).</dd></div>
+</div>
+<div class="manpage"><div class="ref">5 proc · /proc/[pid]</div><p class="orig">There is a numerical subdirectory for each running process; the subdirectory is named by the process ID. Each /proc/[pid] subdirectory contains the pseudo-files and directories described below.</p><p>man sayfası procfs'i "çalışan her süreç için PID adıyla bir sayısal alt dizin" olarak tanımlar. Android bu arayüzü aynen kullanır: özel bir Android aracı değil, aynı <code>cat /proc/&lt;pid&gt;/status</code> çalışır — tek fark, kimin hangi süreci okuyabildiğini kısıtlayan sertleştirmedir (bölüm 2).</p></div>
 
-<h3>2. Dört ölçü: VSS, RSS, PSS, USS</h3>
+<h3>2. procfs sertleştirme: hidepid, readproc ve SELinux</h3>
+<p>Masaüstü Linux'ta <code>/proc</code> çoğu alanı herkese açıktır; bir kullanıcı başka süreçlerin <code>cmdline</code>'ını ya da bellek haritasını görebilir. Android'de bu bir sızıntıdır: bir uygulama, başka uygulamaların ne yaptığını /proc'tan okuyamamalı. Üç katman bunu zorlar:</p>
+<div class="deflist">
+<div><dt>hidepid mount</dt><dd>Android <code>/proc</code>'u <code>hidepid=2,gid=3009</code> seçenekleriyle bağlar: bir süreç, kendisine ait olmayan <code>/proc/&lt;pid&gt;</code> dizinlerini <em>göremez bile</em> (dizin yokmuş gibi). İstisna, <code>gid=3009</code> (<code>AID_READPROC</code>) grubuna üye süreçlerdir.</dd></div>
+<div><dt>readproc grubu</dt><dd>Başkalarının /proc'unu okuması gereken sistem süreçleri (ör. system_server, <code>dumpsys</code>) <code>readproc</code> (gid 3009) grubuna konur. Zygote servis tanımındaki <code>group root readproc reserved_disk</code> satırı tam olarak budur ([[android-zygote]]). Sıradan uygulamalar bu grupta değildir.</dd></div>
+<div><dt>SELinux + ptrace_may_access</dt><dd>hidepid aşılsa bile, bir sürecin başka bir sürecin belleğini (smaps, maps ayrıntısı) okuması çekirdekte <code>ptrace_may_access()</code> kontrolünden ve SELinux politikasından geçer. <code>untrusted_app</code> domain'inin başka bir uygulamanın domain'ine erişim izni yoktur. Bu, UID ayrımının (DAC) üstüne konan zorunlu erişim kontrolüdür (MAC) — izolasyon modeli için [[android-sandbox]].</dd></div>
+</div>
+<p>Sonuç: bir uygulama kendi <code>/proc/self/*</code>'ını serbestçe okur ama komşu uygulamanın /proc'una ulaşamaz. Bu yüzden "Kendin dene" bölümündeki <code>adb shell</code> deneyleri, geniş readproc erişimi olan <code>shell</code> kullanıcısıyla çalışır; bir uygulamanın içinden aynı komutlar başkasının PID'ine çalışmaz.</p>
+<div class="manpage src-aosp"><div class="ref">system/core/rootdir/init.rc · mount proc hidepid=2</div><p>Android'in init betiği <code>/proc</code>'u <code>hidepid=2,gid=3009</code> ile mount eder; böylece süreçler yalnızca kendi /proc girişlerini görür, <code>readproc</code> (AID 3009) grubundakiler ise hepsini. Bu, /proc üzerinden süreç keşfini (process enumeration) sıradan uygulamalara kapatır. <em>Belirsizlik:</em> seçeneklerin tam metni ve geçerli olduğu Android sürümü cihaz/sürüme göre değişebilir; kesin değer için ilgili <code>init.rc</code> doğrulanmalı.</p></div>
+
+<h3>3. VSS, RSS, PSS, USS: dört soru, dört cevap</h3>
 <p>Bellek kullanımı tek sayı değildir çünkü sayfalar paylaşılabilir ve diske yazılı (file-backed) olabilir. Dört ayrı soruya dört ayrı cevap:</p>
 <div class="deflist">
-<div><dt>VSS</dt><dd>Virtual set size: process'in ayırdığı tüm virtual address space. Çoğu fiziksel belleğe hiç dokunmaz (reserve edilmiş ama kullanılmamış). Neredeyse hiç işe yaramaz, yanıltıcıdır.</dd></div>
-<div><dt>RSS</dt><dd>Resident set size: o an RAM'de olan sayfalar — ama shared pages'in TAMAMI bu process'e sayılır. İki uygulama aynı framework'ü paylaşsa bile her ikisinin RSS'i framework'ün tamamını içerir, yani toplam şişer.</dd></div>
-<div><dt>PSS</dt><dd>Proportional set size: private sayfalar tam, shared sayfalar paylaşan process sayısına bölünerek sayılır. Framework'ü 10 uygulama paylaşıyorsa, her birine framework'ün 1/10'u yazılır. Tüm process'lerin PSS'i toplanınca gerçek fiziksel kullanıma yaklaşır.</dd></div>
-<div><dt>USS</dt><dd>Unique set size: yalnızca bu process'e özel (private) sayfalar. "Bu uygulamayı kapatırsam ne kadar RAM geri gelir?" sorusunun cevabı budur.</dd></div>
+<div><dt>VSS</dt><dd>Virtual set size: sürecin ayırdığı tüm sanal adres alanı. Çoğu fiziksel belleğe hiç dokunmaz (reserve edilmiş ama kullanılmamış). Neredeyse hiç işe yaramaz, yanıltıcıdır.</dd></div>
+<div><dt>RSS</dt><dd>Resident set size: o an RAM'de olan sayfalar — ama paylaşılan sayfaların TAMAMI bu sürece sayılır. İki uygulama aynı framework'ü paylaşsa da her birinin RSS'i framework'ün tamamını içerir; toplam şişer.</dd></div>
+<div><dt>PSS</dt><dd>Proportional set size: private sayfalar tam, shared sayfalar paylaşan süreç sayısına bölünerek sayılır. Framework'ü 10 uygulama paylaşıyorsa her birine 1/10'u yazılır. Tüm süreçlerin PSS toplamı gerçek fiziksel kullanıma eşittir.</dd></div>
+<div><dt>USS</dt><dd>Unique set size: yalnız bu sürece özel (private) sayfalar. "Bu uygulamayı kapatırsam ne kadar RAM geri gelir?" sorusunun cevabı.</dd></div>
 </div>
-<div class="manpage"><div class="ref">5 proc_pid_smaps</div><p class="orig">Rss: the amount of the mapping that is currently resident in RAM.
-Pss: the process's proportional share of this mapping.</p><p>Kernel bu ayrımı <code>/proc/&lt;pid&gt;/smaps</code> dosyasında her mapping için ayrı ayrı verir; <code>Shared_Clean/Dirty</code> ve <code>Private_Clean/Dirty</code> satırları RSS'in paylaşımlı mı özel mi olduğunu söyler.</p></div>
+<p>Android'de PSS'in neden kritik olduğu doğrudan Zygote'tan gelir: her uygulama Zygote'tan fork edilir ve framework kodu/kaynakları copy-on-write ile paylaşılır ([[android-zygote]]). RSS'e bakarsan her uygulama framework'ün tamamını "kullanıyor" görünür; oysa o RAM tek kez vardır. PSS bu paylaşımı oransal böler.</p>
+<div class="manpage src-docs"><div class="ref">developer.android.com · memory overview — PSS</div><p class="orig">Android computes a value called the Proportional Set Size (PSS), which accounts for both dirty and clean pages that are shared with other processes—but only in an amount that's proportional to how many apps share that RAM.</p><p>Resmî tanım bunu net söyler: PSS, paylaşılan RAM'i kaç uygulamanın paylaştığına oranla sayar; doküman ayrıca bu toplamı "sistemin gördüğü fiziksel bellek ayak izi" olarak anlatır.</p></div>
 
-<h3>3. PSS neden Android'de kritik?</h3>
-<p>Çünkü Android bellek paylaşımını uç noktaya taşır: her uygulama Zygote'tan fork edilir ve framework kodu/kaynakları copy-on-write ile paylaşılır. RSS'e göre bakarsan her uygulama framework'ün tamamını "kullanıyor" görünür; oysa o RAM tek kez vardır. PSS, bu paylaşımı oransal dağıtarak dürüst bir fiziksel ayak izi (footprint) verir.</p>
-<div class="manpage src-docs"><div class="ref">android · memory</div><p class="orig">Android computes a value called the Proportional Set Size (PSS), which accounts for both dirty and clean pages that are shared with other processes—but only in an amount that's proportional to how many apps share that RAM.</p><p>Resmi tanım bunu net söylüyor: PSS, paylaşılan RAM'i kaç uygulamanın paylaştığına oranla sayar. Doküman ayrıca "bu toplam, sistemin senin fiziksel bellek ayak izin olarak gördüğü değerdir" der.</p></div>
-<div class="manpage src-docs"><div class="ref">android · zygote</div><p class="orig">This approach allows most of the RAM pages allocated for framework code and resources to be shared across all app processes.</p><p>Yani PSS olmadan toplam bellek yanlış hesaplanır: aynı framework sayfaları onlarca process'te tekrar tekrar sayılırdı.</p></div>
+<h3>4. smaps: PSS'in satır satır kaynağı</h3>
+<p>PSS sihir değildir; çekirdek onu <code>/proc/&lt;pid&gt;/smaps</code>'te her VMA için ayrı ayrı hesaplar. Bir bölgenin smaps bloğu şöyle satırlar taşır:</p>
+<div class="manpage"><div class="ref">5 proc_pid_smaps · alanlar</div><p class="orig">Rss:   the amount of the mapping that is currently resident in RAM.
+Pss:   the process's proportional share of this mapping.
+Shared_Clean / Shared_Dirty / Private_Clean / Private_Dirty
+Swap:  how much would-be-anonymous memory is also used, but out on swap.</p><p>Her bölge için RSS, paylaşımlı/özel ve temiz/kirli kırılımı verilir. PSS tam olarak şu kuraldan doğar: <strong>bir sayfa N süreç tarafından paylaşılıyorsa o sürece 1/N sayılır</strong>; private sayfalar 1/1. Bölgenin PSS'i = Private_(Clean+Dirty) + her paylaşımlı sayfanın payı.</p></div>
+<ul>
+<li><strong>Shared vs Private:</strong> bir sayfa birden çok süreçte eşliyse "shared"; yalnız bu süreçte ise "private". USS = Private_Clean + Private_Dirty.</li>
+<li><strong>Clean vs Dirty:</strong> clean file-backed sayfalar (kod, <code>.so</code>) baskı altında atılıp diskten yeniden okunabilir — ucuzdur. Dirty sayfalar (heap) atılamaz; ancak swap (ZRAM, bölüm 10) varsa sıkıştırılır. Bir uygulamanın dirty private belleği sistemin üzerindeki asıl yüktür.</li>
+<li><strong>SwapPss:</strong> ZRAM'e taşınmış sayfaların bile oransal payı ayrı sayılır; Android'in sıkıştırılmış takası PSS muhasebesinden kaçmaz.</li>
+</ul>
+<p>Her bölgeyi tek tek toplamak yerine <code>/proc/&lt;pid&gt;/smaps_rollup</code> aynı sayıları süreç için bir kerede verir — çok daha ucuzdur, bu yüzden araçlar onu tercih eder.</p>
+<div class="manpage src-code"><div class="ref">fs/proc/task_mmu.c — smaps_account / PSS_SHIFT</div><p>Çekirdek smaps sayılarını <code>smaps_account()</code> içinde üretir: bir sayfanın <code>page_mapcount()</code>'una bakar; 1 ise private, &gt;1 ise shared sayar ve PSS'e sayfayı mapcount'a bölerek ekler. Kesirli payları tam sayı aritmetiğinde tutabilmek için bir ölçek sabiti (<code>PSS_SHIFT</code>) kullanır. smaps_rollup aynı yürüyüşü tüm VMA'lar üzerinde toplar.</p></div>
 
-<h3>4. clean vs dirty: neyin geri alınabileceği</h3>
-<p>Bir sayfanın <strong>dirty</strong> (değiştirilmiş) mı <strong>clean</strong> (diskten okunan, değişmemiş) mı olduğu, baskı altında ne olacağını belirler. Clean file-backed sayfalar (kod, <code>.so</code>) gerektiğinde RAM'den atılıp sonra diskten tekrar okunabilir — ucuzdur. Dirty sayfalar (heap, değiştirilmiş veri) atılamaz; ancak swap varsa sıkıştırılır/yazılır. Bu yüzden uygulamanın dirty private belleği (USS'in çekirdeği) sistemin üzerindeki asıl yüktür.</p>
+<h3>5. dumpsys meminfo: PSS'i kategorilere ayırmak</h3>
+<p>Çekirdek smaps'i VMA adına göre etiketlemez; "bu 2 MB <code>.art</code> mı, Dalvik heap mi, native heap mi?" ayrımını Android'in çerçevesi yapar. <code>dumpsys meminfo &lt;pkg&gt;</code>, hedef sürecin smaps'ini okuyup her VMA'yı adına göre bir kategoriye koyar ve PSS'i o kategorilere böler:</p>
+<div class="deflist">
+<div><dt>Java Heap</dt><dd>Dalvik/ART yönetilen yığını ve <code>.art</code> (boot image) eşlemeleri — Zygote'tan paylaşılan kısmı burada görünür.</dd></div>
+<div><dt>Native Heap</dt><dd><code>malloc</code> ile ayrılan C/C++ belleği (Scudo/jemalloc arenaları).</dd></div>
+<div><dt>Code</dt><dd>Salt okunur, file-backed kod: <code>.so</code>, <code>.dex</code>/<code>.odex</code>/<code>.vdex</code>, <code>.oat</code>, <code>.apk</code>. Çoğu clean ve paylaşımlı; baskı altında geri alınabilir.</dd></div>
+<div><dt>Graphics / GL</dt><dd>EGL mtrack ve GL mtrack: GPU dokuları ve tamponları (çoğu dmabuf, bölüm 10).</dd></div>
+<div><dt>Stack · Private Other · System</dt><dd>Thread yığınları; sınıflandırılamayan özel bellek; ve paylaşımlı sistem payı.</dd></div>
+</div>
+<p>En alttaki <strong>TOTAL PSS</strong> satırı, Android'in o uygulamaya "yazdığı" fiziksel bellektir — lmkd ve geliştirici araçlarının temel aldığı sayı budur.</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/base · android_os_Debug.cpp — load_maps / Debug.MemoryInfo</div><p>Debug.getMemoryInfo yerel tarafta smaps'i okur, her eşlemeyi adına göre (dalvik, .so, .art, .dex, stack…) bir kovaya atar ve Pss/PrivateDirty/SharedDirty sütunlarını doldurur; ActivityThread bunu <code>dumpsys meminfo</code> için biçimler. Yani kategoriler çekirdekten değil, bu sınıflandırmadan gelir.</p></div>
+<div class="manpage src-book"><div class="ref">Levin — Android Internals (Vol. I), bellek ve /proc</div><p>Levin, Android'in bellek muhasebesini /proc/smaps üzerine kurduğunu ve PSS'i Zygote paylaşımı yüzünden "tek dürüst metrik" olarak kullandığını anlatır; <code>dumpsys meminfo</code>'yu bu ham veriyi insan-okur kategorilere çeviren bir görünüm olarak tarif eder. (Türkçe özet; kitaptan paraphrase.)</p></div>
 
-<h3>5. smaps_rollup, lmkd ve oom_score_adj</h3>
-<p>Her mapping'i tek tek toplamak yerine <code>/proc/&lt;pid&gt;/smaps_rollup</code> tüm process için tek seferde PSS/RSS/USS verir — <code>dumpsys meminfo</code> bunu kullanır. Bellek azaldığında <strong>lmkd</strong> (Low Memory Killer Daemon) devreye girer: her process'in <code>/proc/&lt;pid&gt;/oom_score_adj</code> değerine bakar (foreground uygulama düşük, arka plan/boş process yüksek skor) ve en harcanabilir olanı öldürür. PSS ve oom_score_adj birlikte, Android'in sınırlı RAM'de hangi uygulamayı hayatta tutacağına nasıl karar verdiğini anlatır.</p>`
+<h3>6. oom_score_adj: süreç durumunu önceliğe çevirmek</h3>
+<p>Bellek bittiğinde hangi uygulamanın öldürüleceğine bir sayı karar verir: her sürecin <code>/proc/&lt;pid&gt;/oom_score_adj</code> değeri (-1000..1000). Düşük = korunur, yüksek = harcanabilir. Bu değeri uygulama kendi koymaz; <strong>system_server içindeki ActivityManager (OomAdjuster)</strong>, uygulamanın bileşen durumuna göre sürekli günceller — bir Activity öne gelince düşer, arka plana düşüp cached olunca yükselir ([[android-app]] bileşen durumları). Kabaca bir bant:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">-1000</span><span class="nm">native/persistent</span></div>
+  <div class="bitcell k"><span class="r">0</span><span class="nm">foreground</span></div>
+  <div class="bitcell"><span class="r">100</span><span class="nm">visible</span></div>
+  <div class="bitcell"><span class="r">200</span><span class="nm">perceptible</span></div>
+  <div class="bitcell"><span class="r">500</span><span class="nm">service</span></div>
+  <div class="bitcell"><span class="r">600</span><span class="nm">home</span></div>
+  <div class="bitcell sec"><span class="r">900+</span><span class="nm">cached (ilk ölen)</span></div>
+  <span class="legend">mavi = korunur · kırmızı = baskı altında ilk öldürülen · değerler ProcessList sabitleridir, sürüme göre değişebilir</span>
+</div>
+<p>Böylece "önde gördüğün uygulama" (adj 0) ile "haftalardır açmadığın, bellekte duran uygulama" (adj 900+) arasında net bir öncelik sırası oluşur. lmkd bu sayıya bakarak en yüksek adj'li (en harcanabilir) süreci seçer.</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/base · ProcessList.java — *_ADJ sabitleri</div><p>ProcessList, <code>FOREGROUND_APP_ADJ=0</code>, <code>VISIBLE_APP_ADJ=100</code>, <code>PERCEPTIBLE_APP_ADJ=200</code>, <code>SERVICE_ADJ</code>, <code>HOME_APP_ADJ</code>, <code>CACHED_APP_MIN_ADJ=900</code> gibi sabitleri tanımlar; OomAdjuster süreç durumunu bu değerlerden birine eşleyip <code>/proc/&lt;pid&gt;/oom_score_adj</code>'e yazar. (Kesin sayılar Android sürümüne göre değişebilir.)</p></div>
+
+<h3>7. lmkd: PSI tabanlı kullanıcı-alanı low memory killer</h3>
+<p>Eski Android'de belleği çekirdek içindeki <code>lowmemorykiller</code> sürücüsü boşaltırdı. Modern Android bunu kullanıcı alanına taşıdı: <strong>lmkd</strong> (Low Memory Killer Daemon). Sebebi, çekirdek içi sürücünün serbest-bellek eşiklerine bakmasının yanıltıcı olmasıydı — Android'de "boş" RAM azdır çünkü önbellek ve cached uygulamalar onu doldurur; önemli olan belleğin ne kadar <em>baskı</em> altında olduğudur. lmkd bu baskıyı <strong>PSI</strong> (bölüm 8) ile ölçer.</p>
+<p>Karar zinciri şöyledir: PSI bir baskı eşiğini aşınca lmkd uyanır, izlediği süreçlerin <code>oom_score_adj</code> tablosuna bakar, en yüksek adj'li süreci (gerekirse aralarından en çok RSS'li olanı) seçer ve <code>SIGKILL</code> ile öldürür; serbest kalan sayfalar baskıyı düşürür. adj tablosu /proc'u sürekli taramakla değil, AMS'in lmkd'ye soket üzerinden gönderdiği güncellemelerle tutulur.</p>
+<div class="manpage src-docs"><div class="ref">source.android.com/docs/core/perf/lmkd — Low Memory Killer Daemon</div><p>AOSP belgesi lmkd'yi, çekirdek içi lowmemorykiller yerine geçen, bellek baskısını izleyip oom_score_adj'e göre süreç öldüren kullanıcı-alanı daemon'u olarak tanımlar; modern mod PSI (Pressure Stall Information) sinyallerini kullanır. Hangi önceliklerin öldürüleceği cihazın bellek durumuna göre uyarlanır.</p></div>
+
+<h3>8. PSI: bellek baskısını saymak</h3>
+<p>PSI (Pressure Stall Information), görevlerin kaynak beklerken ne kadar zaman kaybettiğini yüzde olarak verir. Bellek için <code>/proc/pressure/memory</code> iki satır taşır: <code>some</code> (en az bir görev bellek yüzünden bekliyor) ve <code>full</code> (tüm görevler takıldı, iş ilerlemiyor), her biri <code>avg10/avg60/avg300</code> pencereleriyle. <code>full</code> yükselmesi "sistem bellek için gerçekten çırpınıyor" demektir.</p>
+<p>lmkd, serbest belleği yoklamak (polling) yerine çekirdeğe PSI tetikleyicileri kaydeder ("son 1 sn'de 70 ms full stall olursa beni uyandır") ve <code>epoll</code> ile uyur. Böylece boşta CPU harcamaz ama baskı gelir gelmez milisaniyeler içinde uyanıp öldürme kararını verir.</p>
+<div class="manpage src-code"><div class="ref">Documentation/accounting/psi.rst — pressure stall information</div><p>Çekirdek belgesi PSI'yi "kaynak darlığı yüzünden kaybedilen iş zamanı"nı ölçen metrik olarak tanımlar; <code>some</code>/<code>full</code> ayrımını ve bir uygulamanın <code>/proc/pressure/memory</code>'ye yazarak eşik tetikleyicisi kurup <code>poll()</code> ile uyuyabilmesini anlatır. lmkd tam bu tetikleyici arayüzünü kullanır.</p></div>
+
+<h3>9. cgroup ve App Freezer: cached uygulamaları dondurmak</h3>
+<p>Android süreçleri cgroup'larla gruplar: <code>cpu</code>/<code>cpuset</code> (öne gelen uygulamaya büyük çekirdekler, arka plana küçük), <code>memory</code> ve <code>freezer</code>. Bunlar namespace'lerle birlikte Linux'un süreç gruplama altyapısının Android'e uyarlanmış halidir ([[linux-namespaces]]).</p>
+<p><strong>App Freezer</strong> (Android 12+) bunların en görünür kullanımıdır: öldürmek yerine, cached bir uygulamayı cgroup v2 freezer ile <em>dondurur</em>. İlgili cgroup'un <code>cgroup.freeze</code> dosyasına <code>1</code> yazılınca gruptaki tüm thread'ler çalışmaz duruma geçer (CPU harcamazlar) ama bellekleri RAM'de durur. Uygulama tekrar öne gelince <code>0</code> yazılıp anında çözülür. Kazanç: cached uygulamalar artık arka planda CPU/pil yakmaz ve wakeup üretmez; öldürülmeden "duraklatılmış" kalırlar.</p>
+<div class="manpage src-docs"><div class="ref">source.android.com/docs/core/perf/cached-apps-freezer — App Freezer</div><p>AOSP belgesi, cached uygulamaların cgroup v2 freezer denetleyicisiyle dondurulduğunu açıklar: <code>cgroup.freeze</code>'e yazarak sürecin tüm thread'leri askıya alınır, böylece arka plandaki cached uygulamaların CPU ve pil etkisi sıfıra iner. Freezer öldürmeye bir alternatiftir; bellek baskısı artarsa lmkd yine devreye girer.</p></div>
+
+<h3>10. /sys, ZRAM ve dmabuf: sysfs ve çekirdek belleği</h3>
+<p>procfs süreçleri sunarken, <strong>sysfs</strong> (<code>/sys</code>) çekirdeğin aygıt ve sürücü modelini sunar: güç durumu, termal bölgeler, CPU frekansları, bataryalar. Güç yönetimi (wakelock, suspend, cpufreq) büyük ölçüde <code>/sys</code> üzerinden okunup yazılır ([[android-power]]); App Freezer'ın <code>cgroup.freeze</code> dosyası da <code>/sys/fs/cgroup</code> altındadır.</p>
+<p>Android'in bellek baskısını hafifleten iki çekirdek mekanizması daha /proc ve /sys'te görünür:</p>
+<ul>
+<li><strong>ZRAM:</strong> Android disk takası yerine RAM içinde <em>sıkıştırılmış</em> bir takas alanı kullanır (zram blok aygıtı). Dirty anonim sayfalar diske değil, sıkıştırılıp yine RAM'de daha küçük yer kaplayacak şekilde "takas edilir". Bu, bellek baskısını erteler; etkisi <code>/proc/meminfo</code>'daki <code>SwapTotal/SwapFree</code> ve smaps'teki SwapPss'te görünür.</li>
+<li><strong>dmabuf heaps (eski adıyla ION):</strong> GPU, kamera ve video kod çözücüler gibi donanımların paylaşabileceği tamponlar <code>/dev/dma_heap</code> üzerinden ayrılır. Bu bellek çoğu zaman bir sürecin Java/native heap'inde <em>görünmez</em>; <code>dumpsys meminfo</code>'nun Graphics/GL kategorileri ve ayrı <code>dmabuf</code> sayaçları onu yakalamaya çalışır. <em>Belirsizlik:</em> dmabuf belleğinin PSS'e tam olarak nasıl yansıdığı sürücü ve Android sürümüne göre değişir; kesin muhasebe için cihazın <code>dumpsys meminfo</code> çıktısı esas alınmalı.</li>
+</ul>
+<p><code>/proc/meminfo</code> tüm bu tablonun sistem geneli özetidir: <code>MemFree</code>, <code>MemAvailable</code>, <code>Cached</code>, <code>SwapCached</code>, <code>Shmem</code>, <code>Slab</code>. Android'de "boş bellek" (<code>MemFree</code>) neredeyse hiç önemli değildir; önemli olan <code>MemAvailable</code> ve PSI'nin gösterdiği baskıdır — çünkü RAM zaten önbellek ve cached uygulamalarla doludur, bu tasarım gereğidir.</p>`
   },
   underHood: {
-    html: '<p class="prose">Bu dört ölçü tek bir soruya farklı cevaplardır: "bu süreç ne kadar bellek kullanıyor?" Paylaşım olduğu için tek bir doğru sayı yoktur; hangisini istediğin, soruya bağlıdır.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Ölçü</th><th>Anlamı</th><th>Ne zaman bakılır</th></tr></thead><tbody>' +
-      '<tr><td><b>VSS</b><br><span class="mono" style="font-size:11px">virtual set size</span></td><td>Ayrılan tüm sanal adres alanı; çoğu fiziksel belleğe dokunmaz</td><td>Neredeyse hiç; yanıltıcıdır</td></tr>' +
-      '<tr><td><b>RSS</b><br><span class="mono" style="font-size:11px">resident set size</span></td><td>RAM\'de bulunan sayfalar; paylaşılanları tam sayar</td><td>Kaba bakış; toplamı gerçeği aşar</td></tr>' +
-      '<tr><td><b>PSS</b><br><span class="mono" style="font-size:11px">proportional set size</span></td><td>Paylaşılan sayfaları paylaşan süreç sayısına böler</td><td>Android\'in tercihi; toplamı gerçek RAM\'e eşit</td></tr>' +
-      '<tr><td><b>USS</b><br><span class="mono" style="font-size:11px">unique set size</span></td><td>Yalnız bu sürece ait, paylaşılmayan bellek</td><td>Uygulamayı kapatınca kazanılacak miktar</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Çekirdek bu sayıları <code>/proc/PID/smaps</code> içindeki her bölge için ayrı ayrı tutar; <code>smaps_rollup</code> hepsini toplar. lmkd (low memory killer daemon) bir uygulamayı öldürmeye karar verirken bu bellek baskısına ve uygulamanın önceliğine (oom_score_adj) bakar — bu, Modül 8\'in konusu.</p>'
+    heading: "Kaputun altında: lmkd bir uygulamayı öldürmeye nasıl karar verir?",
+    html: '<p class="prose">Belleği boşaltma kararı tek bir yerde verilmez; sorumluluk üç katmana dağılır: <strong>AMS</strong> (hangi süreç ne kadar değerli — oom_score_adj\'i o yazar), <strong>çekirdek PSI</strong> (bellek gerçekten baskı altında mı — onu o ölçer) ve <strong>lmkd</strong> (kimi, ne zaman öldüreceğine o karar verir). Bir uygulama arka plana düşüp cached olduktan sonra, baskı anında öldürülene kadarki yol:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AMS · OomAdjuster</span><span class="where">system_server · frameworks/base</span><p>Uygulama bileşen durumu değiştikçe (foreground → cached) <code>oom_score_adj</code>\'i yeniden hesaplar: cached süreçlere 900+ gibi yüksek (harcanabilir) bir değer verir. Bu değeri hem <code>/proc/&lt;pid&gt;/oom_score_adj</code>\'e yazar hem de lmkd\'ye soket üzerinden bildirir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PSI accounting</span><span class="where">Linux kernel · kernel/sched/psi.c</span><p>Çekirdek, görevlerin bellek beklerken kaybettiği zamanı sürekli sayar ve <code>/proc/pressure/memory</code>\'de <code>some</code>/<code>full</code> olarak yayınlar. Kayıtlı bir eşik aşılınca (ör. 1 sn\'de 70 ms full stall) tetikleyici ateşlenir.</p></div></li>' +
+      '<li class="boundary"><div>epoll sınırı · çekirdek → kullanıcı alanı (lmkd uyanır)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">lmkd · mp_event_psi()</span><span class="where">system/memory/lmkd</span><p>PSI tetikleyicisi lmkd\'yi <code>epoll</code>\'den uyandırır. lmkd baskının derecesine (some vs full, hangi eşik) göre öldürmesi gereken bir hedef <code>oom_score_adj</code> taban değeri belirler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kurban seçimi</span><span class="where">lmkd · süreç tablosu</span><p>AMS\'ten gelen güncellemelerle tuttuğu tabloda, eşiğin üstündeki en yüksek <code>oom_score_adj</code>\'li süreci seçer; eşitlikte en çok RSS kullananı tercih eder (en çok bellek, en az değer).</p></div></li>' +
+      '<li class="boundary"><div>sistem çağrısı sınırı · lmkd → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kill(pid, SIGKILL)</span><span class="where">Linux kernel</span><p>Çekirdek süreci sonlandırır, sayfa tablolarını ve anonim sayfalarını geri alır (CoW ile paylaşılan framework sayfaları diğer süreçlerde kalır). Serbest kalan RAM, PSI baskısını düşürür; döngü yatışana kadar sürer.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">İki ayrıntı önemli: (1) lmkd belleği yoklamaz, PSI ile uyandırılır — boşta CPU yakmaz, baskı gelir gelmez milisaniyeler içinde iş görür. (2) Öldürmeden önce bir ara durak vardır: cached uygulama zaten App Freezer ile dondurulmuş olabilir ([[linux-namespaces]] cgroup freezer\'ı), yani lmkd devreye girene dek o uygulama CPU/pil harcamadan beklemektedir.</p>'
   },
   tryIt: {
     items: [
       { h3: '1. Kendi sürecini /proc\'tan incele (gerçek)', p: 'Android uygulaması da tam olarak bu arayüzü kullanır. Aşağıdaki çıktı bu ortamda gerçek üretildi: RSS ile PSS arasındaki fark, paylaşılan kütüphane sayfalarından (libc) geliyor.',
         shells: [{ label: 'terminal · gerçek çıktı', copy: 'cat /proc/self/smaps_rollup', pre: '<span class="c">$</span> cat /proc/self/status | grep -E \'Vm|Rss|Threads|Uid\'\nUid:\t0\t0\t0\t0\nThreads:\t1\nVmSize:\t    3700 kB\nVmRSS:\t    1968 kB\n\n<span class="c">$</span> cat /proc/self/smaps_rollup\nRss:                1956 kB\n<span class="y">Pss:                 649 kB</span>   <span class="c"># paylaşım bölündü</span>\nShared_Clean:       1548 kB\nPrivate_Clean:       240 kB\nPrivate_Dirty:       168 kB   <span class="c"># USS ≈ 408 kB</span>' }] },
-      { h3: '2. Uygulamanın bellek dökümü', p: 'Android\'de bir uygulamanın ayrıntılı bellek dökümü; Dalvik, .so ve .art için paylaşılan/özel sütunlarına bak.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell dumpsys meminfo com.ornek.app', pre: '<span class="c">$</span> adb shell dumpsys meminfo com.ornek.app\n<span class="c"># TOTAL PSS satırı Android\'in uygulamaya yazdığı bellektir</span>' }] },
-      { h3: '3. UID kum havuzunu gör', p: 'Her uygulamanın ayrı UID\'si, Linux dosya izinleriyle zorlanan izolasyonun temelidir.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell ps -A -o PID,USER,NAME | grep com.', pre: '<span class="c">$</span> adb shell ps -A -o PID,USER,NAME | grep com.\n 4120 u0_a234 com.ornek.app\n 4377 u0_a088 com.android.settings   <span class="c"># farklı UID</span>' }] }
+      { h3: '2. Önceliği oku: foreground vs cached oom_score_adj', p: 'Cihaz deneyi (adb · shell kullanıcısı). Aynı uygulamayı önce açıkken, sonra arka plana atıp bekledikten sonra oku: AMS değeri düşükten (0, korunur) yükseğe (900+, ilk ölen) çevirir. Bu, lmkd\'nin kimi öldüreceğini belirleyen sayıdır.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell cat /proc/$(pidof com.ornek.app)/oom_score_adj', pre: '<span class="c">$</span> adb shell cat /proc/$(pidof com.ornek.app)/oom_score_adj\n0      <span class="c"># uygulama önde (foreground) → korunur</span>\n<span class="c"># ... uygulamayı arka plana al, biraz bekle ...</span>\n<span class="c">$</span> adb shell cat /proc/$(pidof com.ornek.app)/oom_score_adj\n920    <span class="c"># cached → baskı altında ilk öldürülecekler arasında</span>' }] },
+      { h3: '3. Bellek dökümünü kategorilere ayır (dumpsys meminfo)', p: 'Cihaz deneyi (adb). dumpsys meminfo, sürecin smaps\'ini okuyup PSS\'i Java/Native/Code/Graphics kategorilerine böler. Dalvik/.art/.so satırlarındaki paylaşılan sütun Zygote mirasıdır; en alttaki TOTAL PSS Android\'in uygulamaya yazdığı sayıdır.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell dumpsys meminfo com.ornek.app', pre: '<span class="c">$</span> adb shell dumpsys meminfo com.ornek.app\n<span class="c">                   Pss  Private  Private   Swap</span>\n<span class="c">                 Total    Dirty    Clean  Dirty</span>\n  Java Heap:      12480     12032        0   1840\n  Native Heap:     8960      8900        0    120\n  Code:           18220       120    16400      0   <span class="c"># çoğu paylaşımlı/clean</span>\n  Graphics:        9600      9600        0      0\n  <span class="y">TOTAL PSS:      61240</span>                         <span class="c"># Android\'in yazdığı bellek</span>' }] },
+      { h3: '4. Süreç özetini tek seferde al (smaps_rollup)', p: 'Cihaz deneyi (adb). smaps_rollup, tüm bölgeleri gezmeden sürecin PSS/RSS/USS özetini verir — dumpsys meminfo\'nun ham kaynağı. Rss ile Pss farkı, paylaşılan framework sayfalarından gelir.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell cat /proc/$(pidof com.ornek.app)/smaps_rollup', pre: '<span class="c">$</span> adb shell cat /proc/$(pidof com.ornek.app)/smaps_rollup\nRss:              148320 kB\n<span class="y">Pss:               61240 kB</span>   <span class="c"># paylaşım bölündü (Zygote)</span>\nShared_Clean:      72100 kB\nShared_Dirty:      14880 kB\nPrivate_Clean:     16520 kB\nPrivate_Dirty:     44820 kB   <span class="c"># USS ≈ 61340 kB</span>\nSwapPss:            1980 kB   <span class="c"># ZRAM payı</span>' }] },
+      { h3: '5. App Freezer durumunu gör (cgroup.freeze)', p: 'Cihaz deneyi (adb · Android 12+, root/userdebug gerekebilir). Cached bir uygulama cgroup v2 freezer ile dondurulmuş olabilir: cgroup.freeze = 1 ise tüm thread\'leri askıdadır, CPU harcamaz. Öne gelince 0\'a döner.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell cat /sys/fs/cgroup/.../uid_10234/pid_4120/cgroup.freeze', pre: '<span class="c">$</span> adb shell cat /sys/fs/cgroup/.../uid_10234/pid_4120/cgroup.freeze\n1      <span class="c"># dondurulmuş: cached, thread\'ler askıda, CPU/pil harcamıyor</span>\n<span class="c"># yol ve değer cihaz/sürüme göre değişir; frozen durumu cgroup.events\'te de görünür</span>' }] },
+      { h3: '6. Bellek baskısını oku (PSI)', p: 'Cihaz deneyi (adb). lmkd\'nin kararını tetikleyen sinyal burada: /proc/pressure/memory. some = en az bir görev bekliyor, full = tüm sistem takıldı. full yükseldikçe lmkd daha düşük adj\'li süreçleri bile öldürmeye başlar.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell cat /proc/pressure/memory', pre: '<span class="c">$</span> adb shell cat /proc/pressure/memory\nsome avg10=0.42 avg60=0.18 avg300=0.05 total=123456789\nfull avg10=0.11 avg60=0.04 avg300=0.01 total=45678901\n<span class="c"># avg10/60/300 = son 10/60/300 sn ortalaması (% stall)</span>' }] }
     ]
   },
   quiz: {
@@ -204,16 +296,22 @@ Pss: the process's proportional share of this mapping.</p><p>Kernel bu ayrımı 
         ok: 'Doğru. PSS paylaşılan sayfaları süreçler arasında böldüğü için toplamı çift saymaz ve gerçek fiziksel RAM kullanımına eşit olur.', no: 'İpucu: RSS paylaşılan libart\'ı her uygulamada tam sayar, toplam şişer. Hangisi payını böler?' },
       { q: 'Bir uygulamanın PSS\'i RSS\'inden neden küçüktür?', opts: ['Ölçüm hatası', 'Zygote\'tan paylaşılan sayfalar paya bölünür', 'VSS sayılmaz'], answer: 'Zygote\'tan paylaşılan sayfalar paya bölünür',
         ok: 'Doğru. libart ve framework sayfaları Zygote fork\'uyla onlarca uygulamada ortaktır; RSS bunları tam, PSS ise 1/N olarak sayar.', no: 'İpucu: fark, diğer uygulamalarla ORTAK olan sayfalardan gelir. Bu sayfalar nereden?' },
-      { q: 'Android uygulamalarını birbirinden yalıtan temel mekanizma nedir?', opts: ['Her uygulamaya ayrı UID', 'Ayrı CPU çekirdeği', 'Şifreleme'], answer: 'Her uygulamaya ayrı UID',
-        ok: 'Doğru. Her uygulama kendi UID\'siyle çalışır; Linux dosya izinleri biri diğerinin verisine erişmesini engeller. Kum havuzunun (sandbox) temeli budur.', no: 'İpucu: /proc/PID/status\'taki bir alan. Linux izinleri neye göre çalışır?' }
+      { q: 'Bellek baskısında lmkd hangi süreci önce öldürür?', opts: ['En yüksek oom_score_adj değerine sahip olanı (cached)', 'En düşük PID\'li süreci', 'Foreground uygulamayı'], answer: 'En yüksek oom_score_adj değerine sahip olanı (cached)',
+        ok: 'Doğru. AMS cached süreçlere yüksek (900+) oom_score_adj verir; lmkd en yüksek adj\'li (en harcanabilir) süreci seçer, eşitlikte en çok RSS kullananı. Foreground (adj 0) en son ölür.', no: 'İpucu: düşük adj = korunur, yüksek adj = harcanabilir. Cached uygulamanın adj\'i nedir?' },
+      { q: 'Bir uygulama neden başka bir uygulamanın /proc/&lt;pid&gt;/smaps\'ini serbestçe okuyamaz?', opts: ['/proc Android\'de yoktur', 'hidepid mount + SELinux + ptrace_may_access birlikte engeller', 'smaps yalnızca root tarafından yazılır'], answer: 'hidepid mount + SELinux + ptrace_may_access birlikte engeller',
+        ok: 'Doğru. /proc hidepid=2 ile bağlanır (readproc grubu dışındakiler başka PID\'leri görmez), SELinux domain\'ler arası erişimi reddeder ve çekirdek ptrace_may_access ile başkasının belleğini okumayı kısıtlar. adb shell\'in readproc erişimi vardır, sıradan uygulamanın yoktur.', no: 'İpucu: tek bir mekanizma değil; mount seçeneği + MAC + çekirdek kontrolü üst üste biner.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 7', title: 'Loglama ve izleme', desc: 'logd, statsd, ptrace ve eBPF ile bir uygulamanın davranışı nasıl gözlemlenir?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I, Bölüm 11' },
-    { href: 'https://man7.org/linux/man-pages/man5/proc.5.html', text: 'man 5 proc', note: '/proc arayüzü' },
-    { href: 'https://developer.android.com/topic/performance/memory-overview', text: 'Android — Bellek genel bakış', note: 'PSS/USS' },
-    { href: 'https://source.android.com/docs/core/perf/lmkd', text: 'AOSP — lmkd' }
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I; bellek ve /proc (paraphrase)' },
+    { href: 'https://man7.org/linux/man-pages/man5/proc.5.html', text: 'man 5 proc', note: '/proc/[pid] arayüzü' },
+    { href: 'https://man7.org/linux/man-pages/man5/proc_pid_smaps.5.html', text: 'man 5 proc_pid_smaps', note: 'smaps / Pss alanları' },
+    { href: 'https://developer.android.com/topic/performance/memory-overview', text: 'Android — Bellek genel bakış', note: 'PSS/USS (birincil)' },
+    { href: 'https://source.android.com/docs/core/perf/lmkd', text: 'AOSP — lmkd', note: 'PSI tabanlı low memory killer' },
+    { href: 'https://source.android.com/docs/core/perf/cached-apps-freezer', text: 'AOSP — cached apps freezer', note: 'cgroup v2 App Freezer' },
+    { href: 'https://docs.kernel.org/accounting/psi.html', text: 'Kernel docs — PSI', note: '/proc/pressure/memory' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/am/ProcessList.java', text: 'ProcessList.java', note: 'oom_score_adj (*_ADJ) sabitleri' }
   ],
   pageTitle: 'Linux Gözüyle Uygulama'
 };

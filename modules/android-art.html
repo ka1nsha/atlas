@@ -18,8 +18,18 @@
 .mstate .ms { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; background: var(--surface); }
 .mstate .ms.on { border-color: var(--track); background: var(--track-soft); color: var(--track); font-weight: 700; }
 @media (prefers-reduced-motion: reduce) { .hot .fill { transition: none; } }
+/* derleme filtresi spektrumu + artefakt şeridi (bit şeridi biçemi) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.warn { border-color: var(--warn); } .bitcell.warn .nm { color: var(--warn); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -27,8 +37,9 @@ var MODULE = {
   crumbs: 'android › art › modül 13',
   eyebrow: 'Modül 13 · Android · Çalışma zamanı',
   titleHTML: '<code>ART</code>: bytecode nasıl makine koduna dönüşür?',
-  lede: 'Android uygulamaları DEX bytecode olarak paketlenir ama CPU bunu doğrudan çalıştıramaz. ART (Android Runtime) aynı metodu önce yorumlar, ısındıkça JIT ile derler, boştayken de AOT ile kalıcı makine koduna çevirir. Bu modülde bir metodun bu üç aşamadan geçişini izleyeceksin.',
-  meta: ['~18 dk', 'ön koşul: DEX, süreç kavramı', 'bağlam: AOSP ART'],
+  lede: 'Android uygulamaları DEX bytecode olarak paketlenir ama CPU bunu doğrudan çalıştıramaz. ART (Android Runtime) aynı metodu önce yorumlar, ısındıkça JIT ile derler, boştayken de profil güdümlü AOT ile kalıcı makine koduna çevirir. Bu modül önce bu üç modun birlikte nasıl çalıştığını gösterir, sonra dex2oat artefaktlarından (OAT/VDEX/ART) boot image\'e, yönetilen heap\'in eşzamanlı kopyalayan çöp toplayıcısından ArtMethod ve JNI köprüsüne, ART\'ın bir APEX (Mainline) modülü olmasına kadar AOSP kaynağı seviyesinde iner.',
+  meta: ['~34 dk', 'ön koşul: DEX, süreç, sanal bellek', 'bağlam: AOSP ART · com.android.art', 'derinlik: AOSP kaynağı + docs + cihaz deneyi'],
+  ethic: 'Buradaki güvenlik tartışması (JIT code cache üzerindeki W^X gerilimi, DEX doğrulama, hidden-API) yalnızca <strong>kavram düzeyindedir</strong>: çalışır bir sömürü, kod enjeksiyon zinciri veya atlatma reçetesi verilmez. Amaç, ART\'ın savunmalarının (doğrulama, W^X, APEX imzası) neyi neden yaptığını anlamaktır. <code>adb</code> deneyleri zararsız gözlemdir ve kendi cihazında çalışır.',
   intuition: {
     paras: [
       'İlk Android sürümlerinde Dalvik vardı: her açılışta JIT (anında derleme / just-in-time) ile çalışırdı, hızlı kurardı ama her seferinde yeniden derlerdi. ART bunu değiştirdi: kurulumda veya boşta AOT (önceden derleme / ahead-of-time) ile makine kodu üretip diske yazar, böylece sonraki açılışlar hızlı olur.',
@@ -95,59 +106,116 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: interpreter, JIT ve AOT",
-    html: `<p class="lead">ART, aynı DEX bytecode'u üç farklı şekilde çalıştırabilir ve aralarında dinamik olarak geçiş yapar: yavaş ama anında başlayan interpreter, ısınan metodları derleyen JIT, ve kuruluma/boşta zamana yayılan AOT. Amaç, hem hızlı uygulama başlangıcı hem düşük bellek hem de sıcak kodda native hız elde etmektir. Bu bölüm AOSP belgelerine dayanır.</p>
+    heading: "Derinlemesine: ART'ın içinde yürütme, derleme ve bellek",
+    html: `<p class="lead">Lab, bir metodun üç modda yaşamını (yorumla → JIT → AOT) sadeleştirir. Asıl ayrıntı başka yerlerde saklı: Dalvik'ten ART'a geçişin neden yapıldığı; üç modun bir profille nasıl birbirine bağlandığı; dex2oat'ın ürettiği artefaktların (OAT/VDEX/CDEX/ART) ne tuttuğu; Zygote'a eşlenen boot image; yönetilen heap'i taşıyarak toplayan eşzamanlı GC; ArtMethod ve class linker'ın dağıtım (dispatch) makinesi; JNI köprüsünün neden kırılgan olduğu; ve ART'ın artık güncellenebilir bir APEX modülü olması. Bu bölüm bu katmanı AOSP belgeleri (source.android.com), ART kaynağı (cs.android.com: <code>art/</code>) ve Levin'in <em>Android Internals</em> çerçevesine dayanarak açar. ART hızlı değiştiği için bazı eşik, dizin ve sürüm ayrıntıları derlemeye bağlıdır; bunları olduğu yerde işaretliyoruz.</p>
 
-<h3>1. Üç çalıştırma modu</h3>
-<p>Bir metod ilk çağrıldığında ART onu <strong>interpreter</strong> ile çalıştırır — derleme yok, anında başlar, ama her bytecode tek tek yorumlandığı için yavaştır. Bir metod yeterince sık çalışırsa (hot method olursa) <strong>JIT</strong> (just-in-time) devreye girer ve o metodu çalışma anında native kod'a derleyip code cache'e koyar. Sonraki çağrılar doğrudan bu derlenmiş kodu kullanır.</p>
-<div class="manpage src-aosp"><div class="ref">runtime · jit</div><p class="orig">JIT makes use of runtime type information, can do better inlining, and makes on stack replacement (OSR) compilation possible.</p><p>JIT'in avantajı, çalışma anındaki gerçek tip bilgisini görebilmesidir: hangi dalın sık geçildiğini, hangi nesnenin hangi tipte olduğunu bildiği için AOT'tan daha iyi inlining yapabilir. OSR (on-stack replacement) sayesinde, uzun süren bir döngünün ortasında bile metodun yorumlanan sürümünden derlenmiş sürümüne geçebilir.</p></div>
-<p>Bir metod hem JIT hem AOT koduna sahip olabilir (örneğin tekrarlı de-optimization'lar yüzünden); bu durumda hangisinin kullanılacağı bellidir.</p>
-<div class="manpage src-aosp"><div class="ref">runtime · jit</div><p class="orig">If both JIT and AOT code exists (e.g. due to repeated de-optimizations), the JITed code is preferred.</p><p>JIT kodu çalışma anındaki bilgiyle üretildiği için AOT koduna tercih edilir — AOT daha önce, daha az bilgiyle derlenmiştir.</p></div>
+<h3>1. Dalvik'ten ART'a: üç tasarımın evrimi</h3>
+<p>Android'in ilk yıllarında çalışma zamanı <strong>Dalvik</strong>'ti: DEX bytecode'u yorumlayan, yazmaç-tabanlı (register-based) bir sanal makine ([[android-dex]]). Android 2.2'den itibaren Dalvik bir <strong>trace-based JIT</strong> kazandı — sık geçilen kod yollarını (trace) çalışma anında derliyordu — ama kalıcı makine kodu diske yazılmıyordu: her açılışta ısınma baştan başlıyordu. Android 5.0 (Lollipop) ile Dalvik'in yerini <strong>ART</strong> aldı ve model tersine döndü: <strong>kurulumda tam AOT</strong>. Her uygulama <code>dex2oat</code> ile baştan sona native koda derleniyor, açılış hızlı oluyordu — ama kurulum yavaştı, OTA güncellemesi tüm uygulamaları yeniden derlediği için saatler sürebiliyordu ve OAT dosyaları depolamayı şişiriyordu.</p>
+<p>Android 7.0 (Nougat) bu iki ucu birleştiren bugünkü <strong>melez (hybrid)</strong> modeli getirdi: interpreter + JIT + <strong>profil güdümlü AOT</strong>. Artık ne saf JIT'in her açılıştaki ısınması, ne saf AOT'un kurulum/depolama bedeli var; metodun yolculuğu üç mod arasında paylaşılır. Aşağıdaki başlıklar bu modelin parçalarıdır.</p>
+<div class="manpage src-book"><div class="ref">Levin — Android Internals · ART</div><p>Levin'in anlatımını özetlersek: ART, Dalvik ile aynı DEX girdisini alır ama yürütme felsefesi farklıdır — Dalvik "her seferinde yorumla/JIT'le", ilk ART "kurulumda hepsini derle", modern ART ise "gözlemle, yalnızca değer kazananı derle" der. DEX formatı sabit kalır; değişen, o DEX'in makine koduna <em>ne zaman</em> ve <em>ne kadarının</em> çevrildiğidir. (Paraphrase; Levin Cilt II, ART bölümü.)</p></div>
 
-<h3>2. Profile-guided compilation</h3>
-<p>ART, her uygulamanın gerçekte hangi metodları sık çalıştırdığını bir <strong>profile</strong> dosyasında biriktirir. Bu profil, neyi AOT ile derlemeye değeceğini belirler: tüm uygulamayı derlemek yerine yalnızca gerçekten sıcak olan kısımları derler. Böylece hem disk hem derleme süresi hem de bellek tasarruf edilir.</p>
-<div class="manpage src-aosp"><div class="ref">runtime · profile-guided</div><p class="orig">The JIT profile data is dumped to a file in a system directory that only the application can access.</p><p>JIT çalışırken hangi metodların sıcak olduğunu kaydeder ve bu profil verisini yalnızca o uygulamanın erişebildiği bir dizine yazar — profil, uygulamanın gerçek kullanım desenini temsil eder.</p></div>
-<div class="manpage src-aosp"><div class="ref">runtime · profile-guided</div><p class="orig">The AOT compilation (dex2oat) daemon parses that file to drive its compilation.</p><p>Cihaz boştayken (veya şarjdayken) bir dex2oat daemon'ı bu profili okur ve yalnızca profildeki sıcak metodları AOT ile derler. Play ayrıca <strong>baseline profile</strong>'ları uygulamayla birlikte dağıtır, böylece ilk açılıştan itibaren kritik yollar derlenmiş olur.</p></div>
+<h3>2. Üç mod birlikte: interpreter, JIT ve profil</h3>
+<p>Bir metod ilk çağrıldığında derlenmiş kodu yoktur; ART onu <strong>interpreter</strong> ile çalıştırır — hazırlık yok, anında başlar, ama her bytecode tek tek yorumlandığı için yavaştır. ART her çağrıda metodun <strong>hotness</strong> sayacını artırır. Sayaç eşiği aşınca <strong>JIT</strong> (just-in-time) metodu arka planda native koda derleyip <strong>code cache</strong>'e koyar; sonraki çağrılar doğrudan bu kodu kullanır. JIT'in asıl kıymeti, çalışma anındaki gerçek tip bilgisini görebilmesidir — hangi dalın sık geçildiği, bir çağrı noktasının hangi somut tipi gördüğü — bu yüzden AOT'tan daha agresif <em>inlining</em> yapabilir ve <strong>OSR</strong> (on-stack replacement) ile uzun bir döngünün <em>ortasında</em> bile yorumlanan kareden derlenmiş koda geçebilir. Bu, V8'in Ignition→TurboFan vites yükseltmesiyle aynı fikirdir ([[browser-v8]]): ucuz başla, sıcak kodda pahalı derleyiciye yatırım yap.</p>
+<div class="manpage src-aosp"><div class="ref">runtime · jit</div><p class="orig">JIT makes use of runtime type information, can do better inlining, and makes on stack replacement (OSR) compilation possible.</p><p>JIT, çalışma anı tip bilgisini kullanır, daha iyi inlining yapar ve OSR derlemesini mümkün kılar. AOT ise daha önce, daha az bilgiyle derlenir; ikisi birlikte var olabilir ve çakışırsa (tekrarlı de-optimization'lar yüzünden) JIT kodu tercih edilir çünkü daha taze bilgiyle üretilmiştir.</p></div>
 
-<h3>3. dex2oat ve derleme filtreleri (compilation filters)</h3>
-<p>Asıl AOT derleyicisi cihaz üstünde çalışan <code>dex2oat</code>'tır. Ne kadarının derleneceğini bir <strong>compilation filter</strong> belirler: <code>verify</code> (sadece doğrula, derleme yok), <code>speed-profile</code> (profildeki sıcak metodları derle — varsayılan), <code>speed</code> (her şeyi derle), <code>space</code> (yer için). Böylece aynı araç, cihaza ve duruma göre hız/boyut dengesini ayarlar.</p>
-<div class="manpage src-aosp"><div class="ref">runtime · dex2oat</div><p class="orig">At install time, ART compiles apps using the on-device dex2oat tool.</p><p>Dalvik'ten farklı olarak ART, derlemeyi cihazın kendisinde yapar; bu sayede üretilen kod tam o cihazın işlemcisine göre optimize edilir.</p></div>
-<div class="manpage src-aosp"><div class="ref">runtime · dex2oat</div><p class="orig">This utility accepts DEX files as input and generates a compiled app executable for the target device.</p><p>dex2oat girdi olarak DEX dosyalarını alır ve hedef cihaz için derlenmiş bir çalıştırılabilir üretir — çıktı aşağıdaki OAT/VDEX/ART dosyalarıdır.</p></div>
+<h3>3. Profil güdümlü derleme: en kritik modern fikir</h3>
+<p>Üç modu birbirine bağlayan şey <strong>profile</strong>'dır. JIT çalışırken hangi metodların sıcak olduğunu bir profil dosyasına yazar (yalnızca o uygulamanın erişebildiği bir dizinde). Cihaz boşta ve şarjdayken bir arka plan işi (<code>bg-dexopt</code>) <code>dex2oat</code>'ı <strong>speed-profile</strong> filtresiyle çalıştırır: tüm uygulamayı değil, yalnızca profilde sıcak görünen metodları AOT derler. Böylece depolama, derleme süresi ve bellek birlikte korunur; soğuk kod diskte DEX olarak kalır ve gerektiğinde yorumlanır. Google Play ayrıca uygulamayla birlikte bir <strong>baseline profile</strong> dağıtır, böylece daha ilk açılıştan kritik yollar derlenmiş gelir — JIT'in ısınmasını beklemeden.</p>
+<div class="manpage src-aosp"><div class="ref">runtime · profile-guided</div><p class="orig">The JIT profile data is dumped to a file in a system directory that only the application can access. The AOT compilation (dex2oat) daemon parses that file to drive its compilation.</p><p>JIT profil verisi yalnızca uygulamanın erişebildiği bir dizine yazılır; dex2oat daemon'ı bu dosyayı okuyup derlemesini yönlendirir — yani profil, uygulamanın <em>gerçek</em> kullanım desenini temsil eder ve neyi derlemeye değeceğini o belirler.</p></div>
 
-<h3>4. OAT, VDEX, ODEX ve ART dosyaları</h3>
-<p>dex2oat'ın ürettiği artefaktlar farklı şeyler tutar; bir uygulamanın başlangıç hızı büyük ölçüde bunların hazır olup olmamasına bağlıdır.</p>
-<div class="deflist">
-<div><dt>.oat</dt><dd>dex2oat'ın ürettiği native kod. Aslında özel bir ELF dosyasıdır; AOT ile derlenmiş metodların makine kodunu barındırır.</dd></div>
-<div><dt>.vdex</dt><dd>Doğrulanmış (verified) ve hızlı okunur hale getirilmiş DEX. Doğrulama sonucunu saklar, böylece sonraki açılışlarda yeniden doğrulamaya gerek kalmaz.</dd></div>
-<div><dt>.odex</dt><dd>Optimize edilmiş DEX; pratikte OAT çıktısının bir uygulama/paket için paketlenmiş biçimi (kurulumda /data'da oluşur).</dd></div>
-<div><dt>.art</dt><dd>Heap image: önceden başlatılmış (pre-initialized) sınıf ve nesnelerin bellek anlık görüntüsü. Açılışta doğrudan belleğe eşlenir, böylece uygulama sık kullanılan nesneleri sıfırdan kurmaz.</dd></div>
+<h3>4. dex2oat ve derleme filtreleri (compilation filters)</h3>
+<p>Asıl AOT derleyicisi, cihaz üzerinde çalışan <code>dex2oat</code>'tır — Dalvik'ten farklı olarak derleme host'ta değil, tam o cihazın işlemcisi için yapılır. Ne kadarının derleneceğini bir <strong>compilation filter</strong> seçer. Filtreler bir hız/boyut spektrumudur:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">doğrula</span><span class="nm">verify</span></div>
+  <div class="bitcell"><span class="r">yer için</span><span class="nm">space</span></div>
+  <div class="bitcell k"><span class="r">varsayılan</span><span class="nm">speed-profile</span></div>
+  <div class="bitcell warn"><span class="r">hepsini derle</span><span class="nm">speed</span></div>
+  <div class="bitcell"><span class="r">derleme yok</span><span class="nm">assume-verified</span></div>
+  <span class="legend">Soldan sağa: daha az derleme / daha az yer → daha çok native kod / daha çok yer. speed-profile çoğu cihazda varsayılandır.</span>
 </div>
+<div class="deflist">
+<div><dt>verify</dt><dd>Sadece DEX doğrulaması yapılır, makine kodu üretilmez; her şey yorumlanır (ya da JIT'lenir). İlk kurulumda hızlı olması için sık kullanılır.</dd></div>
+<div><dt>speed-profile</dt><dd>Varsayılan. Profildeki sıcak metodları AOT derler, gerisini yoruma/JIT'e bırakır. Melez modelin kalbi.</dd></div>
+<div><dt>speed</dt><dd>Profilden bağımsız olarak her şeyi derler. Hızlı ama OAT büyür ve derleme uzun sürer; bazı sistem uygulamaları için kullanılır.</dd></div>
+<div><dt>space</dt><dd>Depolamayı önceleyen, daha az agresif derleme.</dd></div>
+</div>
+<div class="manpage src-aosp"><div class="ref">runtime · dex2oat</div><p class="orig">This utility accepts DEX files as input and generates a compiled app executable for the target device.</p><p>dex2oat, girdi olarak DEX dosyalarını alır ve hedef cihaz için derlenmiş bir çalıştırılabilir üretir. Çıktı, bir sonraki başlıktaki OAT/VDEX/ART artefaktlarıdır; tetikleyici kurulum, OTA sonrası veya boştaki bg-dexopt olabilir.</p></div>
 
-<h3>5. Garbage collection</h3>
-<p>ART'ın çöp toplayıcısı, managed heap'teki artık erişilemeyen nesneleri geri kazanır. Mobilde kritik olan, bunu yaparken uygulamayı mümkün olduğunca az durdurmaktır (düşük pause). Modern ART, çoğunlukla eşzamanlı (mostly concurrent) ve copying bir GC kullanır.</p>
-<div class="manpage src-aosp"><div class="ref">runtime · gc</div><p class="orig">Concurrent copying to reduce background memory usage and fragmentation.</p><p>Concurrent copying GC, nesneleri çalışırken taşıyarak hem fragmentation'ı azaltır hem de arka plan bellek kullanımını düşürür — uygulama çoğunlukla durmaz.</p></div>
-<div class="manpage src-aosp"><div class="ref">runtime · gc</div><p class="orig">The length of the GC pause is independent of the heap size.</p><p>Kritik tasarım hedefi: GC duraklamasının (pause) süresi heap büyüklüğünden bağımsızdır. Büyük heap'li uygulamalar bile kısa, öngörülebilir takılmalar yaşar — bu, akıcı bir arayüz için şarttır.</p></div>`
+<h3>5. Artefaktlar: OAT, VDEX, ODEX, CompactDex ve ART image</h3>
+<p>dex2oat'ın ürettiği dosyalar farklı şeyler tutar; bir uygulamanın başlangıç hızı büyük ölçüde bunların hazır olup olmamasına bağlıdır. Hepsi tipik olarak <code>/data/app/&lt;pkg&gt;/oat/&lt;isa&gt;/</code> veya <code>/data/dalvik-cache/</code> altında durur.</p>
+<div class="deflist">
+<div><dt>.oat</dt><dd>dex2oat'ın ürettiği native kod. Aslında özel bir ELF dosyasıdır; AOT ile derlenmiş metodların makine kodunu ve OAT başlığını barındırır.</dd></div>
+<div><dt>.odex</dt><dd>Pratikte bir paket için OAT çıktısının diskteki biçimi (optimized DEX). <code>/data/.../oat/</code> altında <code>base.odex</code> olarak görünür.</dd></div>
+<div><dt>.vdex</dt><dd>Doğrulanmış (verified) DEX. Doğrulama sonucunu ve genellikle sıkıştırılmış/CompactDex biçimli DEX'i saklar; böylece sonraki açılışlar yeniden doğrulamadan kaçınır. OAT bozulsa/uyumsuz olsa bile VDEX'ten yorumlanarak çalışılabilir.</dd></div>
+<div><dt>CompactDex (.cdex)</dt><dd>ART'ın iç, daha kompakt DEX biçimi; dex2oat üretir ve VDEX içinde taşınır. Veri tekilleştirmesiyle (deduplication) boyutu küçültür — standart DEX ile aynı bilgiyi daha az yerde tutar.</dd></div>
+<div><dt>.art</dt><dd>Heap image: önceden başlatılmış (pre-initialized) sınıf ve nesnelerin bellek anlık görüntüsü. Açılışta doğrudan belleğe eşlenir (mmap), böylece uygulama sık kullanılan nesneleri sıfırdan kurmaz.</dd></div>
+</div>
+<div class="manpage src-aosp"><div class="ref">runtime · configure</div><p>AOSP'un dex2oat yapılandırma belgesini özetlersek: üretilen artefaktların türü ve miktarı seçilen derleme filtresine bağlıdır; <code>verify</code> yalnızca VDEX üretirken <code>speed-profile</code>/<code>speed</code> ayrıca OAT ve uygulama image'ı üretir. Depolama baskısı altında sistem, daha ucuz filtrelere düşebilir. (Paraphrase.)</p></div>
+
+<h3>6. Boot image: boot.art / boot.oat ve Zygote paylaşımı</h3>
+<p>Her uygulama, çekirdek framework sınıflarını (boot classpath — <code>java.lang.*</code>, <code>android.*</code> …) sıfırdan yüklemez. Bunlar önceden <strong>boot image</strong>'e derlenir: <code>boot.art</code> (önceden başlatılmış sınıf/nesne görüntüsü) + <code>boot.oat</code> (framework'ün AOT native kodu). Bu image, sistem açılışında <strong>Zygote</strong> sürecine eşlenir ([[android-zygote]]); her uygulama Zygote'tan fork edildiği için boot image, tüm uygulamalara <strong>paylaşımlı (copy-on-write)</strong> olarak miras kalır. Yani yüzlerce uygulama aynı framework kodunun ve ısınmış nesnelerin tek bir fiziksel kopyasını paylaşır — bu, aynı <code>mmap(MAP_PRIVATE)</code>/CoW mantığının ([[linux-vm]]) runtime tarafındaki yüzüdür. Boot image OTA'dan sonra veya ilk açılışta yeniden üretilir; bu yüzden büyük güncellemelerden sonraki ilk açılış yavaş ("Android güncelleniyor…") olur.</p>
+<p>Bellek açısından önemli ayrıntı: boot image paylaşımlı olduğundan, bir uygulamanın ölçülen bellek kullanımında (PSS) framework sayfalarının yalnızca <em>payına düşen</em> kısmı sayılır — gerçek fiziksel maliyet tüm uygulamalara bölünür.</p>
+
+<h3>7. Yönetilen heap ve eşzamanlı kopyalayan GC</h3>
+<p>ART kodu <strong>yönetilen (managed) bir heap</strong> üzerinde çalıştırır: nesneler elle <code>free</code> edilmez, ulaşılamaz hâle geldiklerinde <strong>garbage collector</strong> onları geri kazanır. Bu, native heap'in ([[linux-malloc]]) elle yaşam döngüsü yönetiminden (ve use-after-free sınıfından) temelde farklıdır — ama bedava değildir: toplayıcı çalışırken uygulamayı durdurma (pause) riski vardır. Mobilde kritik hedef bu duraklamayı en aza indirmektir.</p>
+<p>Android 8'den beri varsayılan toplayıcı <strong>Concurrent Copying (CC)</strong>'dir — hem eşzamanlı (uygulama çalışırken) hem <em>taşıyan</em> (moving) bir toplayıcı:</p>
+<div class="deflist">
+<div><dt>Tahsis (allocation)</dt><dd>Nesneler bir <strong>region space</strong>'te <em>bump-pointer</em> ile tahsis edilir: yeni nesne için tek yapılan işi bir işaretçiyi ileri kaydırmaktır. Bu, serbest liste (free-list) aramasından çok daha ucuzdur — tahsis "çok hızlı" olur.</dd></div>
+<div><dt>Taşıma + parçalanma</dt><dd>Toplayıcı yaşayan nesneleri yeni bölgelere <em>kopyalar</em>; eski bölge tümüyle boşalır. Böylece heap sıkışır, <strong>fragmentation</strong> azalır ve bump-pointer tahsisi sürekli mümkün kalır.</dd></div>
+<div><dt>Read barrier</dt><dd>Nesneler çalışma anında taşındığı için, uygulama bir nesneye erişirken onun taşınmış olabileceğini hesaba katmalıdır. CC bunu bir <strong>okuma bariyeriyle (read barrier)</strong> çözer: referans okunurken nesnenin güncel konumu izlenir. Bu, GC'nin uygulamayı neredeyse hiç durdurmadan taşıma yapmasını sağlar.</dd></div>
+<div><dt>Generational + write barrier</dt><dd>Çoğu nesne çok kısa yaşar; bu yüzden CC <strong>kuşaklı (generational / sticky)</strong> çalışabilir: çoğu GC yalnızca genç nesneleri tarar. Eski→genç işaretçileri kaçırmamak için bir <strong>yazma bariyeri (write barrier)</strong> card table'a işaret bırakır, yoksa toplayıcı tüm eski kuşağı taramak zorunda kalırdı.</dd></div>
+</div>
+<div class="manpage src-aosp"><div class="ref">runtime · gc</div><p class="orig">The length of the GC pause is independent of the heap size.</p><p>Kritik tasarım güvencesi: GC duraklamasının süresi heap büyüklüğünden <em>bağımsızdır</em>. Büyük heap'li uygulamalar bile kısa, öngörülebilir takılmalar yaşar — işaretlemenin ve kopyalamanın büyük bölümü eşzamanlı yapıldığı için. Akıcı (jank'siz) bir arayüz için bu şarttır.</p></div>
+
+<h3>8. Nesne modeli: ArtMethod, class linker ve entrypoint'ler</h3>
+<p>Çalışma anında her metot bir <strong>ArtMethod</strong> yapısıyla temsil edilir: hangi sınıfa ait, erişim bayrakları (access flags), DEX'teki kod ofseti ve en önemlisi <strong>entrypoint'ler</strong> — yani "bu metot çağrılınca nereye atlanacak?" Bir ArtMethod'un yorumlanacak mı yoksa derlenmiş native koda mı gideceği, entrypoint'inin neye ayarlandığıyla belirlenir: AOT/JIT kodu varsa <em>quick</em> entrypoint doğrudan native koda; yoksa entrypoint bir <strong>interpreter bridge</strong>'e gider ve metot yorumlanır. Lab'daki <code>method.hasCompiledCode()</code> dalı tam bu seçimdir.</p>
+<p>Sınıfları DEX'ten okuyup çalışmaya hazır hâle getiren parça <strong>class linker</strong>'dır: sınıfı yükler, üst sınıf/arayüz referanslarını çözer (resolution), statik alanları başlatır ve dağıtım tablolarını kurar. Sanal çağrılar (virtual dispatch) bir <strong>vtable</strong> üzerinden, arayüz çağrıları ise bir <strong>IMT</strong> (interface method table) üzerinden indekslenir — tıpkı C++'taki vtable mantığı gibi, ama DEX indeksleriyle sürülür. Çözülmüş metot/alan/tür referansları, tekrar tekrar çözmemek için önbelleğe alınır (dex cache).</p>
+<div class="manpage src-code"><div class="ref">art/runtime/art_method.h — ArtMethod</div><p>ART kaynağında <code>ArtMethod</code>, bir metodun çalışma zamanı temsilidir: sahip sınıfı, <code>access_flags_</code> ve derlenmiş kodun giriş noktasını (<code>entry_point_from_quick_compiled_code_</code>) tutar. Çağrı mekanizması bu entrypoint'i okur; derlenmiş kod yoksa çağrı interpreter köprüsüne yönlenir. (cs.android.com: <code>art/</code>; alan adları sürüme göre değişebilir.)</p></div>
+
+<h3>9. JNI: yönetilen ↔ native köprüsü ve neden tehlikeli</h3>
+<p>Her şey yönetilen kod değildir: uygulamalar ve framework, C/C++ kütüphanelerini <strong>JNI</strong> (Java Native Interface) ile çağırır. JNI iki dünyayı birbirine bağlar — yönetilen taraftaki nesneleri native tarafa <em>referanslar</em> aracılığıyla verir. Bu referanslar JNI güvenliğinin kalbidir:</p>
+<div class="deflist">
+<div><dt>Local reference</dt><dd>Varsayılan. Yalnızca o native çağrı karesi (frame) boyunca geçerlidir; çağrı dönünce otomatik serbest kalır. Native kod bir local ref'i saklayıp sonra kullanırsa — sarkan (dangling) bir referans olur.</dd></div>
+<div><dt>Global reference</dt><dd><code>NewGlobalRef</code> ile elle oluşturulur, <code>DeleteGlobalRef</code> ile elle serbest bırakılır. Serbest bırakılmazsa GC nesneyi asla toplayamaz → yavaş bir bellek sızıntısı (referans tablosu dolar).</dd></div>
+<div><dt>Taşımayla ilişki</dt><dd>CC GC nesneleri taşıdığı için, native kod bir Java nesnesinin ham adresini saklayamaz — yalnızca JNI referansı (opaque handle) geçerlidir. <code>GetPrimitiveArrayCritical</code> gibi çağrılar GC'yi geçici olarak durdurur; uzun tutmak jank yaratır.</dd></div>
+</div>
+<p>JNI hatalarının tehlikeli olmasının nedeni budur: yönetilen tarafın tüm güvenlik ağı (bellek güvenliği, GC, tip denetimi) JNI sınırının <em>native</em> yakasında geçerli değildir. Yanlış referans ömrü, eksik istisna (exception) kontrolü veya tip uyuşmazlığı, doğrudan bellek bozulmasına açılır. ART, geliştirme sırasında bu hataları yakalamak için bir <strong>CheckJNI</strong> modu sunar (referans geçerliliğini ve kullanım kurallarını sıkı denetler).</p>
+<div class="manpage src-docs"><div class="ref">AOSP · JNI tips</div><p>AOSP'un JNI kılavuzunu özetlersek: local referanslar yalnızca onları oluşturan native metot çağrısı süresince geçerlidir ve farklı iş parçacıklarına taşınamaz; kalıcı tutulacak her nesne için global referans alınmalı ve elle serbest bırakılmalıdır. CheckJNI, bu kuralların ihlalini çalışma anında yakalar. (Paraphrase; kesin URL için kaynaklara bakın.)</p></div>
+
+<h3>10. ART bir APEX modülü: Mainline ile güncellenir — ve doğrulama/W^X</h3>
+<p>Eskiden ART, OS image'inin parçasıydı; bir ART hatasını düzeltmek koca bir sistem güncellemesi gerektirirdi. Android 10'dan beri ART bir <strong>APEX</strong> modülüdür: <code>com.android.art</code> (eski adıyla <code>com.android.runtime</code>). APEX, imzalı ve doğrulanmış bir sistem bileşeni paketidir ([[android-partitions]]); <strong>Mainline</strong> ile Google Play üzerinden, tam OS güncellemesi beklemeden güncellenebilir. Yani libart, dex2oat ve çekirdek kütüphaneler artık bağımsız yamalanabilir. Bunun güvenlik karşılığı: APEX imzası ve <code>dm-verity</code> benzeri doğrulama, bu güncellenebilir koda güveni sağlar.</p>
+<p>ART'ın kendi güvenlik yüzeyi birkaç katmandır. <strong>DEX doğrulaması (verification)</strong>: bytecode yüklenirken register verifier tip ve akış kurallarını denetler; sonuç VDEX'te saklanır (yeniden doğrulamayı atlamak için). <strong>Hidden-API</strong> kısıtlamaları: ART, SDK-dışı (non-SDK) framework arayüzlerine uygulama erişimini çalışma anında kısıtlar (bayrak tabanlı listeler). Ve en incesi, <strong>JIT code cache</strong> üzerindeki <strong>W^X</strong> gerilimidir: JIT'in ürettiği makine kodu bir belleğe <em>yazılıp</em> sonra <em>çalıştırılır</em>; aynı sayfa aynı anda yazılabilir+çalıştırılabilir olursa, bir bellek bozulması bu sayfaya kod enjekte etmenin yoluna döner. Bu, tarayıcı JIT'indeki ([[browser-v8]]) W^X tartışmasının birebir aynısıdır: modern ART code cache'i W^X ilkesine uydurur (yazma ve yürütme izinleri ayrık tutulur). Korumaların neden tek tek yetmediği, katmanlı savunma için: [[offensive-mitigations]].</p>`
   },
   underHood: {
-    html: '<p class="prose">ART iki ayrı dünyadan oluşur: derleme hattı (<code>dex2oat</code>) ve çalışma zamanı (yorumlayıcı + JIT + GC). Kaynak AOSP\'ta <code>art/</code> altında, cs.android.com üzerinden okunabilir.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Dosya</th><th>İçerik</th><th>Rolü</th></tr></thead><tbody>' +
-      '<tr><td><b>DEX</b></td><td>Dalvik bytecode</td><td>Uygulamanın taşınabilir (portable) kodu; APK içinde</td></tr>' +
+    heading: 'Kaputun altında: bir metot çağrısından native koda',
+    html: '<p class="prose">Tek bir <code>onDraw()</code> çağrısının izlediği yol: entrypoint seçimi → yorumlama → ısınma → JIT → (boşta) profil güdümlü AOT → sonraki açılışta doğrudan native. Her kutu ART kaynağındaki ilgili parçayı gösterir (cs.android.com: <code>art/</code> ana dal; yollar ve alan adları sürüme göre değişebilir).</p>' +
+      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Artefakt</th><th>İçerik</th><th>Rolü</th></tr></thead><tbody>' +
+      '<tr><td><b>DEX / CDEX</b></td><td>(Compact) Dalvik bytecode</td><td>Uygulamanın taşınabilir kodu; APK / VDEX içinde</td></tr>' +
       '<tr><td><b>VDEX</b></td><td>Doğrulanmış (verified) DEX</td><td>Doğrulama bir kez yapılır, tekrar doğrulama atlanır</td></tr>' +
-      '<tr><td><b>OAT</b></td><td>AOT makine kodu</td><td>Sıcak metodların native karşılığı (ELF içine gömülü)</td></tr>' +
-      '<tr><td><b>ART</b></td><td>Önceden hazır nesne görüntüsü (image)</td><td>Sık kullanılan sınıf/nesneler; açılışı hızlandırır</td></tr>' +
+      '<tr><td><b>OAT / ODEX</b></td><td>AOT makine kodu (ELF)</td><td>Sıcak metodların native karşılığı</td></tr>' +
+      '<tr><td><b>ART image</b></td><td>Önceden hazır nesne görüntüsü</td><td>Boot image + uygulama image; açılışı hızlandırır</td></tr>' +
       '</tbody></table></div>' +
       '<ol class="chain" style="margin-top:16px">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">dex2oat</span><span class="where">art/dex2oat</span><p>DEX + profil → OAT/VDEX/ART üretir. Kurulumda veya boşta çalışır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">interpreter → JIT</span><span class="where">art/runtime</span><p>Çalışma anında yorumlar, hotness sayar, eşik aşılınca derler; OSR (on-stack replacement) ile çalışan döngüyü bile derlenmiş koda geçirebilir.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ConcurrentCopying GC</span><span class="where">art/runtime/gc</span><p>Eşzamanlı çöp toplayıcı; uygulamayı neredeyse durdurmadan belleği geri kazanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:art/runtime/art_method.h" target="_blank" rel="noopener">ArtMethod::Invoke — entrypoint</a><span class="where">art/runtime/art_method.h</span><p>Çağrı, metodun entrypoint\'ini okur. Derlenmiş kod (AOT/JIT) varsa quick entrypoint doğrudan native koda atlar; yoksa interpreter köprüsüne gider.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:art/runtime/interpreter/" target="_blank" rel="noopener">interpreter + hotness</a><span class="where">art/runtime/interpreter</span><p>Derlenmiş kod yoksa bytecode yorumlanır (ExecuteSwitch / mterp). Her çağrı metodun ProfilingInfo/hotness sayacını artırır.</p></div></li>' +
+      '<li class="boundary"><div>eşik aşıldı · yorumlama → JIT</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:art/runtime/jit/jit.cc" target="_blank" rel="noopener">Jit::CompileMethod → code cache</a><span class="where">art/runtime/jit</span><p>Sıcak metot arka planda native koda derlenir ve code cache\'e yazılır; entrypoint bu koda çevrilir. OSR ile çalışan döngü bile derlenmiş koda taşınabilir. Aynı anda profil güncellenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:art/dex2oat/" target="_blank" rel="noopener">dex2oat (boşta, speed-profile)</a><span class="where">art/dex2oat</span><p>Cihaz boşta/şarjdayken daemon profili okur, yalnızca sıcak metodları AOT derleyip OAT/VDEX/ART üretir — JIT\'in geçici kodu artık kalıcı.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:art/runtime/gc/" target="_blank" rel="noopener">ConcurrentCopying GC</a><span class="where">art/runtime/gc</span><p>Yürütmeye paralel: region space\'te bump-pointer tahsis, yaşayanları kopyalayarak parçalanmayı azaltır, read/write barrier\'larla uygulamayı neredeyse durdurmaz.</p></div></li>' +
       '</ol>'
   },
   tryIt: {
+    heading: 'Kendin dene (adb · kendi cihazında)',
     items: [
-      { h3: '1. Bir OAT dosyasını incele', p: 'oatdump, bir .oat içindeki derlenmiş metodları ve hangi derleme türünden geçtiklerini gösterir.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell oatdump --oat-file=/data/app/.../base.odex | head', pre: '<span class="c">$</span> oatdump --oat-file=base.odex\n<span class="c"># COMPILER: optimizing</span>\n<span class="y">OatMethod</span> void onDraw(Canvas)\n  code_offset: 0x12a40   <span class="c"># AOT native kodu var</span>\n<span class="y">OatMethod</span> void rareInit()\n  code: (none)           <span class="c"># soğuk: yorumlanacak</span>' }] },
-      { h3: '2. Derleme durumunu gör', p: 'dexopt / compilation filter bir paketin hangi seviyede derlendiğini söyler (verify, speed-profile, speed).',
-        shells: [{ label: 'adb', copy: 'adb shell dumpsys package dexopt | grep -A2 com.ornek.app', pre: '<span class="c">$</span> dumpsys package dexopt\n  com.ornek.app\n    arm64: [status=<span class="g">speed-profile</span>] [reason=bg-dexopt]  <span class="c"># profil güdümlü</span>' }] }
+      { h3: '1. ART / Dalvik yapılandırmasını oku', p: 'ART hâlâ "dalvik.vm.*" system property ön ekini kullanır (tarihsel). Bu deney cihazdaki heap boyutu, ISA ve dex2oat ayarlarını gösterir. Zararsız gözlem; USB hata ayıklama açık bir cihaz gerekir. (Çıktı cihaza göre değişir.)',
+        shells: [{ label: 'adb · cihaz deneyi (temsilî çıktı)', copy: 'adb shell getprop | grep dalvik', pre: '<span class="c">$</span> adb shell getprop | grep dalvik\n[dalvik.vm.heapsize]: [<span class="g">512m</span>]\n[dalvik.vm.heapstartsize]: [8m]\n[dalvik.vm.isa.arm64.variant]: [cortex-a76]\n[dalvik.vm.dex2oat-filter]: [<span class="g">speed-profile</span>]   <span class="c"># varsayılan filtre</span>\n[dalvik.vm.usejit]: [<span class="g">true</span>]                    <span class="c"># JIT açık</span>\n[dalvik.vm.image-dex2oat-filter]: [speed]      <span class="c"># boot image her şeyi derler</span>' }] },
+      { h3: '2. Bir paketin derleme (dexopt) durumunu gör', p: 'Bir uygulamanın hangi derleme filtresinde ve hangi sebeple (reason) derlendiğini gösterir. speed-profile = profil güdümlü; verify = yalnızca doğrulanmış, yorumlanacak.',
+        shells: [{ label: 'adb · cihaz deneyi (temsilî çıktı)', copy: 'adb shell dumpsys package com.ornek.app | grep -i -A3 dexopt', pre: '<span class="c">$</span> adb shell dumpsys package com.ornek.app | grep -i -A3 dexopt\n  dexopt state:\n    [com.ornek.app]\n      path: /data/app/~~a1b2.../base.apk\n        arm64: [status=<span class="g">speed-profile</span>] [reason=<span class="y">bg-dexopt</span>]   <span class="c"># boşta profille derlendi</span>' }] },
+      { h3: '3. Bir paketi elle AOT derlemeye zorla', p: 'Boştaki bg-dexopt\'u beklemeden profildeki sıcak metodları derletir (speed-profile). "speed" ile her şeyi derletebilirsin — ama OAT büyür. Değişikliği "2."deki komutla doğrulayabilirsin. (Gözlem amaçlı; cihazını değiştirmez, yalnızca derleme artefaktını yeniler.)',
+        shells: [{ label: 'adb · cihaz deneyi (temsilî çıktı)', copy: 'adb shell cmd package compile -m speed-profile -f com.ornek.app', pre: '<span class="c">$</span> adb shell cmd package compile -m speed-profile -f com.ornek.app\n<span class="g">Success</span>   <span class="c"># -f: zorla (force); -m: mod/filtre</span>\n<span class="c"># verify = derleme yok · speed = hepsi · speed-profile = sıcaklar</span>' }] },
+      { h3: '4. Diskteki OAT artefaktlarını listele', p: 'dex2oat çıktısı uygulamanın oat/<isa>/ dizininde durur: base.odex (OAT native kod), base.vdex (doğrulanmış DEX), base.art (uygulama image). Varlıkları, uygulamanın AOT derlenmiş olduğunu gösterir.',
+        shells: [{ label: 'adb · cihaz deneyi (temsilî çıktı)', copy: 'adb shell ls -l /data/app/*/com.ornek.app*/oat/arm64/', pre: '<span class="c">$</span> adb shell ls -l /data/app/~~a1b2.../oat/arm64/\n-rw-r--r-- base.<span class="y">odex</span>    <span class="c"># AOT native kod (OAT)</span>\n-rw-r--r-- base.<span class="y">vdex</span>    <span class="c"># doğrulanmış + CompactDex</span>\n-rw-r--r-- base.<span class="y">art</span>     <span class="c"># uygulama heap image</span>\n<span class="c"># erişim için root gerekebilir; yollar sürüme göre değişir</span>' }] },
+      { h3: '5. Bir OAT dosyasını içeriden oku (oatdump)', p: 'oatdump, bir .oat/.odex içindeki derlenmiş metodları ve hangilerinin native kod aldığını (sıcak) hangilerinin almadığını (soğuk → yorumlanır) gösterir.',
+        shells: [{ label: 'adb · cihaz deneyi (temsilî çıktı)', copy: 'adb shell oatdump --oat-file=/data/app/.../oat/arm64/base.odex | head', pre: '<span class="c">$</span> oatdump --oat-file=base.odex\n<span class="c"># COMPILER: optimizing · FILTER: speed-profile</span>\n<span class="y">OatMethod</span> void onDraw(Canvas)\n  code_offset: 0x12a40   <span class="c"># AOT native kodu var (profilde sıcaktı)</span>\n<span class="y">OatMethod</span> void rareInit()\n  code: (none)           <span class="c"># soğuk: çalışırken yorumlanacak/JIT\'lenecek</span>' }] }
     ]
   },
   quiz: {
@@ -156,16 +224,24 @@ var MODULE = {
         ok: 'Doğru. İlk çağrıda derlenmiş kod yoktur; yorumlayıcı DEX bytecode\'unu yürütür ve hotness saymaya başlar.', no: 'İpucu: ilk çağrıda henüz makine kodu yok. ART en hızlı mı, en hazır olanı mı seçer?' },
       { q: '<code>dex2oat</code>\'ın profil güdümlü (profile-guided) çalışması ne sağlar?', opts: ['Tüm metodları derler', 'Yalnızca sıcak metodları derler', 'Hiçbir şeyi derlemez'], answer: 'Yalnızca sıcak metodları derler',
         ok: 'Doğru. JIT\'in topladığı profil sayesinde dex2oat yalnızca sık kullanılan metodları AOT derler; depolama ve derleme süresinden tasarruf eder.', no: 'Tekrar dene. Profil hangi metodların sık çağrıldığını kaydeder — bu neyi sınırlar?' },
-      { q: 'Modern ART\'ın çöp toplayıcısı (GC) uygulamayı neden çok kısa duraklatır?', opts: ['Çok hızlı donanım', 'Eşzamanlı (concurrent) çalıştığı için', 'GC yapmadığı için'], answer: 'Eşzamanlı (concurrent) çalıştığı için',
-        ok: 'Doğru. Eşzamanlı işaretle-süpür, erişilebilir nesneleri uygulama çalışırken işaretler; yalnızca küçük anlarda duraklatır, bu yüzden takılma (jank) azalır.', no: 'İpucu: GC işini uygulama dururken mi, çalışırken mi yapıyor?' }
+      { q: 'Modern ART\'ın çöp toplayıcısı (Concurrent Copying) uygulamayı neden çok kısa duraklatır?', opts: ['Çok hızlı donanım', 'İşaretleme/kopyalamanın çoğunu uygulama çalışırken (eşzamanlı), read barrier yardımıyla yaptığı için', 'GC yapmadığı için'], answer: 'İşaretleme/kopyalamanın çoğunu uygulama çalışırken (eşzamanlı), read barrier yardımıyla yaptığı için',
+        ok: 'Doğru. CC, yaşayan nesneleri çalışırken taşır; okuma bariyeri (read barrier) uygulamanın taşınan nesneye doğru erişmesini sağlar, böylece duraklama heap boyutundan bağımsız ve kısa kalır.', no: 'İpucu: GC işini uygulama dururken mi, çalışırken mi yapıyor? Taşıma sırasında erişimi ne güvenli kılar?' },
+      { q: 'Boot image (boot.art/boot.oat) tüm uygulamalara nasıl ulaşır ve neden bellek kazandırır?', opts: ['Her uygulama kendi kopyasını derler', 'Zygote\'a eşlenir; uygulamalar Zygote\'tan fork edilince onu copy-on-write paylaşır', 'Yalnızca ilk uygulamaya yüklenir'], answer: 'Zygote\'a eşlenir; uygulamalar Zygote\'tan fork edilince onu copy-on-write paylaşır',
+        ok: 'Doğru. Önceden derlenmiş framework kodu/nesneleri Zygote\'a mmap edilir; her uygulama Zygote fork\'u olduğundan boot image\'i CoW ile paylaşır — tek fiziksel kopya, tüm uygulamalara bölünür.', no: 'İpucu: her uygulama hangi süreçten doğar? Paylaşılan sayfaları hangi mekanizma ucuzlatır?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 14', title: 'Binder derinlemesine', desc: 'Uygulamalar ve servisler Binder üzerinden tek kopya (one-copy) ile nasıl haberleşir?', href: 'android-binder.html' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt II, Bölüm 7' },
-    { href: 'https://source.android.com/docs/core/runtime', text: 'AOSP — ART ve Dalvik' },
-    { href: 'https://source.android.com/docs/core/runtime/configure', text: 'AOSP — dex2oat ve derleme filtreleri' },
-    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:art/', text: 'art/ kaynağı', note: 'cs.android.com' }
+    { href: 'https://source.android.com/docs/core/runtime', text: 'AOSP — ART ve Dalvik', note: 'birincil: runtime genel' },
+    { href: 'https://source.android.com/docs/core/runtime/configure', text: 'AOSP — ART yapılandırma', note: 'dex2oat, derleme filtreleri' },
+    { href: 'https://source.android.com/docs/core/runtime/jit-compiler', text: 'AOSP — JIT derleyici', note: 'JIT + profil güdümlü' },
+    { href: 'https://source.android.com/docs/core/runtime/gc-debug', text: 'AOSP — GC hata ayıklama', note: 'çöp toplayıcı davranışı' },
+    { href: 'https://source.android.com/docs/core/ota/modular-system/art', text: 'AOSP — ART Mainline modülü', note: 'com.android.art / APEX' },
+    { href: 'https://developer.android.com/training/articles/perf-jni', text: 'AOSP/Android — JNI tips', note: 'local/global ref, CheckJNI' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt II: Dalvik/ART (paraphrase)' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:art/', text: 'art/ kaynağı', note: 'cs.android.com (birincil kod)' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:art/runtime/jit/jit.cc', text: 'art/runtime/jit/jit.cc', note: 'JIT derleme girişi' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:art/runtime/gc/', text: 'art/runtime/gc', note: 'Concurrent Copying GC' }
   ],
   pageTitle: 'ART ve DEX çalıştırma'
 };

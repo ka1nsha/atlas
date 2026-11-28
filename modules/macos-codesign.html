@@ -23,8 +23,19 @@
 .verdict2.ok { color: var(--ok); } .verdict2.ok .d { background: var(--ok); }
 .verdict2.bad { color: var(--bad); } .verdict2.bad .d { background: var(--bad); }
 .verdict2.wait { color: var(--muted); } .verdict2.wait .d { background: var(--muted); }
+/* derinlemesine: SuperBlob / CodeDirectory alan şeritleri (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var SIG = [
@@ -106,74 +117,198 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: imza nasıl mühürlenir ve zorlanır?",
-    html: `<p class="lead">Code signing, macOS ve iOS'ta kodun kimliğini ve bütünlüğünü garanti eden mekanizmadır: bir binary'nin her bellek sayfası hash'lenir, bir sertifikayla imzalanır ve çekirdek bu hash'leri çalışma anında, sayfa belleğe girerken doğrular. Değiştirilmiş tek bir byte bile yakalanır. Bu bölüm codesign man page'ine ve Apple'ın code signing belgelerine dayanır.</p>
+    html: `<p class="lead">Lab, imzayı bileşen bileşen gezdi; asıl ayrıntı o bileşenlerin baytlarında saklı. On-disk imza, <code>__LINKEDIT</code> içindeki bir <strong>SuperBlob</strong>'tur; kalbinde her kod sayfasının hash'ini ve özel slot'ları tutan <strong>CodeDirectory</strong>, onun hash'i olan <strong>cdhash</strong> (binary'nin kimliği), bir boolean ifade dili olan <strong>requirements</strong>, imzalı <strong>entitlements</strong> plist'i ve Apple köküne çıkan bir <strong>CMS</strong> (PKCS#7) imzası vardır. Zorlama ise çalışma anında, çekirdek her kod sayfasını fault ile içeri alırken olur. Bu bölüm <code>codesign</code> man page'ine, Apple'ın code signing / notarization belgelerine ve XNU kaynağına (<code>osfmk/kern/cs_blobs.h</code>, <code>bsd/kern/ubc_subr.c</code>) dayanır; yapısal ayrıntılar için Levin'in <em>OS Internals</em> Cilt III'ü (Code Signing) özetlenmiştir.</p>
 
-<h3>1. İmza nerede durur: LC_CODE_SIGNATURE</h3>
-<p>İmza, Mach-O'nun içine gömülüdür. <strong>LC_CODE_SIGNATURE</strong> load command'i, <code>__LINKEDIT</code> segmentinin sonundaki bir imza blob'unu işaret eder. Bu blob aslında bir <strong>SuperBlob</strong>'dur: içinde Code Directory, entitlements, requirements ve CMS sertifika zinciri gibi birden çok alt blob'u slot'larda taşır.</p>
-<div class="manpage src-apple"><div class="ref">codesign</div><p class="orig">codesign — Create, check, and display code signatures</p><p>codesign imzayı üretir, doğrular ve içeriğini gösterir. Doğrulama, mühürlenmiş (sealed) bileşenlerin hiç değişmediğini — <em>all sealed components are unaltered</em> — teyit eder.</p></div>
+<h3>1. İmza nerede durur: LC_CODE_SIGNATURE → SuperBlob</h3>
+<p>İmza ayrı bir dosya değildir; Mach-O'nun <code>__LINKEDIT</code> segmentinin sonuna gömülüdür ve <strong>LC_CODE_SIGNATURE</strong> load command'i ona <code>dataoff</code>/<code>datasize</code> ile işaret eder (formatın kendisi: [[macos-macho]]). İşaret edilen blob bir <strong>SuperBlob</strong>'tur (magic <code>CSMAGIC_EMBEDDED_SIGNATURE</code> = <code>0xfade0cc0</code>): bir başlık + bir <em>index</em> tablosu + arka arkaya alt blob'lar. Her index girişi bir <strong>slot tipi</strong> ile o alt blob'un SuperBlob içindeki ofsetini eşler.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">slot 0</span><span class="nm">CodeDirectory</span></div>
+  <div class="bitcell"><span class="r">slot 2</span><span class="nm">Requirements</span></div>
+  <div class="bitcell"><span class="r">slot 5</span><span class="nm">Entitlements (XML)</span></div>
+  <div class="bitcell"><span class="r">slot 7</span><span class="nm">Entitlements (DER)</span></div>
+  <div class="bitcell"><span class="r">0x1000</span><span class="nm">Alternate CDs</span></div>
+  <div class="bitcell ok"><span class="r">0x10000</span><span class="nm">CMS (BlobWrapper)</span></div>
+  <span class="legend">CSSLOT_* indeksleri. Her alt blob kendi 4-baytlık magic'iyle başlar; SuperBlob onları slot tipine göre bulunabilir kılar.</span>
+</div>
+<p>Bu tasarım genişletilebilir: Apple yıllar içinde DER entitlements, launch constraints gibi yeni slot'lar ekledi; eski bir doğrulayıcı tanımadığı bir slot'u atlayabilir, ama güven kararına giren slot'lar (CodeDirectory, CMS) zorunludur.</p>
+<div class="manpage src-apple"><div class="ref">codesign</div><p class="orig">codesign — create, check, and display code signatures</p><p>codesign imzayı üretir (<code>-s</code>), doğrular (<code>-v</code>/<code>--verify</code>) ve içeriğini gösterir (<code>-d</code>/<code>--display</code>). Doğrulamanın anlamı, mühürlenmiş (sealed) her bileşenin imzalandığı andan beri hiç değişmemiş olmasıdır.</p></div>
 
-<h3>2. Code Directory: imzanın kalbi</h3>
-<p>İmzanın merkezinde <strong>Code Directory</strong> vardır. Binary sayfalara (page) bölünür ve her sayfanın hash'i burada bir <em>code slot</em>'ta tutulur. Ayrıca entitlements, requirements gibi parçaların hash'leri de <em>special slot</em>'larda durur. Tüm bu yapının hash'i <strong>cdhash</strong>'tir — bir binary'nin tek cümlelik kimliği; sistem güven kararlarını bu değere bağlar.</p>
+<h3>2. CodeDirectory: imzanın kalbi</h3>
+<p>SuperBlob'un slot 0'ındaki <strong>CodeDirectory</strong> (magic <code>CSMAGIC_CODEDIRECTORY</code> = <code>0xfade0c02</code>) imzanın merkezidir. Sabit boyutlu bir başlık, ardından iki hash dizisi taşır: ileride <em>code slot</em>'lar (her kod sayfasının hash'i), geride <em>special slot</em>'lar (imzanın diğer parçalarının hash'leri). Başlıktaki kritik alanlar:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">+0</span><span class="nm">magic</span></div>
+  <div class="bitcell"><span class="r">+8</span><span class="nm">version</span></div>
+  <div class="bitcell"><span class="r">+12</span><span class="nm">flags</span></div>
+  <div class="bitcell"><span class="r">+16</span><span class="nm">hashOffset</span></div>
+  <div class="bitcell"><span class="r">+24</span><span class="nm">nSpecialSlots</span></div>
+  <div class="bitcell"><span class="r">+28</span><span class="nm">nCodeSlots</span></div>
+  <div class="bitcell"><span class="r">+32</span><span class="nm">codeLimit</span></div>
+  <div class="bitcell k"><span class="r">+36</span><span class="nm">hashSize</span></div>
+  <div class="bitcell k"><span class="r">+37</span><span class="nm">hashType</span></div>
+  <div class="bitcell k"><span class="r">+39</span><span class="nm">pageSize</span></div>
+  <span class="legend">pageSize log2 olarak saklanır (12 → 4096 bayt). hashType: 1=SHA-1, 2=SHA-256. codeLimit, hash'lenen bayt sınırı — imza bloğunun kendisi hariç tutulur.</span>
+</div>
 <div class="deflist">
-<div><dt>code slots</dt><dd>Her kod sayfasının (genelde 4 KB) ayrı hash'i. Böylece sadece dosya başı değil, her sayfa ayrı ayrı doğrulanabilir.</dd></div>
-<div><dt>special slots</dt><dd>Negatif indeksli slot'lar: Info.plist, requirements, resource directory, entitlements hash'leri.</dd></div>
-<div><dt>cdhash</dt><dd>Code Directory'nin kendi hash'i; binary'nin özeti. Trust cache ve AMFI bu değerle çalışır.</dd></div>
-<div><dt>hashType / pageSize</dt><dd>Hangi hash algoritması (SHA-256) ve sayfa boyutu kullanıldığı.</dd></div>
+<div><dt>code slots (nCodeSlots)</dt><dd>İkilinin imzalı bölümü <code>pageSize</code>'lık (tipik 4 KB) sayfalara bölünür; her sayfanın hash'i bir code slot'ta durur. <code>hashOffset</code> code slot 0'ı gösterir. Son sayfa kısmi olabilir; <code>codeLimit</code> nereye kadar hash'lendiğini söyler.</dd></div>
+<div><dt>special slots (nSpecialSlots)</dt><dd>Negatif indeksli slot'lar (<code>hashOffset</code>'ten geriye): −1 Info.plist, −2 internal requirements, −3 resource directory (<code>_CodeSignature/CodeResources</code>), −5 entitlements (XML), −7 DER entitlements. Bir parça yoksa slot'u sıfırdır. Böylece Info.plist veya entitlements'ı kurcalamak da CodeDirectory hash'ini bozar.</dd></div>
+<div><dt>version</dt><dd>Formatın hangi alanlara kadar dolu olduğunu söyler: <code>0x20200</code> teamID, <code>0x20400</code> exec segment alanları (<code>execSegFlags</code> — bir sayfanın çalıştırılabilir olup olmadığını imzaya bağlar), <code>0x20500</code> hardened runtime (<code>runtime</code>) alanını ekler.</dd></div>
+<div><dt>flags</dt><dd>CS bayrakları (bkz. <code>bsd/sys/codesign.h</code>): <code>CS_ADHOC</code> (0x2, CMS yok), <code>CS_HARD</code> (0x100, geçersiz sayfayı yükleme), <code>CS_KILL</code> (0x200, geçersizleşince süreci öldür), <code>CS_RUNTIME</code> (0x10000, hardened runtime), <code>CS_REQUIRE_LV</code> (0x2000, library validation).</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">xnu · osfmk/kern/cs_blobs.h — CS_CodeDirectory</div><p class="orig">uint32_t magic;  /* magic number (CSMAGIC_CODEDIRECTORY) */ ... uint8_t hashType; uint8_t platform; uint8_t pageSize; /* log2(page size in bytes); 0 =&gt; infinite */</p><p>XNU bu struct'ı <code>cs_blobs.h</code>'de tanımlar; aynı başlık SuperBlob, BlobIndex ve magic sabitlerini de içerir. <code>pageSize = 0</code> özel durumu "tüm dosya tek bir hash" demektir (küçük, sayfalanmayan bloblar için).</p></div>
+
+<h3>3. cdhash: ikilinin tek cümlelik kimliği</h3>
+<p>Sistem güven kararlarını tek tek sayfa hash'lerine değil, <strong>cdhash</strong>'e bağlar: cdhash, CodeDirectory blob'unun (magic'ten <code>length</code> boyunca <em>tamamı</em>) seçilen algoritmayla alınmış hash'idir. CodeDirectory zaten tüm sayfaların ve special slot'ların hash'ini içerdiği için, cdhash dolaylı olarak <em>her şeyi</em> özetler — ikilinin tek baytı değişse cdhash değişir. AMFI, trust cache ve <code>spctl</code> bu değerle konuşur ([[macos-amfi]]).</p>
+<div class="deflist">
+<div><dt>Kimlik olarak kullanım</dt><dd>cdhash, hash tipinden bağımsız olarak çoğu API'de ilk 20 bayta kesilir (<code>CS_CDHASH_LEN</code> = 20). Trust cache "bu cdhash'e sahip binary platform güvenlidir" diye, bir provisioning profile "bu cdhash'lere izin ver" diye bu 20 baytı kullanır.</dd></div>
+<div><dt>Birden çok CodeDirectory</dt><dd>Modern imzalar hem SHA-1 hem SHA-256 CodeDirectory taşıyabilir (slot 0 + alternate slot <code>0x1000</code>). Eski sistemler SHA-1'i, yeni sistemler SHA-256'yı seçer; CMS imzası her ikisinin cdhash'ini de kapsar. Bu yüzden <code>codesign -dvvv</code> birden çok <code>CDHash</code> satırı gösterebilir.</dd></div>
+<div><dt>Neden sayfa sayfa?</dt><dd>Tüm dosyayı tek hash'lemek yerine sayfa sayfa hash, çekirdeğin ikiliyi baştan sona okumadan, yalnızca <em>fault eden</em> sayfayı doğrulamasını sağlar — demand paging ([[macos-vm]]) ile tam uyumlu.</dd></div>
 </div>
 
-<h3>3. Entitlements: ne yapabileceğini belirler</h3>
-<p><strong>Entitlements</strong>, bir programa verilen yetkilerin (örn. belirli bir servise erişim, sandbox istisnaları) bir plist olarak imzaya gömülmüş halidir. İmzaya mühürlendiği için değiştirilemez; çekirdek ve servisler bir işleme izin verirken bu yetkilere bakar.</p>
-<div class="manpage src-apple"><div class="ref">codesign</div><p class="orig">embed its contents in the signature as entitlement data</p><p>İmzalama sırasında entitlement verisi imzanın içine gömülür. Böylece bir programın yetkileri, kodunun bütünlüğüyle aynı imza altında korunur — yetkileri taklit etmek (spoof) imzayı kırmayı gerektirir.</p></div>
-
-<h3>4. Requirements: kimin imzaladığını kısıtlar</h3>
-<p><strong>Requirement</strong>, bir kodun yalnızca bütün olmasını değil, <em>belirli bir kimlik tarafından</em> imzalanmış olmasını da şart koşan bir ifadedir. Örneğin "bu eklenti yalnızca ana uygulamayla ayni Team ID tarafından imzalanmışsa yüklensin". Doğrulama, kodun kendi bütünlük kontrolünün ötesinde bu şartı da denetler.</p>
-<div class="manpage src-apple"><div class="ref">codesign</div><p class="orig">the code requirement specified</p><p>Doğrulama, belirtilen code requirement'a göre yapılır: bir uygulama, kabul edeceği imzalayanları requirement ile tarif eder; böylece sahte ama "geçerli imzalı" bir binary reddedilir.</p></div>
-
-<h3>5. Certificate chain: güven nereden gelir</h3>
-<p>İmza bir CMS yapısıdır ve bir <strong>certificate chain</strong> taşır: geliştirici sertifikası → ara Apple sertifikaları → Apple root. Sistem bu zinciri güvenilir bir köke kadar doğrular. İki uç vardır: kimlikle imzalama (bir sertifikaya bağlı) ve <em>ad-hoc</em> imza (sertifika yok, yalnızca cdhash üretilir — iOS'ta sistem binary'leri sıkça böyledir ve güven trust cache'ten gelir).</p>
-
-<h3>6. Çalışma anında zorlama</h3>
-<p>İmza statik bir etiket değildir; çekirdek onu <em>çalışırken</em> zorlar. Bir kod sayfası ilk kez belleğe getirilirken (page fault), çekirdek o sayfanın hash'ini Code Directory'deki değerle karşılaştırır (<code>cs_validate_page</code>). Uymazsa süreç anında öldürülür. Yani bir binary belleğe yüklendikten sonra bile değiştirilemez.</p>
+<h3>4. Requirements: yalnızca bütün değil, "doğru imzacıdan"</h3>
+<p>Bütünlük (kod değişmedi) ile köken (kim imzaladı) ayrı sorulardır. <strong>Requirement</strong>, kabul edilebilir imzacıyı tarif eden, byte-kodlanmış bir <em>boolean ifadedir</em>. Requirements SuperBlob'u (magic <code>CSMAGIC_REQUIREMENTS</code> = <code>0xfade0c01</code>) tipe göre indekslenmiş requirement'lar taşır; en önemlisi <strong>Designated Requirement (DR)</strong>: "bu kodun kimliği nasıl doğrulanır" sorusunun cevabı.</p>
 <div class="deflist">
-<div><dt>notarization</dt><dd>macOS: Apple'ın binary'yi zararlı yazılım için taradığı ek onay. Sonuç bir "ticket" olarak dosyaya iliştirilir (stapling); Gatekeeper bunu kontrol eder.</dd></div>
-<div><dt>hardened runtime</dt><dd>Ek korumalar: imzasız kod enjeksiyonunu, DYLD_INSERT_LIBRARIES'i ve bellek koruma zayıflatmalarını engeller. Notarization için gereklidir.</dd></div>
+<div><dt>İfade dili</dt><dd>Sertifika zinciri, identifier ve Team ID üzerine mantıksal bir dil: <code>anchor apple</code> (doğrudan Apple imzalı — platform binary), <code>anchor apple generic</code> (Apple kök CA'sına çıkan herhangi bir Apple-verilmiş geliştirici sertifikası), <code>identifier "com.ornek.app"</code>, <code>and</code>/<code>or</code>.</dd></div>
+<div><dt>Team ID eşleştirme</dt><dd>Leaf sertifikanın alanlarına bakılır: <code>certificate leaf[subject.OU] = "ABCDE12345"</code> Team ID'yi sabitler. Tipik Developer ID DR'si: <code>identifier "…" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"</code> (artı WWDR ara sertifikasının varlık kontrolü).</dd></div>
+<div><dt>Nerede işe yarar</dt><dd>Bir ana uygulama, yükleyeceği eklentinin/XPC servisinin yalnızca kendi Team ID'siyle imzalanmasını DR ile şart koşabilir; böylece geçerli ama <em>başka birinin</em> imzaladığı bir binary reddedilir. Gatekeeper da indirilen uygulamayı DR'ına göre değerlendirir.</dd></div>
 </div>
-<p>İmzayı <strong>kimin zorladığı</strong> ayrı bir modülün konusudur: çekirdekteki AMFI (AppleMobileFileIntegrity) ve kullanıcı alanındaki amfid, Code Directory doğrulamasını ve trust cache kontrolünü yapar — bkz. bir sonraki modül.</p>`
+<div class="manpage src-apple"><div class="ref">codesign</div><p class="orig">-r, --requirements    During signing, indicates that internal requirements should be ... During verification ... the code satisfies the specified requirement.</p><p>Requirement'lar imza anında gömülür; doğrulama anında kodun belirtilen ifadeyi <em>sağladığı</em> denetlenir. Bir binary'nin kendi gömülü (internal) requirement'ı ile dışarıdan dayatılan requirement farklı olabilir — ör. işletim sistemi bir servise "yalnızca Apple imzalı olsun" dayatır.</p></div>
+
+<h3>5. Entitlements: imzaya mühürlü yetki plist'i</h3>
+<p><strong>Entitlements</strong>, bir programa verilen ayrıcalıkların (sandbox istisnaları, belirli servislere erişim, debugger olabilme…) bir Property List olarak imzaya gömülmüş halidir. İki biçimde durur: tarihsel XML plist (slot −5) ve modern, ayrıştırması güvenli <strong>DER</strong> kodlaması (slot −7). Her iki slot da CodeDirectory special slot'u olduğundan entitlements'ı değiştirmek cdhash'i bozar: yetkiyi "spoof" etmek imzayı kırmayı gerektirir.</p>
+<div class="deflist">
+<div><dt>Kimlik vs. yetki</dt><dd>Sertifika zinciri "sen kimsin"i, entitlements "ne yapabilirsin"i söyler. İmzalı olman, <code>com.apple.security.cs.debugger</code> gibi hassas bir yetkiyi kendine <em>veremeyeceğin</em> anlamına gelir — çünkü o yetkiyi taşıyan bir imza ancak Apple'ın onayladığı bir profile/sertifikayla üretilebilir.</dd></div>
+<div><dt>Kim okur</dt><dd>Çekirdek bazı yetkileri doğrudan zorlar; çoğunu ise AMFI/amfid ve servisler bir işlemin görev portundan entitlements'ını sorarak denetler ([[macos-amfi]]). Sandbox profilleri ([[macos-sip]] ekosisteminde TCC/sandbox) entitlements'a bakarak istisna tanır.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">codesign</div><p class="orig">--entitlements    When signing, take the file at ... and embed its contents in the signature as the entitlement data.</p><p>Entitlement verisi imza anında imzanın içine gömülür; böylece bir programın yetkileri, kodunun bütünlüğüyle <em>aynı mühür</em> altına girer. Görüntülemek için: <code>codesign -d --entitlements - path</code>.</p></div>
+
+<h3>6. CMS imzası ve sertifika zinciri: güvenin kökü</h3>
+<p>cdhash'in gerçekten beklenen tarafa ait olduğunu kanıtlayan şey, SuperBlob'un son slot'undaki (0x10000) <strong>CMS</strong> (Cryptographic Message Syntax, PKCS#7 SignedData) blob'udur. CMS, CodeDirectory'nin (dolayısıyla cdhash'in) üzerine atılmış asıl kriptografik imzadır ve bir <strong>certificate chain</strong> taşır.</p>
+<div class="deflist">
+<div><dt>Zincir</dt><dd>Leaf (ör. <em>Apple Development</em>, <em>Developer ID Application</em> ya da <em>Apple Distribution</em>) → ara sertifika (<em>Apple Worldwide Developer Relations</em>, WWDR) → kök (<em>Apple Root CA</em>). Sistem zinciri gömülü güvenilir köke kadar doğrular; imza anındaki zamanı sabitlemek için genelde bir güvenilir <em>timestamp</em> de bulunur (sertifika sonradan dolsa bile imza geçerli kalsın diye).</dd></div>
+<div><dt>Signed attributes</dt><dd>CMS imzası ham baytları değil, imzalı özniteliklerin içine konan cdhash'(ler)i kapsar; birden çok CodeDirectory varsa hepsinin cdhash'i buraya girer, böylece algoritma düşürerek (SHA-1'e indirip) kandırma engellenir.</dd></div>
+</div>
+
+<h3>7. Ad-hoc imza ve "her binary imzalı" dünyası</h3>
+<p>İmzanın bir ucu tam kimliktir; diğer ucu <strong>ad-hoc</strong> imzadır: CMS yok, sertifika yok, kimlik yok — yalnızca CodeDirectory (ve dolayısıyla cdhash) üretilir, <code>CS_ADHOC</code> bayrağı set edilir (<code>codesign -s -</code>; tire = ad-hoc). Ad-hoc imza "kim imzaladı"ya cevap vermez ama "kod değişti mi"ye verir: bütünlük vardır, köken yoktur. Güven, köken yerine bir <em>trust cache</em>'ten gelir (iOS/Apple Silicon sistem binary'leri: cdhash'leri çekirdeğe gömülü listede olduğu için güvenilir — [[macos-amfi]]).</p>
+<p><strong>Apple Silicon'da bu kritik bir kural haline gelir:</strong> arm64 Mach-O'lar çalışmak için <em>en az ad-hoc</em> imzalı olmak zorundadır. İmzasız bir arm64 binary'yi çekirdek çalıştırmayı reddeder; derleyici/linker bu yüzden yerel derlemelerde otomatik ad-hoc imza atar. (Intel macOS'ta imzasız binary çalışabiliyordu — bu, Apple Silicon'la gelen sertleşmedir.) Yani "imza istisna değil, kural" olur.</p>
+
+<h3>8. Çalışma anında zorlama: page-in doğrulaması</h3>
+<p>İmza statik bir etiket değildir; yük anında CMS/cdhash <em>trust</em>'ı AMFI ile bir kez kurulduktan sonra, her kod sayfası için bütünlük <strong>çalışma anında, sayfa fault ettikçe</strong> zorlanır. Bir kod sayfası ilk kez belleğe getirilirken ([[macos-vm]] page fault), çekirdek o sayfanın hash'ini hesaplar ve CodeDirectory'deki ilgili code slot ile karşılaştırır (<code>cs_validate_page</code>). Eşleşmezse sayfa "tainted/invalid" işaretlenir; <code>CS_KILL</code> set ise süreç anında <code>SIGKILL</code> alır. Yani binary belleğe yüklendikten <em>sonra</em> bile değiştirilemez: değişen sayfa bir dahaki fault'ta yakalanır.</p>
+<div class="deflist">
+<div><dt>CS_HARD vs. CS_KILL</dt><dd><code>CS_HARD</code>: geçersiz bir sayfayı <em>eşlemeyi</em> reddet (sayfa çalıştırılamaz). <code>CS_KILL</code>: süreç geçersizleşir geçersizleşmez öldür. Modern platformlarda imzalı süreçlerde ikisi de etkindir.</dd></div>
+<div><dt>Neden lazy?</dt><dd>Doğrulama yükte tek seferlik değil, sayfa sayfadır; bu hem demand paging'le uyumludur hem de "çalışırken kod yamalama" (runtime patching) saldırılarını kapatır. Hiç dokunulmayan bir sayfa hiç doğrulanmaz, maliyet yalnızca kullanılan koda düşer.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">xnu · bsd/kern/ubc_subr.c — cs_validate_page()</div><p>Çekirdek bir code-signed vnode'dan gelen sayfayı içeri alırken bu fonksiyon sayfanın hash'ini hesaplayıp CodeDirectory'deki slot değeriyle karşılaştırır. Uyuşmazsa sayfa geçersiz işaretlenir ve süreç CS bayraklarına göre öldürülür (<code>cs_invalid_page</code>). İmza blob'u daha önce <code>ubc_cs_blob_add</code> ile kaydedilmiştir.</p></div>
+
+<h3>9. Hardened runtime ve library validation: enjeksiyonu kapatmak</h3>
+<p>Bütünlük tek başına yetmez: saldırgan kendi <em>imzalı</em> kodunu başka bir sürece yükleyebilirse imzayı hiç kırmadan kazanır. Buna karşı iki ek katman vardır:</p>
+<div class="deflist">
+<div><dt>Library validation (<code>CS_REQUIRE_LV</code>)</dt><dd>Bir sürece yalnızca <em>aynı Team ID</em> ile ya da bir <em>platform binary</em> (Apple) olarak imzalı kütüphaneler yüklenebilir. Böylece saldırganın dylib'i (farklı Team ID) reddedilir — <code>DYLD_INSERT_LIBRARIES</code> ile kod enjeksiyonunun önü kesilir ([[macos-injection]]).</dd></div>
+<div><dt>Hardened runtime (<code>CS_RUNTIME</code>)</dt><dd>Varsayılan olarak library validation'ı açar, imzasız/yazılabilir-çalıştırılabilir bellek (JIT) ve <code>DYLD_*</code> ortam değişkenlerini kısıtlar, debugger iliştirmeyi engeller. Her gevşetme ancak açık bir entitlement ile mümkündür (<code>com.apple.security.cs.disable-library-validation</code>, <code>…allow-jit</code>). Notarization için hardened runtime zorunludur.</dd></div>
+</div>
+<p>Donanım tarafı bunu tamamlar: PAC/PPL gibi mekanizmalar imzalı kod sayfalarını ve kritik işaretçileri çekirdek düzeyinde kilitler ([[macos-mitigations]]). Saldırganın bu katmanlara karşı neyi başarması gerektiği ayrı modülün konusu: [[offensive-codesign]].</p>
+
+<h3>10. Notarization, Gatekeeper ve Android ile karşılaştırma</h3>
+<p>Kod imzalama "kim ve bütün mü"yü çözer; <strong>notarization</strong> ayrı bir soruyu ekler: "Apple bunu zararlı yazılıma karşı taradı mı?". Geliştirici binary'yi Apple'ın notary servisine yükler; Apple otomatik tarar ve cdhash'e bağlı bir <strong>ticket</strong> üretir. <code>stapler</code> bu bileti uygulamaya iliştirir (stapling); çevrimdışıyken bile kanıt yanında olur.</p>
+<div class="deflist">
+<div><dt>Gatekeeper / quarantine</dt><dd>İnternetten inen dosyaya <code>com.apple.quarantine</code> genişletilmiş özniteliği konur. İlk açılışta Gatekeeper (<code>spctl</code>/syspolicyd) imzayı (Developer ID), DR'ı ve notarization ticket'ını denetler; biri eksikse çalıştırmayı reddeder. Bu, imza <em>zorlamasının</em> kullanıcı-alanı/politika yüzüdür — çekirdek bütünlüğünün üstüne bir dağıtım güveni katmanı.</dd></div>
+<div><dt>Provisioning profile</dt><dd>iOS'ta (ve macOS'ta bazı durumlarda) hangi cihazların/entitlements'ın bir imzayla çalışabileceğini tarif eden, Apple imzalı bir profil. "Bu binary'nin cdhash'i şu cihazlarda şu yetkilerle koşabilir" der.</dd></div>
+<div><dt>Android ile koşutluk</dt><dd>Android da uygulamayı imzalar (APK Signing Block, v2/v3 şeması) ama güven modeli farklıdır: imza geliştiriciyi <em>sürümler arası</em> bağlar (TOFU — ilk kuruluma güven), merkezî bir Apple köküne değil. Çalışma-anında sayfa sayfa doğrulama Android'de dosya yerine blok düzeyinde <code>dm-verity</code> ile sistem bölümünde yapılır; uygulama bütünlüğü için Play Integrity/attestation kullanılır ([[android-attestation]]). Yani Apple "merkezî kök + çekirdek page-in zorlaması", Android "geliştirici-TOFU + verity + uzak attestation" yolunu seçer.</dd></div>
+</div>
+<p>İmzayı <strong>kimin zorladığı</strong> — AMFI (AppleMobileFileIntegrity) çekirdek uzantısı ve kullanıcı alanındaki amfid, trust cache ve provisioning kontrolü — bir sonraki modülün konusudur: [[macos-amfi]]. Açılıştan bu güven zincirinin nasıl köklendiği ise: [[macos-secureboot]].</p>`
   },
   underHood: {
-    html: '<p class="prose">İmza doğrulama, kullanıcı alanındaki <code>amfid</code> ile çekirdekteki AMFI (AppleMobileFileIntegrity) arasında paylaşılır. Çekirdek sayfa hash\'ini zorlar; politika kararlarını amfid\'ye sorar.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Bileşen</th><th>İçeriği</th><th>Görevi</th></tr></thead><tbody>' +
-      '<tr><td><b>Code directory</b></td><td>Sayfa sayfa hash + cdhash</td><td>Bütünlük: kod değişmedi mi</td></tr>' +
-      '<tr><td><b>Entitlements</b></td><td>Yetki plist\'i</td><td>Bu ikili neleri yapabilir</td></tr>' +
-      '<tr><td><b>Requirements</b></td><td>İmza kuralları</td><td>İmza kimden kabul edilir</td></tr>' +
-      '<tr><td><b>CMS + sertifika</b></td><td>İmzalı cdhash + zincir</td><td>Kimlik: imzalayan kim</td></tr>' +
-      '<tr><td><b>Notarization</b> (macOS)</td><td>Apple\'ın tarama bileti</td><td>Apple önceden taradı mı</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Zincirin çalışma anındaki uygulayıcısı: <code>vm_fault</code> bir kod sayfasını getirirken <code>cs_validate_page</code> çağrılır; hash eşleşmezse sayfa çalıştırılamaz işaretlenir ve süreç öldürülür. Bir sonraki modül (AMFI ve trust cache) bu zorlamanın çekirdek tarafını anlatır.</p>'
+    html: `<p class="prose">İmza iki ayrı anda iş görür. <strong>Yük anında</strong> (exec/mmap) imza blob'u kaydedilir ve AMFI, CMS zinciri + cdhash + entitlements üzerinden <em>trust</em>'ı bir kez kurar. <strong>Çalışma anında</strong> ise bütünlük her kod sayfası için ayrı zorlanır: sayfa belleğe fault ettikçe hash'i CodeDirectory ile karşılaştırılır. Aşağıdaki zincir bir kod sayfasının "page-in → doğrulama → karar" yolunu izler (XNU; Apple kaynağı açık olduğundan dosya düzeyinde takip edilebilir).</p>
+<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Bileşen</th><th>İçeriği</th><th>Hangi soru</th></tr></thead><tbody>
+<tr><td><b>CodeDirectory</b></td><td>Sayfa sayfa hash + special slot'lar</td><td>Bütünlük: kod değişti mi</td></tr>
+<tr><td><b>cdhash</b></td><td>CodeDirectory'nin hash'i (20 bayta kesik)</td><td>Kimlik anahtarı: hangi binary</td></tr>
+<tr><td><b>Requirements / DR</b></td><td>Byte-kodlu boolean ifade</td><td>İmza kimden kabul edilir</td></tr>
+<tr><td><b>Entitlements</b></td><td>İmzalı yetki plist'i (XML/DER)</td><td>Bu ikili neleri yapabilir</td></tr>
+<tr><td><b>CMS + sertifika</b></td><td>cdhash üzerine PKCS#7 + Apple zinciri</td><td>Kimlik: kim imzaladı</td></tr>
+<tr><td><b>Notarization</b> (macOS)</td><td>Apple'ın tarama ticket'ı</td><td>Apple önceden taradı mı</td></tr>
+</tbody></table></div>
+<ol class="chain">
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">exec/mmap → ubc_cs_blob_add()</span><span class="where">bsd/kern/ubc_subr.c</span><p>Mach-O yüklenirken <code>LC_CODE_SIGNATURE</code>'ın işaret ettiği SuperBlob bu vnode'a kaydedilir; CodeDirectory ayrıştırılır, cdhash hesaplanır. Format tarafı: [[macos-macho]].</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AMFI: trust kararı</span><span class="where">AppleMobileFileIntegrity + amfid</span><p>CMS zinciri Apple köküne doğrulanır (Developer ID için kullanıcı-alanı <code>amfid</code>'ye sorulur), cdhash trust cache/provisioning'e karşı denetlenir, entitlements onaylanır. Ayrıntı: [[macos-amfi]].</p></div></li>
+<li class="boundary"><div>trust kuruldu · artık sayfa sayfa bütünlük</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/vm/vm_fault.c" target="_blank" rel="noopener">vm_fault()</a><span class="where">osfmk/vm/vm_fault.c</span><p>Bir kod sayfasına ilk erişim bir page fault üretir; sayfa vnode pager ile dosyadan getirilir. Sanal bellek tarafı: [[macos-vm]].</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/ubc_subr.c" target="_blank" rel="noopener">cs_validate_page()</a><span class="where">bsd/kern/ubc_subr.c</span><p>Getirilen sayfanın hash'i hesaplanıp CodeDirectory'deki ilgili code slot ile karşılaştırılır. Eşleşirse sayfa geçerli; dokunulmamış sayfalar hiç doğrulanmaz (maliyet kullanılan koda düşer).</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">cs_invalid_page() → SIGKILL</span><span class="where">bsd/kern/kern_cs.c</span><p>Hash uyuşmazsa sayfa "tainted" işaretlenir; <code>CS_HARD</code> eşlemeyi reddeder, <code>CS_KILL</code> süreci anında öldürür. Belleğe yüklenmiş bir binary bile değiştirilemez.</p></div></li>
+</ol>
+<p class="prose" style="margin-top:14px">Neden bu ayrım? Pahalı ve sürüm-bağımlı <em>güven</em> işi (CMS, zincir, politika) yükte bir kez yapılır; ucuz ve sık <em>bütünlük</em> işi (sayfa hash karşılaştırma) çalışma boyunca donanım hızında tekrarlanır. Zorlamanın çekirdek tarafı ve trust cache: [[macos-amfi]]; bu güvenin açılıştaki kökü: [[macos-secureboot]].</p>`
   },
   tryIt: {
     items: [
-      { h3: '1. İmzayı incele (macOS)', p: 'codesign imzanın bileşenlerini döker: kod dizini, cdhash, sertifika zinciri, noterleme durumu.',
-        shells: [{ label: 'terminal (macOS, temsilî)', copy: 'codesign -dvvv /System/Applications/Calculator.app', pre: '<span class="c">$</span> codesign -dvvv app\nCodeDirectory v=20500 hashType=sha256 <span class="g">pageSize=4096</span>\nCDHash=3a7f...9c2b\nAuthority=Apple Development: Deniz\nAuthority=Apple Root CA\n<span class="g">Notarized=yes</span>' }] },
-      { h3: '2. Yetkileri gör (macOS)', p: 'Bir ikiliye verilen yetkileri (entitlements) plist olarak dök. Ayrıcalıklı ikililerde ilginç anahtarlar görürsün.',
-        shells: [{ label: 'terminal (macOS, temsilî)', copy: 'codesign -d --entitlements :- app', pre: '<span class="c">$</span> codesign -d --entitlements :- app\n&lt;dict&gt;\n  &lt;key&gt;com.apple.security.app-sandbox&lt;/key&gt;&lt;true/&gt;\n&lt;/dict&gt;' }] }
+      { h3: '1. İmza bileşenlerini dök (macOS)', p: 'codesign -dvvv CodeDirectory başlığını (version, hashType, pageSize), code slot sayısını (CDHash\'in dayandığı sayfa hash\'leri), cdhash(leri) ve sertifika zincirini (Authority satırları) gösterir. Lab\'daki imza yapısının gerçek çıktısı.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'codesign -dvvv /System/Applications/Calculator.app', pre: `<span class="c">$</span> codesign -dvvv /System/Applications/Calculator.app
+Executable=/System/Applications/Calculator.app/Contents/MacOS/Calculator
+Identifier=com.apple.calculator
+Format=app bundle with Mach-O universal (x86_64 arm64e)
+<span class="t">CodeDirectory</span> v=20400 size=1337 flags=0x0(none) hashes=36+7 location=embedded
+  <span class="g">hashType=sha256 size=32</span>   <span class="c"># 32 bayt = SHA-256; 36 code slot + 7 special slot</span>
+<span class="t">CDHash</span>=3a7f1c...9c2b
+Signature size=4442
+<span class="g">Authority=Software Signing</span>
+Authority=Apple Code Signing Certification Authority
+Authority=Apple Root CA        <span class="c"># zincir Apple köküne çıkıyor (platform binary)</span>
+Info.plist entries=38
+TeamIdentifier=not set         <span class="c"># Apple platform binary'leri Team ID taşımaz</span>` }] },
+      { h3: '2. Yetkileri (entitlements) oku (macOS)', p: 'Entitlements, imzaya mühürlü bir plist\'tir. Ayrıcalıklı ikililerde (ör. bir sistem servisi) ilginç anahtarlar görürsün; değiştirmek cdhash\'i bozar.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'codesign -d --entitlements - /System/Applications/Calculator.app', pre: `<span class="c">$</span> codesign -d --entitlements - /System/Applications/Calculator.app
+<span class="c">[Dict]</span>
+  <span class="s">com.apple.security.app-sandbox</span> = true
+  <span class="s">com.apple.security.network.client</span> = true
+  <span class="s">com.apple.security.files.user-selected.read-write</span> = true
+<span class="c"># imzalı olmak bu yetkileri "kendine verebildiğin" anlamına gelmez:</span>
+<span class="c"># hassas bir entitlement ancak Apple'ın onayladığı bir profille imzalanabilir</span>` }] },
+      { h3: '3. Designated Requirement\'ı gör (macOS)', p: '-r- imzanın "kabul edilebilir imzacı" ifadesini (DR) stdout\'a döker. Team ID ve anchor\'ın ifadeye nasıl girdiğini burada okursun.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'codesign -d -r- /path/to/YourApp.app', pre: `<span class="c">$</span> codesign -d -r- /System/Applications/Calculator.app
+<span class="c"># platform binary (Apple imzalı):</span>
+designated =&gt; <span class="g">anchor apple</span> and identifier "com.apple.calculator"
+
+<span class="c">$</span> codesign -d -r- /Applications/BirGeliştiriciUygulaması.app
+<span class="c"># Developer ID imzalı bir uygulamada tipik DR:</span>
+designated =&gt; identifier "com.ornek.app" and <span class="g">anchor apple generic</span> and \\
+  certificate leaf[subject.OU] = <span class="g">"ABCDE12345"</span>   <span class="c"># Team ID</span>` }] },
+      { h3: '4. İmza load command\'ini bul (macOS)', p: 'İmzanın __LINKEDIT\'te nerede durduğunu Mach-O düzeyinde görürsün: LC_CODE_SIGNATURE yalnızca dosya içindeki ofseti (dataoff) ve boyutu (datasize) tutar; asıl SuperBlob o ofsettedir.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'otool -l /System/Applications/Calculator.app/Contents/MacOS/Calculator | grep -A5 LC_CODE_SIGNATURE', pre: `<span class="c">$</span> otool -l .../Calculator | grep -A5 LC_CODE_SIGNATURE
+      cmd <span class="t">LC_CODE_SIGNATURE</span>
+  cmdsize 16
+  <span class="g">dataoff</span>  246096      <span class="c"># __LINKEDIT içindeki imza ofseti</span>
+  <span class="g">datasize</span> 18576       <span class="c"># SuperBlob boyutu</span>` }] },
+      { h3: '5. Gatekeeper değerlendirmesi ve tamper kanıtı (macOS)', p: 'spctl bir uygulamayı Gatekeeper gözüyle değerlendirir (imza + DR + notarization). codesign --verify ise bütünlüğü sınar; bir baytı değiştirip tekrar çalıştırmak "sealed resource" uyuşmazlığını ortaya çıkarır.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'spctl -a -vv /path/to/YourApp.app', pre: `<span class="c">$</span> spctl -a -vv /Applications/BirGeliştiriciUygulaması.app
+/Applications/BirGeliştiriciUygulaması.app: <span class="g">accepted</span>
+source=<span class="g">Notarized Developer ID</span>
+origin=Developer ID Application: Örnek (ABCDE12345)
+
+<span class="c"># bir baytı bozup bütünlüğü sına:</span>
+<span class="c">$</span> codesign --verify --verbose /Applications/BozulmuşUygulama.app
+<span class="hi">.../Contents/MacOS/app: a sealed resource is missing or invalid</span>
+<span class="hi">test-requirement: code failed to satisfy specified code requirement(s)</span>` }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Kod dizini (code directory) neyi saklar?', opts: ['Tüm ikilinin tek bir hash\'ini', 'Her kod sayfasının ayrı hash\'ini', 'Yalnızca sertifikayı'], answer: 'Her kod sayfasının ayrı hash\'ini',
-        ok: 'Doğru. Her sayfanın ayrı hash\'i tutulur; bu yüzden tek bir sayfanın değişmesi yalnızca o sayfanın kontrolünde yakalanır ve bütünlük sayfa düzeyinde korunur.', no: 'İpucu: doğrulama neden "sayfa sayfa" yapılabiliyor?' },
-      { q: 'Değiştirilmiş bir kod sayfası ne zaman yakalanır?', opts: ['Hiç', 'Derleme anında', 'Çekirdek sayfayı belleğe alırken (çalışma anında)'], answer: 'Çekirdek sayfayı belleğe alırken (çalışma anında)',
-        ok: 'Doğru. AMFI sayfayı belleğe getirirken hash\'i kontrol eder; uyuşmazsa süreç öldürülür. Doğrulama çalışma anında ve sayfa sayfadır.', no: 'İpucu: imza yükleme anında tek sefer mi, yoksa her sayfa için mi kontrol edilir?' },
-      { q: 'Sertifika zinciri ile entitlements farkı nedir?', opts: ['Aynı şeydir', 'Zincir "kim", entitlements "ne yapabilir" sorusudur', 'Entitlements kodu şifreler'], answer: 'Zincir "kim", entitlements "ne yapabilir" sorusudur',
-        ok: 'Doğru. Kimlik (sertifika zinciri) ve yetki (entitlements) ayrı sorulardır: imzalayanı doğrulamak, ikiliye ne izni verildiğini belirlemekten farklıdır.', no: 'İpucu: biri kimliği, diğeri ayrıcalığı belirtir.' }
+      { q: 'cdhash tam olarak neyin hash\'idir ve neden önemlidir?', opts: ['Yalnızca __TEXT segmentinin', 'CodeDirectory blob\'unun tamamının', 'CMS imzasının'], answer: 'CodeDirectory blob\'unun tamamının',
+        ok: 'Doğru. cdhash, CodeDirectory\'nin (tüm sayfa hash\'leri + special slot\'lar dâhil) hash\'idir; dolaylı olarak her şeyi özetler ve binary\'nin kimliği olarak trust cache/AMFI tarafından kullanılır.', no: 'İpucu: CodeDirectory zaten her sayfanın hash\'ini içeriyor. Onun hash\'i neyi özetler?' },
+      { q: 'Ad-hoc imza ile kimlikli (CMS) imza arasındaki temel fark nedir?', opts: ['Ad-hoc\'ta sayfa hash\'leri yoktur', 'Ad-hoc\'ta CMS/sertifika yoktur; yalnızca cdhash üretilir', 'Ad-hoc yalnızca Intel\'de çalışır'], answer: 'Ad-hoc\'ta CMS/sertifika yoktur; yalnızca cdhash üretilir',
+        ok: 'Doğru. Ad-hoc imza bütünlüğü (cdhash) verir ama kökeni vermez: CMS ve sertifika yoktur. Apple Silicon her arm64 binary\'den en az ad-hoc imza ister; güven ise trust cache\'ten gelir.', no: 'İpucu: ad-hoc "kod değişti mi"ye cevap verir ama "kim imzaladı"ya veremez. Hangi parça eksik?' },
+      { q: 'Library validation (CS_REQUIRE_LV) neyi engeller?', opts: ['Tüm imzasız kodu', 'Farklı Team ID ile imzalı bir dylib\'in sürece yüklenmesini', 'Sayfa hash uyuşmazlığını'], answer: 'Farklı Team ID ile imzalı bir dylib\'in sürece yüklenmesini',
+        ok: 'Doğru. Library validation yalnızca aynı Team ID veya platform (Apple) imzalı kütüphanelerin yüklenmesine izin verir; böylece DYLD_INSERT_LIBRARIES ile kod enjeksiyonunu kapatır.', no: 'İpucu: saldırgan kendi imzalı dylib\'ini başka Team ID ile enjekte etmeye çalışırsa ne olur?' },
+      { q: 'Değiştirilmiş bir kod sayfası ne zaman ve hangi fonksiyonla yakalanır?', opts: ['Derleme anında, linker tarafından', 'Çalışma anında, sayfa fault ettiğinde cs_validate_page ile', 'Hiç yakalanmaz'], answer: 'Çalışma anında, sayfa fault ettiğinde cs_validate_page ile',
+        ok: 'Doğru. Sayfa belleğe fault ettikçe cs_validate_page hash\'i CodeDirectory ile karşılaştırır; uyuşmazsa CS_KILL ile süreç öldürülür. Doğrulama yükte tek sefer değil, sayfa sayfadır.', no: 'İpucu: doğrulama yükleme anında tek seferlik mi, yoksa her sayfa içeri alınırken mi?' }
     ]
   },
-  next: { eyebrow: 'Sıradaki · macOS Modül 16', title: 'AMFI ve trust cache', desc: 'Çekirdek imzayı tam olarak nasıl zorlar? amfid, provisioning profile ve trust cache ne iş görür?' },
+  next: { eyebrow: 'Sıradaki · macOS Modül 18', title: 'AMFI ve trust cache', desc: 'Çekirdek imzayı tam olarak nasıl zorlar? amfid, provisioning profile ve trust cache ne iş görür? İmzanın "kim zorluyor" tarafı.' },
   sources: [
-    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'Bölüm 5: Code Signing' },
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'Code Signing (özetlenerek)' },
     { href: 'https://developer.apple.com/documentation/security/code_signing_services', text: 'Apple — Code Signing Services' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'xnu — cs_validate_page', note: 'bsd/kern/ubc_subr.c' }
+    { href: 'https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements', text: 'Apple TN3127 — Inside Code Signing: Requirements', note: 'requirement dili' },
+    { href: 'https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution', text: 'Apple — Notarizing macOS software', note: 'notarization / stapling' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/cs_blobs.h', text: 'xnu — cs_blobs.h', note: 'CS_CodeDirectory / SuperBlob / magic' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/ubc_subr.c', text: 'xnu — ubc_subr.c', note: 'cs_validate_page (birincil)' },
+    { href: 'https://www.unix.com/man-page/osx/1/codesign/', text: 'man codesign', note: 'codesign(1) seçenekleri' }
   ],
   pageTitle: 'Kod İmzalama (macOS)'
 };

@@ -8,7 +8,20 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: bayrak/bit şeritleri (clone flag kümesi, futex word) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.good { border-color: var(--ok); background: var(--ok-soft); } .bitcell.good .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -17,7 +30,7 @@ var MODULE = {
   eyebrow: 'Modül 11 · Linux · Eşzamanlılık',
   titleHTML: 'İş parçacıkları ve <code>futex</code>: paylaşımın bedeli',
   lede: 'fork() belleği kopyalar; thread\'ler ise paylaşır. Bu modülde iki iş parçacığının (thread) aynı belleği nasıl paylaştığını, bir kilidin (mutex) çekirdeğe hiç gitmeden nasıl alındığını ve çekişme (contention) olunca futex ile nasıl uyuyup uyandığını adım adım izleyeceksin.',
-  meta: ['~18 dk', 'ön koşul: fork, süreçler', 'çekirdek: Linux 6.x'],
+  meta: ['~25 dk', 'ön koşul: fork, süreçler, kilitler', 'çekirdek: Linux 6.x', 'derinlik: posix + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'fork() modülünde çocuğun belleğin bir <em>kopyasını</em> aldığını gördük (copy-on-write): çocuğun yazdığı <code>x</code> ebeveyni etkilemiyordu. Thread\'ler tam tersidir. Bir thread aslında <code>clone()</code> ile yaratılır ama bu kez <code>CLONE_VM</code> bayrağıyla: yeni iş parçacığı yeni bir adres uzayı almaz, var olanı <strong>paylaşır</strong>. Aynı değişkenler, aynı heap, aynı açık dosyalar.',
@@ -118,7 +131,7 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: thread'ler ve futex nasıl çalışır?",
-    html: `<p class="lead">Bir thread, fork() ile doğan ayrı bir process'in tersidir: belleği kopyalamak yerine paylaşır. Bu paylaşımın ne olduğu, kernel'in thread'leri nasıl gördüğü ve bir mutex kilidinin çoğu zaman kernel'e hiç inmeden nasıl çalıştığı, eşzamanlı programlamanın temelidir. Bu bölüm man sayfalarına dayanır.</p>
+    html: `<p class="lead">İskelet basit: thread'ler belleği paylaşır, kilit çoğu zaman kernel'e inmez. Asıl ayrıntı başka yerde: clone()'a verilen tam bayrak kümesinde, kernel'in bir thread'i task olarak nasıl gördüğünde, TLS tabanının %fs ile nasıl kurulduğunda, futex word'ün üç durumunda, pthread_join'in çıkışta nasıl bir futex uyandırdığında ve ölen bir thread'in bıraktığı kilidi kimin kurtardığında. Bu bölüm o katmanı POSIX ve çekirdek kaynağı seviyesinde açar.</p>
 
 <h3>1. Bir thread neyi paylaşır, neyi paylaşmaz?</h3>
 <p>Aynı process içindeki thread'ler aynı programı çalıştırır ve çoğu kaynağı ortak kullanır; ama her birinin kendine ait olan bazı şeyleri de vardır. Bir thread'de yapılan değişikliğin neden diğerinde de göründüğünü (ya da görünmediğini) bu ayrım belirler.</p>
@@ -126,56 +139,112 @@ var MODULE = {
 <div><dt>global memory</dt><dd>Data ve heap segment'leri tüm thread'lerce paylaşılır — bir thread'in yazdığı global değişkeni diğeri görür. Senkronizasyon ihtiyacı buradan doğar.</dd></div>
 <div><dt>stack</dt><dd>Her thread'in kendi stack'i vardır; yerel (automatic) değişkenler thread'e özeldir.</dd></div>
 <div><dt>file descriptors</dt><dd>Açık file descriptor'lar paylaşılır — bir thread'in açtığı dosyayı diğeri aynı fd ile kullanır.</dd></div>
-<div><dt>signal handlers</dt><dd>Signal disposition'ları process genelindedir; ama her thread'in kendi signal mask'i olabilir.</dd></div>
+<div><dt>signal handlers</dt><dd>Signal disposition'ları process genelindedir; ama her thread'in kendi signal mask'i (<code>pthread_sigmask</code>) ve kendi <code>errno</code>'su olabilir.</dd></div>
 <div><dt>PID / cwd / umask</dt><dd>Process ID, working directory, umask, user/group ID'leri paylaşılır.</dd></div>
 </div>
-<div class="manpage"><div class="ref">7 pthreads · THREADS</div><p class="orig">These threads share the same global memory (data and heap segments), but each thread has its own stack (automatic variables).</p><p>İşte fork ile en temel fark: fork bir process'i kopyalar (ayrı address space); thread ise aynı address space'i paylaşır. Paylaşılan heap'e iki thread aynı anda yazarsa veri yarışı (race condition) olur — kilit bu yüzden gerekir.</p></div>
+<div class="manpage src-posix"><div class="ref">7 pthreads · THREADS</div><p class="orig">These threads share the same global memory (data and heap segments), but each thread has its own stack (automatic variables).</p><p>İşte fork ile en temel fark: fork bir process'i kopyalar (ayrı address space); thread ise aynı address space'i paylaşır. Paylaşılan heap'e iki thread aynı anda yazarsa veri yarışı (race condition) olur — kilit bu yüzden gerekir. fork'un copy-on-write'ı için: [[linux-fork]].</p></div>
 
-<h3>2. 1:1 model: her thread bir kernel task'ı</h3>
-<p>Linux'ta thread kütüphanesi NPTL (Native POSIX Thread Library), 1:1 modeli uygular: her kullanıcı-seviyesi thread, kernel'in ayrı bir scheduling entity'sine (task) karşılık gelir. Yani kernel thread'leri doğrudan zamanlar; ayrı bir kullanıcı-alanı zamanlayıcısı yoktur.</p>
-<div class="manpage"><div class="ref">7 pthreads · LINUX IMPLEMENTATIONS</div><p class="orig">Both of these are so-called 1:1 implementations, meaning that each thread maps to a kernel scheduling entity.</p><p>Bunun sonucu: bir process içinde N thread varsa, kernel'de N task görünür. Bu task'lar bir <strong>thread group</strong> oluşturur. Thread group'un ortak bir PID'si (tgid) vardır ama her thread'in kendine özgü bir TID'si (thread ID) vardır.</p></div>
-<div class="manpage"><div class="ref">7 pthreads · NPTL</div><p class="orig">all members of a thread group share the same PID.</p><p><code>getpid()</code> tüm thread'lerde aynı değeri (process ID) döndürür; <code>gettid()</code> ise o thread'e özgü TID'yi verir. <code>ps -T</code> veya <code>/proc/&lt;pid&gt;/task/</code> ile bir process'in thread'lerini TID'leriyle görebilirsin.</p></div>
-
-<h3>3. clone() ile bir thread nasıl doğar?</h3>
-<p>fork() ile thread yaratma arasındaki tek fark, altta yatan <code>clone()</code> çağrısına verilen flag'lerdir. fork hiçbir şey paylaşmaz; thread ise aşağıdaki flag'lerle neredeyse her şeyi paylaşır:</p>
-<div class="deflist">
-<div><dt>CLONE_VM</dt><dd>Address space paylaşılır (bellek kopyalanmaz). Thread'i thread yapan asıl flag budur.</dd></div>
-<div><dt>CLONE_FILES</dt><dd>File descriptor tablosu paylaşılır.</dd></div>
-<div><dt>CLONE_FS</dt><dd>Working directory, root directory, umask paylaşılır.</dd></div>
-<div><dt>CLONE_SIGHAND</dt><dd>Signal handler tablosu paylaşılır.</dd></div>
-<div><dt>CLONE_THREAD</dt><dd>Yeni task aynı thread group'a (aynı PID) konur.</dd></div>
-<div><dt>CLONE_SETTLS</dt><dd>Thread-local storage (TLS) için ayrı bir alan kurulur.</dd></div>
+<h3>2. clone() bayrak kümesi: pthread_create'in gerçek imzası</h3>
+<p>fork() ile thread yaratma arasındaki tek fark, altta yatan <code>clone()</code> çağrısına verilen bayrak (flag) kümesidir. fork yalnızca <code>SIGCHLD</code> verir ve hiçbir şey paylaşmaz; glibc/NPTL ise <code>pthread_create</code> için şu bayrak kümesiyle clone çağırır:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">bayrak</span><span class="nm">CLONE_VM</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_FS</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_FILES</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_SIGHAND</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_THREAD</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_SYSVSEM</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_SETTLS</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_PARENT_SETTID</span></div>
+  <div class="bitcell"><span class="r">bayrak</span><span class="nm">CLONE_CHILD_CLEARTID</span></div>
+  <span class="legend">Mavi (CLONE_VM) thread'i thread yapan paylaşım; son ikisi (SETTID/CLEARTID) join mekanizmasını kurar.</span>
 </div>
-<p>fork() bu flag'lerin hiçbirini kullanmaz (yalnızca SIGCHLD); bu yüzden fork modülündeki copy-on-write devreye girer. Thread'de kopyalama yoktur — bu hem hızlıdır hem de senkronizasyon sorumluluğunu programcıya yükler.</p>
+<div class="deflist">
+<div><dt>CLONE_VM</dt><dd>Adres uzayı (address space) paylaşılır, kopyalanmaz. Thread'i thread yapan asıl bayrak budur — aynı <code>mm_struct</code>.</dd></div>
+<div><dt>CLONE_FS</dt><dd>Working directory, root directory ve umask paylaşılır (aynı <code>fs_struct</code>).</dd></div>
+<div><dt>CLONE_FILES</dt><dd>File descriptor tablosu paylaşılır; bir thread'in açtığı fd diğerinde de geçerlidir.</dd></div>
+<div><dt>CLONE_SIGHAND</dt><dd>Signal handler tablosu paylaşılır (aynı <code>sighand_struct</code>).</dd></div>
+<div><dt>CLONE_THREAD</dt><dd>Yeni task aynı thread group'a girer: ortak tgid (PID), ortak sinyal hedefi.</dd></div>
+<div><dt>CLONE_SYSVSEM</dt><dd>System V semaphore undo (<code>semadj</code>) değerleri paylaşılır; bir thread çıkarken semafor geri alımı ortak kalır.</dd></div>
+<div><dt>CLONE_SETTLS</dt><dd>Yeni thread için thread-local storage (TLS) tabanı kurulur — x86-64'te <code>%fs</code> taban yazmacı (bkz. bölüm 4).</dd></div>
+<div><dt>CLONE_PARENT_SETTID</dt><dd>Yeni task'ın TID'si, çağıran tarafın verdiği bir adrese yazılır; pthread kütüphanesi yeni thread'in TID'sini böyle öğrenir.</dd></div>
+<div><dt>CLONE_CHILD_CLEARTID</dt><dd>Thread çıkarken kernel bu adresteki TID'yi sıfırlar ve o adres üzerinde bir futex uyandırır — <code>pthread_join</code>'un temeli (bkz. bölüm 7).</dd></div>
+</div>
+<div class="manpage src-posix"><div class="ref">2 clone · DESCRIPTION</div><p class="orig">these calls allow the child process to share parts of its execution context with the calling process, such as the virtual address space, the table of file descriptors, and the table of signal handlers.</p><p>fork bu bayrakların hiçbirini kullanmaz; o yüzden fork modülündeki copy-on-write devreye girer. Thread'de kopyalama yoktur — bu hem hızlıdır hem de senkronizasyon sorumluluğunu tümüyle programcıya yükler. fork ↔ clone sürekliliği: [[linux-fork]].</p></div>
 
-<h3>4. futex: kilidin ucuz yolu</h3>
-<p>Bir mutex kilidi her seferinde kernel'e inseydi, kilitleme çok yavaş olurdu. Linux'un çözümü <strong>futex</strong> (fast user-space mutex): kilit çekişmesiz (uncontended) olduğunda — yani kimse beklemiyorsa — kilit tamamen user space'te, atomic bir komutla alınır; kernel hiç devreye girmez.</p>
-<div class="manpage"><div class="ref">2 futex · DESCRIPTION</div><p class="orig">In the uncontended case, a thread can access or modify the lock state with atomic instructions. (Such instructions are performed entirely in user mode, and the kernel maintains no information about the lock state.)</p><p>Yani bir mutex'i alıp bırakmanın tipik (çekişmesiz) yolu bir CAS (compare-and-swap) komutudur; syscall yoktur, bağlam değişimi (context switch) yoktur. futex yalnızca <strong>contention</strong> (çekişme) olduğunda, yani bir thread meşgul bir kilidi beklemek zorunda kaldığında kernel'e iner.</p></div>
-<div class="manpage"><div class="ref">2 futex · DESCRIPTION</div><p class="orig">The futex() system call provides a method for waiting until a certain condition becomes true. It is typically used as a blocking construct in the context of shared-memory synchronization.</p><p>Çekişme olduğunda thread <code>FUTEX_WAIT</code> ile kendini kernel'de uyutur (meşgul beklemez, CPU harcamaz); kilidi bırakan thread ise bekleyen varsa <code>FUTEX_WAKE</code> ile onu uyandırır. Kernel'e iniş yalnızca bu "nadir" durumda olur.</p></div>
+<h3>3. tgid vs tid: çekirdek bir thread'i nasıl görür?</h3>
+<p>Linux'ta thread kütüphanesi NPTL (Native POSIX Thread Library) <strong>1:1 modeli</strong> uygular: her kullanıcı-seviyesi thread, çekirdekte ayrı bir zamanlama varlığına (task, <code>task_struct</code>) karşılık gelir. Ayrı bir kullanıcı-alanı zamanlayıcısı yoktur; task'ları doğrudan çekirdek zamanlayıcısı sıraya alır (bkz. [[linux-scheduler]]).</p>
+<div class="manpage src-posix"><div class="ref">7 pthreads · LINUX IMPLEMENTATIONS</div><p class="orig">Both of these are so-called 1:1 implementations, meaning that each thread maps to a kernel scheduling entity.</p><p>Bunun sonucu: bir process içinde N thread varsa çekirdekte N task görünür. Bu task'lar bir <strong>thread group</strong> oluşturur. Thread group'un ortak bir PID'si (<code>tgid</code>) vardır ama her thread'in kendine özgü bir TID'si (<code>tid</code>) vardır. İlk thread (group leader) için <code>tid == tgid</code>'dir.</p></div>
+<div class="manpage src-posix"><div class="ref">7 pthreads · NPTL</div><p class="orig">all members of a thread group share the same PID.</p><p><code>getpid()</code> tüm thread'lerde aynı değeri (process ID = tgid) döndürür; <code>gettid()</code> ise o thread'e özgü TID'yi verir. Çekirdekte her thread için <code>/proc/&lt;pid&gt;/task/&lt;tid&gt;</code> dizini açılır; <code>/proc/&lt;pid&gt;/status</code> dosyasındaki <code>Threads:</code> satırı o anki thread sayısını gösterir. Bir sinyal (ör. <code>kill</code>) tgid'ye gönderildiğinde çekirdek onu uygun bir thread'e teslim eder.</p></div>
 
-<h3>5. Üstüne kurulanlar ve fork farkı</h3>
-<p>pthread mutex, condition variable, semaphore ve read-write lock — hepsi futex üstüne kuruludur; "hızlı yol user space, yavaş yol kernel" deseni aynıdır. Bir condition variable'ın <code>pthread_cond_wait</code>'i de bir futex üzerinde uyur.</p>
-<p>Özet fark: <strong>fork kopyalar, thread paylaşır.</strong> fork güvenlidir ama izolasyon ister (process'ler birbirinin belleğini göremez); thread hızlıdır ve veri paylaşımı kolaydır ama her paylaşılan veri için senkronizasyon (mutex/atomic) sorumluluğu programcıdadır. Yanlış kilitleme → race condition, deadlock; eksik kilitleme → bozuk veri.</p>`
+<h3>4. TLS ve %fs tabanı: her thread'in özel değişkenleri</h3>
+<p>Thread'ler belleği paylaştığına göre, <code>errno</code> gibi "her thread'e ayrı olması gereken" değişkenler nereye konur? Cevap <strong>thread-local storage (TLS)</strong>: C'de <code>__thread</code> (ya da <code>thread_local</code>) ile işaretlenen değişkenler her thread için ayrı bir kopyada tutulur. glibc bunları, her thread'in başına yerleştirdiği bir <strong>thread control block (TCB)</strong> içinde saklar.</p>
+<p>Peki bir thread "benim TCB'm nerede" sorusunu nasıl donanım hızında yanıtlar? x86-64'te bunun için bir segment taban yazmacı ayrılmıştır: <strong><code>%fs</code></strong>. TCB'nin adresi <code>%fs</code> tabanına yazılır; <code>__thread</code> bir değişkene erişim <code>%fs</code>'e göreli tek bir komuta derlenir. Bağlam değişiminde çekirdek <code>%fs</code> tabanını o thread'inkiyle değiştirir — yani <code>errno</code> aynı sanal adreste görünse de her thread farklı fiziksel kopyayı okur.</p>
+<p>Bu taban, thread doğarken <code>CLONE_SETTLS</code> bayrağıyla kurulur. Alt seviyede kullanıcı alanı bunu x86-64'te <code>arch_prctl(ARCH_SET_FS, addr)</code>, 32-bit x86'da ise <code>set_thread_area()</code> (GDT'de bir girişle <code>%gs</code>) ile yapar.</p>
+<div class="manpage src-code"><div class="ref">arch/x86 · copy_thread() — CLONE_SETTLS</div><p>clone <code>CLONE_SETTLS</code> ile çağrıldığında çekirdek mimariye özel <code>copy_thread()</code> içinde yeni task'ın TLS tabanını (x86-64'te <code>%fs</code> base MSR'ı) verilen <code>newtls</code> değerine kurar. Böylece thread daha ilk komutundan itibaren kendi <code>errno</code>'sunu ve <code>__thread</code> değişkenlerini doğru kopyada görür. Kullanıcı alanı aynı tabanı sonradan <code>arch_prctl(ARCH_SET_FS)</code> ile de değiştirebilir.</p></div>
+
+<h3>5. futex: kilidin iki katmanı (fast path / slow path)</h3>
+<p>Bir mutex kilidi her seferinde kernel'e inseydi, kilitleme çok yavaş olurdu. Linux'un çözümü <strong>futex</strong> (fast user-space mutex): kilidin durumu, paylaşılan bellekte 32-bit bir tamsayıdır — <strong>futex word</strong>. glibc'nin kullandığı klasik üç durum şudur:</p>
+<div class="bitstrip">
+  <div class="bitcell good"><span class="r">değer 0</span><span class="nm">boş (unlocked)</span></div>
+  <div class="bitcell k"><span class="r">değer 1</span><span class="nm">kilitli, bekleyen yok</span></div>
+  <div class="bitcell sec"><span class="r">değer 2</span><span class="nm">kilitli, bekleyen var</span></div>
+  <span class="legend">0→1 geçişi tek bir atomik CAS; syscall yok. Yalnızca "2" durumunda futex(WAIT/WAKE) için çekirdeğe inilir.</span>
+</div>
+<p>Kilidi almak, futex word'ü atomik bir <strong>compare-and-swap (CAS)</strong> ile 0'dan 1'e çevirmektir: kimse beklemiyorsa (uncontended) iş burada biter, çekirdeğe hiç gidilmez. Bu "hızlı yol (fast path)".</p>
+<div class="manpage src-posix"><div class="ref">2 futex · DESCRIPTION</div><p class="orig">In the uncontended case, a thread can access or modify the lock state with atomic instructions. (Such instructions are performed entirely in user mode, and the kernel maintains no information about the lock state.)</p><p>Çekişmesiz durumda tüm iş kullanıcı modundadır; çekirdek kilidin varlığından bile haberdar değildir. futex syscall yalnızca <strong>contention</strong> (çekişme) olduğunda, yani bir thread meşgul bir kilidi beklemek zorunda kaldığında devreye girer.</p></div>
+<div class="manpage src-posix"><div class="ref">2 futex · DESCRIPTION</div><p class="orig">The futex() system call provides a method for waiting until a certain condition becomes true. It is typically used as a blocking construct in the context of shared-memory synchronization.</p><p>Çekişmede bekleyen thread <code>FUTEX_WAIT</code> ile kendini çekirdekte uyutur: çekirdek, "futex word hâlâ beklediğim değer mi?" diye atomik olarak bakar; öyleyse thread'i o adrese bağlı bir bekleme kuyruğuna koyar ve uyutur (CPU harcamaz). Kilidi bırakan thread, word'de "bekleyen var" (2) işaretini görünce <code>FUTEX_WAKE</code> ile bir bekleyeni uyandırır. <code>FUTEX_WAIT_PRIVATE</code> varyantı ise futex'in süreç-içi (paylaşılmayan) olduğunu söyleyerek çekirdek tarafında daha ucuz bir yol kullanır.</p></div>
+
+<h3>6. futex üstüne kurulan her şey</h3>
+<p>Uygulama kodu neredeyse hiçbir zaman <code>futex()</code>'i doğrudan çağırmaz; onu kütüphaneler kullanır. pthread'in tüm senkronizasyon ilkelleri aynı "hızlı yol kullanıcı alanı, yavaş yol futex" desenini paylaşır:</p>
+<div class="deflist">
+<div><dt>pthread_mutex</dt><dd>En temel kilit; yukarıdaki üç-durumlu futex word'ün doğrudan uygulaması.</dd></div>
+<div><dt>pthread_cond</dt><dd>Condition variable: <code>pthread_cond_wait</code> bir futex üzerinde uyur, <code>signal/broadcast</code> ise FUTEX_WAKE ile uyandırır. Mutex'i atomik olarak bırakıp beklemeye geçmek için kurgulanmıştır.</dd></div>
+<div><dt>pthread_once</dt><dd>Bir başlatmanın yalnızca bir kez çalışmasını garantiler; durum word'ü üzerinde bekleyenler futex ile uyutulur.</dd></div>
+<div><dt>sem_t / rwlock</dt><dd>POSIX semaforu ve okuma-yazma kilidi de sayaç/durum word'leri üzerinde futex ile çekirdeğe iner.</dd></div>
+</div>
+<p>Yani "kilit nasıl çalışır" sorusunun çekirdek-altı yanıtı her seferinde futex'tir. Bu ilkellerin anlamsal ayrıntıları (deadlock, öncelik tersinmesi, bellek bariyerleri) ayrı bir konudur: [[linux-sync]].</p>
+
+<h3>7. pthread_join: CLONE_CHILD_CLEARTID ve çıkışta futex</h3>
+<p>Bir thread bittiğinde <code>pthread_join</code> onun gerçekten sonlandığını nasıl anlar? Sihir yine futex'tedir ve kurulumu clone bayraklarında yatar. Thread doğarken verilen <code>CLONE_CHILD_CLEARTID</code>, çekirdeğe bir adres (genelde thread descriptor'ındaki TID alanı) bildirir. Thread çıkarken çekirdek o adresteki değeri <strong>sıfırlar</strong> ve o adres üzerinde bir <strong>FUTEX_WAKE</strong> yapar. <code>pthread_join</code> da tam o adres üzerinde bir futex bekler: TID sıfırlanınca uyanır ve thread'in bittiğini bilir.</p>
+<div class="manpage src-code"><div class="ref">kernel/fork.c · mm_release() — clear_child_tid</div><p>Thread sonlanırken çekirdek <code>mm_release()</code> içinde, <code>CLONE_CHILD_CLEARTID</code> ile verilmiş <code>clear_child_tid</code> adresine 0 yazar (<code>put_user</code>) ve ardından o futex üzerinde bir uyandırma yapar. Böylece o adreste <code>pthread_join</code> ile bekleyen thread uyanır. TID'yi başta öğrenmek de simetriktir: <code>CLONE_PARENT_SETTID</code> yeni thread'in TID'sini çağıran tarafın verdiği adrese yazar.</p></div>
+
+<h3>8. Robust futex: ölen thread'in kilidi</h3>
+<p>Bir thread bir mutex'i tutarken çökerse ne olur? Kilit sonsuza kadar tutulu kalır; onu bekleyen herkes ebediyen uyur — bir deadlock. <strong>Robust futex</strong> mekanizması bunu çözer: thread, tuttuğu robust kilitlerin bir bağlı listesini (robust list) çekirdeğe <code>set_robust_list()</code> ile bildirir. Thread beklenmedik şekilde ölürse çekirdek bu listeyi gezer, her kilidin futex word'üne <strong>FUTEX_OWNER_DIED</strong> bitini koyar ve bekleyen varsa uyandırır. Uyanan thread "sahibi öldü" bayrağını görür ve kilidi kurtarıp tutarlılığı onarabilir.</p>
+<div class="manpage src-code"><div class="ref">kernel/futex · exit_robust_list()</div><p>Task çıkışında çekirdek <code>exit_robust_list()</code> ile, kullanıcı alanının <code>set_robust_list()</code> ile kaydettiği listeyi dolaşır; sahibi ölen her futex'in değerine owner-died işaretini koyar ve bekleyenleri uyandırır. Liste kullanıcı alanında tutulduğu için çekirdek yalnızca baş işaretçisini bilir; bu yüzden işlem "best effort"tür ama normal durumda kilidin ebediyen tutulu kalmasını önler.</p></div>
+
+<h3>9. Thread stack'i, guard page ve per-thread malloc arena</h3>
+<p>Her thread'in kendi stack'i olduğunu söyledik; bu stack'i thread doğarken pthread kütüphanesi <code>mmap</code> ile ayırır. Varsayılan boyut genelde <code>RLIMIT_STACK</code>'tir (sık sık 8 MiB; <code>ulimit -s</code> ile görülür). Stack'in büyüyen ucuna bir <strong>guard page</strong> (PROT_NONE, erişilince anında SIGSEGV veren bir sayfa) yerleştirilir: stack taşması komşu thread'in belleğini sessizce bozmak yerine temiz bir çökmeyle yakalanır.</p>
+<p>Paylaşımın bir diğer gizli maliyeti bellek ayırıcıdadır. Tüm thread'ler aynı heap'i paylaştığına göre, hepsi aynı anda <code>malloc</code> çağırırsa tek bir global kilit darboğaz olurdu. glibc malloc bunu <strong>per-thread arena</strong> ile aşar: heap birden çok arenaya bölünür, her arenanın kendi kilidi vardır ve thread'ler farklı arenalara dağıtılır; böylece çekişme azalır. Ayrıntı ve chunk yapısı: [[linux-malloc]].</p>`
   },
   underHood: {
-    html: '<p class="prose">pthread çağrıları çekirdeğe iki ayrı yoldan iner: iş parçacığı yaratma <code>clone</code>\'a, kilit çekişmesi ise <code>futex</code>\'e. Kilidin boş olduğu durumda hiçbir syscall yoktur — bütün iş kullanıcı alanındaki atomik işlemle biter. futex\'in dehası budur: çekirdeğe yalnızca gerektiğinde gidilir.</p>' +
+    html: '<p class="prose">pthread çağrıları çekirdeğe iki ayrı yoldan iner: iş parçacığı yaratma <code>clone</code>\'a, kilit çekişmesi ise <code>futex</code>\'e. Kilidin boş olduğu durumda hiçbir syscall yoktur — bütün iş kullanıcı alanındaki atomik işlemle biter. Aşağıda önce bir thread\'in doğuşunu, sonra kilit ve join yollarını gerçek çekirdek fonksiyonlarıyla izliyoruz.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man3/pthread_create.3.html" target="_blank" rel="noopener">pthread_create()</a><span class="where">glibc / NPTL</span><p>Yeni iş parçacığı için yığın (stack) ayırır ve clone çağırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man3/pthread_create.3.html" target="_blank" rel="noopener">pthread_create()</a><span class="where">glibc / NPTL</span><p>Yeni thread için <code>mmap</code> ile stack + guard page ve TCB ayırır, TLS tabanını hazırlar, sonra bayrak kümesiyle <code>clone3</code> syscall\'ını yapar.</p></div></li>' +
       '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/kernel_clone" target="_blank" rel="noopener">clone(CLONE_VM | …)</a><span class="where">kernel/fork.c</span><p>fork ile aynı giriş noktası (kernel_clone) ama CLONE_VM ile adres uzayı kopyalanmaz, paylaşılır; CLONE_THREAD ile aynı thread grubuna girer.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">pthread_mutex_lock() → (atomik, hızlı yol)</span><span class="where">glibc</span><p>Kilit boşsa bir compare-and-swap ile alınır; çekirdeğe gidilmez. Yalnızca başarısız olursa aşağı iner.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/futex_wait" target="_blank" rel="noopener">futex(WAIT) / futex(WAKE)</a><span class="where">kernel/futex/</span><p>Çekişmede bekleyen thread futex word üzerinde uyur; sahip bırakınca WAKE ile uyandırılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/kernel_clone" target="_blank" rel="noopener">kernel_clone()</a><span class="where">kernel/fork.c</span><p>fork ile aynı giriş noktası; farkı yalnızca bayraklardır. <code>CLONE_VM</code> ile adres uzayı kopyalanmaz paylaşılır, <code>CLONE_THREAD</code> ile yeni task aynı thread grubuna girer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/copy_process" target="_blank" rel="noopener">copy_process()</a><span class="where">kernel/fork.c</span><p>Yeni <code>task_struct</code>\'ı kurar. Bayraklara bakarak <code>mm_struct</code>, <code>files_struct</code>, <code>sighand_struct</code>\'ı kopyalamak yerine mevcut olana referans sayısını artırır — paylaşım tam burada gerçekleşir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/copy_thread" target="_blank" rel="noopener">copy_thread()</a><span class="where">arch/x86/kernel/process.c</span><p>Mimariye özel: yeni task\'ın kaydedilmiş yazmaç durumunu ve <code>CLONE_SETTLS</code> ile verilen TLS tabanını (x86-64\'te <code>%fs</code> base) kurar.</p></div></li>' +
+      '<li class="boundary"><div>çalışma anı · kilit yolu</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">pthread_mutex_lock() → CAS (hızlı yol)</span><span class="where">glibc</span><p>futex word 0→1 atomik compare-and-swap ile alınır; çekirdeğe <strong>gidilmez</strong>. Yalnızca CAS başarısız olursa (kilit meşgul) aşağı iner.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/futex_wait" target="_blank" rel="noopener">futex_wait() / futex_wake()</a><span class="where">kernel/futex/</span><p>Çekişmede bekleyen thread futex word üzerinde uyutulur (WAIT); sahip bırakınca bir bekleyen uyandırılır (WAKE). Yavaş yol yalnızca burada çalışır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/mm_release" target="_blank" rel="noopener">mm_release()</a><span class="where">kernel/fork.c</span><p>Thread çıkışında <code>CLONE_CHILD_CLEARTID</code> adresine 0 yazar ve o futex\'i uyandırır — <code>pthread_join</code> ile bekleyen thread böyle uyanır.</p></div></li>' +
       '</ol>' +
       '<p class="prose" style="margin-top:14px">fork vs thread tek cümlede: <strong>fork</strong> yeni bir adres uzayı verir (copy-on-write ile ayrışır); <strong>thread</strong> adres uzayını paylaşır (CLONE_VM), bu yüzden eşzamanlılık (concurrency) kolay ama kilit şarttır.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. clone ve futex\'i gör', p: 'İki işçi thread\'li bir programı strace ile izle. clone3 bayraklarında CLONE_VM\'i (paylaşım) ve çekişmede futex WAIT/WAKE\'i gör. Bu çıktı bu konteynerde gerçek çalıştırıldı.',
-        shells: [{ label: 'terminal', copy: 'gcc -O0 -pthread -o thr thr.c && strace -f -e trace=clone,clone3,futex ./thr', pre: '<span class="c">$</span> strace -f -e trace=clone3,futex ./thr\n<span class="y">clone3</span>({flags=<span class="hi">CLONE_VM</span>|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|…}) = 1165\n[pid 1165] <span class="y">futex</span>(0x55c4…040, <span class="hi">FUTEX_WAIT_PRIVATE</span>, 2, NULL)\n[pid 1164] <span class="y">futex</span>(0x55c4…040, <span class="hi">FUTEX_WAKE_PRIVATE</span>, 1) = 1\nshared = 2 (iki is parcacigi ayni bellegi paylasti)' }] },
-      { h3: '2. Kilitsiz yarışı (race) gör', p: 'Mutex\'leri kaldır, bir sayacı çok sayıda thread\'le artır. Paylaşılan bellek + kilitsizlik = kayıp güncellemeler; sonuç beklenenden küçük çıkar. Sonra -fsanitize=thread ile yarışı yakala.',
-        shells: [{ label: 'terminal', copy: 'gcc -O0 -pthread -fsanitize=thread -o race race.c && ./race', pre: '<span class="c">$</span> gcc -pthread -fsanitize=thread -o race race.c &amp;&amp; ./race\n<span class="hi">WARNING: ThreadSanitizer: data race</span>\n<span class="c"># iki thread ayni degiskene kilitsiz yazdi</span>' }] },
-      { h3: '3. Paylaşımın kanıtı', p: 'Aynı sürecin thread\'leri /proc altında aynı PID\'nin task\'ları olarak görünür ve aynı bellek haritasını paylaşır.',
-        shells: [{ label: 'terminal', copy: 'ls /proc/self/task; cat /proc/self/maps | head', pre: '<span class="c">$</span> ls /proc/$(pidof thr)/task\n1164  1165  1166   <span class="c"># akutuma bir surec, ucu bir thread</span>' }] }
+      { h3: '1. Programı derle ve çalıştır', p: 'Üç işçi thread aynı sayacı kilit altında artırır; kilitleme doğruysa sonuç tam 3×100000 çıkar. Program, inceleyebilmen için sonunda 20 saniye canlı kalır. Kaydet, derle, çalıştır:',
+        shells: [
+          { label: 'thr.c', copy: '#include <stdio.h>\n#include <pthread.h>\n#include <unistd.h>\n#include <sys/syscall.h>\n\n#define N 3\npthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;\nlong counter = 0;\n\nvoid *worker(void *arg) {\n    for (int i = 0; i < 100000; i++) {\n        pthread_mutex_lock(&m);        // bos ise hizli yol (CAS)\n        counter++;                     // paylasilan bellege yaz\n        pthread_mutex_unlock(&m);\n    }\n    sleep(20);                         // inceleme icin canli kal\n    return NULL;\n}\n\nint main(void) {\n    printf("pid=%d  main tid=%ld\\n", getpid(), (long)syscall(SYS_gettid));\n    pthread_t t[N];\n    for (int i = 0; i < N; i++) pthread_create(&t[i], NULL, worker, NULL);\n    for (int i = 0; i < N; i++) pthread_join(t[i], NULL);\n    printf("counter = %ld\\n", counter);\n    return 0;\n}',
+            pre: '<span class="c">// thr.c — 3 isci thread, paylasilan sayaci kilit altinda artirir</span>\n<span class="pa">#include</span> &lt;pthread.h&gt;\n<span class="pa">#include</span> &lt;sys/syscall.h&gt;\n\n<span class="y">long</span> counter = <span class="y">0</span>;\npthread_mutex_t m = PTHREAD_MUTEX_INITIALIZER;\n\n<span class="y">void</span> *worker(<span class="y">void</span> *arg) {\n    <span class="y">for</span> (<span class="y">int</span> i = <span class="y">0</span>; i &lt; <span class="y">100000</span>; i++) {\n        pthread_mutex_lock(&amp;m);        <span class="c">// bos ise hizli yol (CAS)</span>\n        counter++;                     <span class="c">// paylasilan bellege yaz</span>\n        pthread_mutex_unlock(&amp;m);\n    }\n    sleep(<span class="y">20</span>);                         <span class="c">// inceleme icin canli kal</span>\n    <span class="y">return</span> NULL;\n}\n\n<span class="y">int</span> main(<span class="y">void</span>) {\n    pthread_t t[<span class="y">3</span>];\n    <span class="y">for</span> (<span class="y">int</span> i = <span class="y">0</span>; i &lt; <span class="y">3</span>; i++) pthread_create(&amp;t[i], NULL, worker, NULL);\n    <span class="y">for</span> (<span class="y">int</span> i = <span class="y">0</span>; i &lt; <span class="y">3</span>; i++) pthread_join(t[i], NULL);\n    printf(<span class="g">"counter = %ld\\n"</span>, counter);\n}' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc -O0 -pthread thr.c -o thr && ./thr', pre: '<span class="c">$</span> gcc -O0 -pthread thr.c -o thr\n<span class="c">$</span> ./thr\npid=1164  main tid=1164\ncounter = 300000      <span class="c"># kilitli: kayip yok (3 x 100000)</span>' }
+        ] },
+      { h3: '2. Her thread için bir dizin: /proc/<pid>/task', p: 'Program çalışırken (uyurken) başka bir terminalden bak: aynı sürecin thread\'leri <code>/proc/&lt;pid&gt;/task</code> altında birer dizindir; status dosyasındaki <code>Threads:</code> satırı onları sayar.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ls /proc/$(pidof thr)/task; grep Threads /proc/$(pidof thr)/status', pre: '<span class="c">$</span> ls /proc/$(pidof thr)/task\n1164  1165  1166  1167    <span class="c"># bir surec (tgid 1164), dort thread (tid)</span>\n<span class="c">$</span> grep Threads /proc/$(pidof thr)/status\nThreads:    4' }] },
+      { h3: '3. tgid vs tid: ps ile gör', p: 'Aynısını <code>ps</code> ile gör: <code>-L</code> seçeneği thread\'leri ayrı satırlara açar. Tüm thread\'ler aynı PID\'yi, farklı TID\'yi taşır; group leader\'da TID = PID\'dir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ps -o pid,tid,comm -L -p $(pidof thr)', pre: '<span class="c">$</span> ps -o pid,tid,comm -L -p $(pidof thr)\n  PID   TID COMMAND\n 1164  1164 thr          <span class="c"># group leader: tid == pid</span>\n 1164  1165 thr\n 1164  1166 thr\n 1164  1167 thr          <span class="c"># ayni PID, farkli TID</span>' }] },
+      { h3: '4. clone ve futex\'i strace ile yakala', p: 'Son olarak çekirdek sınırını gör: <code>clone3</code> bayraklarında <code>CLONE_VM</code> (paylaşım) ve çekişmede <code>futex</code> WAIT/WAKE. Kilit boşken futex hiç görünmez — hızlı yol çekirdeğe inmez.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'strace -f -e trace=clone3,futex ./thr', pre: '<span class="c">$</span> strace -f -e trace=clone3,futex ./thr\n<span class="y">clone3</span>({flags=<span class="hi">CLONE_VM</span>|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID, ...}) = 1165\n[pid 1166] <span class="y">futex</span>(0x5566…10, <span class="hi">FUTEX_WAIT_PRIVATE</span>, 2, NULL)\n[pid 1165] <span class="y">futex</span>(0x5566…10, <span class="hi">FUTEX_WAKE_PRIVATE</span>, 1) = 1\n<span class="c"># CLONE_VM: tek bellek · futex: yalnizca cekismede</span>' }] }
     ]
   },
   quiz: {
@@ -185,16 +254,19 @@ var MODULE = {
       { q: 'Kilit BOŞken <code>pthread_mutex_lock</code> çağrılınca kaç sistem çağrısı (syscall) yapılır?', opts: ['Sıfır', 'Bir (futex)', 'İki'], answer: 'Sıfır',
         ok: 'Doğru. Boş kilit kullanıcı alanında atomik bir işlemle alınır — hızlı yol (fast path), çekirdeğe hiç gidilmez. futex yalnızca çekişmede devreye girer.', no: 'İpucu: futex\'in amacı çekirdeğe sadece gerektiğinde gitmek. Kilit boşken gerek var mı?' },
       { q: 'İki thread aynı değişkene kilitsiz yazarsa ne olur?', opts: ['Çekirdek engeller', 'Yarış (race), tanımsız sonuç', 'CLONE_VM düzeltir'], answer: 'Yarış (race), tanımsız sonuç',
-        ok: 'Doğru. Bellek paylaşıldığı için eşzamanlı kilitsiz yazma bir veri yarışıdır (data race); güncellemeler kaybolabilir. Kilit tam da bunu önler.', no: 'İpucu: paylaşım + senkronizasyon yokluğu neye yol açar?' }
+        ok: 'Doğru. Bellek paylaşıldığı için eşzamanlı kilitsiz yazma bir veri yarışıdır (data race); güncellemeler kaybolabilir. Kilit tam da bunu önler.', no: 'İpucu: paylaşım + senkronizasyon yokluğu neye yol açar?' },
+      { q: 'Aynı process\'in iki thread\'inde <code>getpid()</code> ne döndürür?', opts: ['Her thread\'de farklı değer', 'İkisinde de aynı değer (tgid)', 'Her zaman 0'], answer: 'İkisinde de aynı değer (tgid)',
+        ok: 'Doğru. getpid() thread group ID\'yi (tgid = PID) döndürür ve tüm thread\'lerde aynıdır. Thread\'e özgü kimliği <code>gettid()</code> verir; /proc/&lt;pid&gt;/task altında her TID ayrı bir dizindir.', no: 'İpucu: CLONE_THREAD tüm thread\'leri tek bir thread grubuna (tek PID) koyar. Thread\'e özgü olan hangi çağrı?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 12', title: 'Kesmeler ve aygıt sürücüleri', desc: 'Donanım çekirdeğin dikkatini nasıl çeker? IRQ, top/bottom half ve bir karakter aygıtı sürücüsü.' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man2/clone.2.html', text: 'man 2 clone', note: 'CLONE_VM ve diğer bayraklar' },
-    { href: 'https://man7.org/linux/man-pages/man2/futex.2.html', text: 'man 2 futex', note: 'WAIT / WAKE' },
-    { href: 'https://man7.org/linux/man-pages/man7/pthreads.7.html', text: 'man 7 pthreads' },
-    { href: 'https://www.akkadia.org/drepper/futex.pdf', text: 'Drepper — Futexes Are Tricky', note: 'klasik makale' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/', text: 'linux-insides', note: 'senkronizasyon ilkelleri' }
+    { href: 'https://man7.org/linux/man-pages/man2/clone.2.html', text: 'man 2 clone', note: 'CLONE_VM ve bayrak kümesi' },
+    { href: 'https://man7.org/linux/man-pages/man2/futex.2.html', text: 'man 2 futex', note: 'WAIT / WAKE / robust' },
+    { href: 'https://man7.org/linux/man-pages/man7/pthreads.7.html', text: 'man 7 pthreads', note: 'paylaşım modeli, NPTL' },
+    { href: 'https://man7.org/linux/man-pages/man2/gettid.2.html', text: 'man 2 gettid', note: 'tgid vs tid' },
+    { href: 'https://man7.org/linux/man-pages/man2/set_robust_list.2.html', text: 'man 2 set_robust_list', note: 'robust futex ABI' },
+    { href: 'https://www.akkadia.org/drepper/futex.pdf', text: 'Drepper — Futexes Are Tricky', note: 'klasik makale' }
   ],
   pageTitle: 'Thread\'ler ve futex'
 };

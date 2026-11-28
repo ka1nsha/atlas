@@ -23,8 +23,18 @@
 .mo-cell.elf { border-color: var(--accent); } .mo-cell.macho { border-color: var(--track); }
 .mo-cmp .mid { color: var(--muted); text-align: center; font-family: var(--f-mono); font-size: 12px; }
 .mo-hd { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+/* derinlemesine: mach_header_64 / load_command alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MAP = [
@@ -54,7 +64,7 @@ var MODULE = {
   eyebrow: 'Modül 3 · macOS / iOS · Çalıştırılabilir format',
   titleHTML: '<code>Mach-O</code>: bir programın anatomisi',
   lede: 'XNU bir programı Mach-O formatında saklar. Linux\'un ELF\'i gibi, bu da çekirdeğe "bu dosyayı belleğe nasıl yerleştireceğini" anlatan bir harita taşır. Bu modülde bir Mach-O dosyasını yukarıdan aşağıya gezecek ve ELF ile yan yana koyacağız.',
-  meta: ['~18 dk', 'ön koşul: sanal bellek, ELF fikri', 'bağlam: XNU, arm64'],
+  meta: ['~30 dk', 'ön koşul: sanal bellek, ELF fikri', 'bağlam: XNU, dyld, arm64', 'derinlik: loader.h + Apple docs + otool/nm deneyi'],
   intuition: {
     paras: [
       'Bir çalıştırılabilir dosya (executable) yalnızca makine kodu değildir; çekirdeğe onu belleğe nasıl açacağını söyleyen bir tarifnamedir. Mach-O\'da bu tarifname bir başlıktan (header) ve ardışık <strong>yükleme komutları</strong>\'ndan (load command) oluşur.',
@@ -124,72 +134,166 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: Mach-O'nun anatomisi",
-    html: `<p class="lead">Mach-O, macOS ve iOS'ta her executable, dylib ve bundle'ın dosya formatıdır. ELF'in Apple karşılığı gibi görünür ama daha fazlasını taşır: code signature, dyld bilgisi ve entitlements doğrudan dosyanın içine gömülüdür. Bu bölüm xnu kaynağındaki loader.h başlığına dayanır.</p>
+    html: `<p class="lead">Lab bir Mach-O'yu yukarıdan aşağıya gezdi; asıl ayrıntı o haritanın baytlarında saklı. Her field'ın bitleri, load command akışının <code>{cmd, cmdsize}</code> disiplini, __LINKEDIT'in içine tıkıştırılmış symbol/bind/signature blokları, fat binary'nin başındaki arch tablosu — bunların hepsi, çekirdeğin ve dyld'nin dosyayı çalışan bir sürece nasıl çevirdiğini belirler. Bu bölüm o katmanı XNU'nun <code>EXTERNAL_HEADERS/mach-o/loader.h</code> başlığı, Apple'ın Mach-O belgeleri ve Levin'in *OS Internals serisi seviyesinde açar.</p>
 
-<h3>1. Header: dosyanın kimliği</h3>
-<p>Her Mach-O dosyası bir <strong>mach_header_64</strong> ile başlar. Çekirdek ve dyld önce bunu okur: dosya hangi mimari için, ne tür bir dosya (executable mı, dylib mi) ve kaç tane load command izliyor.</p>
-<div class="deflist">
-<div><dt>magic</dt><dd>MH_MAGIC_64 — dosyanın Mach-O olduğunu ve 64-bit/endianness bilgisini verir.</dd></div>
-<div><dt>cputype / cpusubtype</dt><dd>Hedef mimari (x86_64, arm64, arm64e). fat binary doğru parçayı bununla seçer.</dd></div>
-<div><dt>filetype</dt><dd>MH_EXECUTE (program), MH_DYLIB (kütüphane), MH_BUNDLE (plugin), MH_DSYM (semboller).</dd></div>
-<div><dt>ncmds</dt><dd>Header'dan sonra gelen load command sayısı.</dd></div>
+<h3>1. mach_header_64: dosyanın ilk 32 baytı</h3>
+<p>Her 64-bit Mach-O, sekiz 32-bitlik alandan oluşan sabit boyutlu bir <strong>mach_header_64</strong> ile başlar. Çekirdek ve dyld, dosyayı açar açmaz tek okumayla bunu alır ve "bu ne, hangi mimari, kaç talimat izliyor" sorularını yanıtlar:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">0x00</span><span class="nm">magic</span></div>
+  <div class="bitcell"><span class="r">0x04</span><span class="nm">cputype</span></div>
+  <div class="bitcell"><span class="r">0x08</span><span class="nm">cpusubtype</span></div>
+  <div class="bitcell"><span class="r">0x0c</span><span class="nm">filetype</span></div>
+  <div class="bitcell k"><span class="r">0x10</span><span class="nm">ncmds</span></div>
+  <div class="bitcell"><span class="r">0x14</span><span class="nm">sizeofcmds</span></div>
+  <div class="bitcell"><span class="r">0x18</span><span class="nm">flags</span></div>
+  <div class="bitcell"><span class="r">0x1c</span><span class="nm">reserved</span></div>
+  <span class="legend">Her alan 4 bayt → toplam 32 bayt. magic ve ncmds yükleyicinin ilk baktığı iki alandır.</span>
 </div>
-<div class="manpage src-apple"><div class="ref">xnu · loader.h</div><p class="orig">The 64-bit mach header appears at the very beginning of object files for 64-bit architectures. ... magic: mach magic number identifier ... ncmds: number of load commands</p><p>Header dosyanın en başındadır ve sabit boyutludur; bir yükleyici tek bir okumayla dosyanın ne olduğunu ve kaç load command izleyeceğini öğrenir.</p></div>
-
-<h3>2. Load commands: dosyanın yapılacaklar listesi</h3>
-<p>Header'dan hemen sonra bir load command dizisi gelir. Her biri yükleyiciye bir talimat verir: "şu segment'i belleğe şöyle eşle", "şu dylib'i yükle", "dyld'yi çalıştır", "code signature burada". Mach-O'yu ELF'ten daha zengin yapan budur — bağlama ve imza bilgisi formatın parçasıdır.</p>
 <div class="deflist">
-<div><dt>LC_SEGMENT_64</dt><dd>Bir segment'i (ve section'larını) dosyadan belleğe eşler.</dd></div>
-<div><dt>LC_MAIN</dt><dd>Programın entry point'i (eski LC_UNIXTHREAD yerine).</dd></div>
-<div><dt>LC_LOAD_DYLINKER</dt><dd>Hangi dynamic linker'ın (/usr/lib/dyld) devralacağını söyler.</dd></div>
-<div><dt>LC_LOAD_DYLIB</dt><dd>Bağımlı bir dylib — her biri için bir tane.</dd></div>
-<div><dt>LC_CODE_SIGNATURE</dt><dd>__LINKEDIT içindeki code signature bloğunu işaret eder.</dd></div>
-<div><dt>LC_DYLD_INFO / LC_DYLD_CHAINED_FIXUPS</dt><dd>dyld için rebase/bind bilgisi (ASLR kaydırması ve sembol bağlama).</dd></div>
+<div><dt>magic</dt><dd><code>MH_MAGIC_64</code> = <code>0xFEEDFACF</code> (64-bit). 32-bit sürümde <code>MH_MAGIC</code> = <code>0xFEEDFACE</code>. Byte sırası ters (big-endian dosya, little-endian makine) ise değer <code>MH_CIGAM_64</code> olarak okunur — yani magic hem "bu Mach-O" hem "endianness ne" bilgisini tek sayıda verir.</dd></div>
+<div><dt>cputype / cpusubtype</dt><dd>Hedef mimari: <code>CPU_TYPE_X86_64</code>, <code>CPU_TYPE_ARM64</code>; cpusubtype arm64e (PAC\'li, bkz. [[macos-mitigations]]) ile düz arm64\'ü ayırır. fat binary doğru dilimi tam bu çiftle seçer.</dd></div>
+<div><dt>filetype</dt><dd>Dosyanın türü — bir sonraki başlıkta açılıyor.</dd></div>
+<div><dt>ncmds / sizeofcmds</dt><dd>Header\'dan sonra kaç load command geleceği (ncmds) ve hepsinin toplam bayt boyu (sizeofcmds). Yükleyici bu ikisiyle komut akışının sınırını bilir.</dd></div>
+<div><dt>flags</dt><dd>Bayraklar: <code>MH_PIE</code> (ASLR için konumdan bağımsız), <code>MH_DYLDLINK</code> (dinamik olarak bağlanacak), <code>MH_TWOLEVEL</code> (iki seviyeli namespace), <code>MH_NO_HEAP_EXECUTION</code> vb.</dd></div>
 </div>
-<div class="manpage src-apple"><div class="ref">xnu · loader.h</div><p class="orig">The load commands directly follow the mach_header. ... All load commands must have as their first two fields cmd and cmdsize.</p><p>Her load command ortak bir başlıkla (cmd türü + cmdsize) başladığı için, bir yükleyici tanımadığı bir command'i boyutu kadar atlayıp devam edebilir; format bu sayede ileriye dönük uyumludur.</p></div>
+<div class="manpage src-code"><div class="ref">xnu · EXTERNAL_HEADERS/mach-o/loader.h — mach_header_64</div><p class="orig">The 64-bit mach header appears at the very beginning of object files for 64-bit architectures.</p><p>Header dosyanın en başında ve sabit boyuttadır; bir yükleyici tek okumayla dosyanın ne olduğunu ve kaç load command izleyeceğini öğrenir. <code>magic</code> alanının <code>0xFEEDFACF</code> olması hem format hem endianness imzasıdır.</p></div>
 
-<h3>3. Segments ve sections</h3>
-<p>Bir <strong>segment</strong> dosyanın belleğe bir bütün olarak eşlenen ve ortak koruma (protection) taşıyan bir parçasıdır. Her segment sıfır veya daha çok <strong>section</strong> içerir. Koruma bitleri segment düzeyindedir: kod yazılamaz, veri çalıştırılamaz.</p>
+<h3>2. filetype ve flags: aynı format, farklı roller</h3>
+<p>Aynı Mach-O kabı birçok farklı rol oynar; <code>filetype</code> alanı hangisi olduğunu söyler. Çekirdek yalnızca <code>MH_EXECUTE</code>\'ı doğrudan çalıştırır; <code>MH_DYLIB</code> ve <code>MH_BUNDLE</code>\'ı dyld çalışma anında yükler.</p>
 <div class="deflist">
-<div><dt>__TEXT (r-x)</dt><dd>Kod ve salt okunur veri. section'lar: __text (makine kodu), __cstring (string sabitleri), __const.</dd></div>
-<div><dt>__DATA (rw-)</dt><dd>Yazılabilir veri: __data, __bss, __objc_* (Objective-C metadata). __DATA_CONST ile bazıları başlangıçtan sonra salt okunur yapılır.</dd></div>
-<div><dt>__LINKEDIT</dt><dd>Linker ve dyld'nin ürettiği her şey: symbol table, string table, rebase/bind opcode'ları ve code signature.</dd></div>
+<div><dt>MH_EXECUTE</dt><dd>Çalıştırılabilir program. Tipik olarak bir <code>__PAGEZERO</code> + <code>LC_MAIN</code> taşır; <code>execve</code> ile başlatılan budur.</dd></div>
+<div><dt>MH_DYLIB</dt><dd>Dinamik kütüphane (<code>.dylib</code>). Başka ikililerin <code>LC_LOAD_DYLIB</code> ile bağımlı olduğu paylaşılan kod — dyld yükler. Rota: [[macos-dyld]].</dd></div>
+<div><dt>MH_BUNDLE</dt><dd>Çalışma anında <code>dlopen</code> ile yüklenen eklenti (plugin/loadable bundle). Uygulama çekirdeklerinin eklenti mimarisi bunun üstüne kurulur.</dd></div>
+<div><dt>MH_DSYM</dt><dd>Hata ayıklama sembollerini (debug symbols) taşıyan ayrı dosya; teslim edilen ikiliden ayrılan sembol/DWARF bilgisi burada durur.</dd></div>
+<div><dt>MH_OBJECT / MH_KEXT_BUNDLE</dt><dd>Derleyici çıktısı tek <code>.o</code> (MH_OBJECT) ve çekirdek uzantısı (kernel extension, kext).</dd></div>
 </div>
-<div class="manpage src-apple"><div class="ref">xnu · loader.h</div><p class="orig">A segment is made up of zero or more sections. ... __LINKEDIT: the segment containing all structs created and maintained by the link editor.</p><p>__LINKEDIT kritiktir: code signature imza doğrulanırken bu segment üzerinden hesaplanır; dyld de bind/rebase tablolarını buradan okur.</p></div>
+<p>Flags alanı güvenlik açısından önemlidir: <code>MH_PIE</code> olmayan bir ikili her çalıştırmada aynı adrese yüklenir (ASLR yok), bu da onu sömürü için öngörülebilir kılar. Modern derleyiciler kullanıcı ikililerini varsayılan olarak PIE üretir.</p>
+<div class="manpage src-code"><div class="ref">xnu · loader.h — filetype sabitleri</div><p class="orig">MH_EXECUTE  0x2  /* demand paged executable file */  ·  MH_DYLIB  0x6  /* dynamically bound shared library */  ·  MH_BUNDLE  0x8  /* dynamically bound bundle file */</p><p>loader.h her filetype için bir sabit tanımlar. "demand paged" ifadesi önemli: çekirdek dosyayı belleğe tümüyle kopyalamaz, <code>__TEXT</code>/<code>__DATA</code>\'yı sanal belleğe eşler (mmap) ve sayfalar ihtiyaç anında dosyadan gelir — sanal bellek mekanizmasıyla aynı: [[macos-vm]].</p></div>
 
-<h3>4. Fat (universal) binary</h3>
-<p>Tek bir dosya birden çok mimari için kod taşıyabilir: başta bir <strong>fat_header</strong> + her mimari için bir fat_arch kaydı, ardından arka arkaya Mach-O'lar. macOS'un Intel'den Apple Silicon'a geçişini tek bir ikili ile mümkün kılan budur; <code>lipo</code> aracıyla parçalar ayrılır veya birleştirilir. Çekirdek çalıştırırken CPU'ya uyan parçayı seçer.</p>
+<h3>3. Load command akışı: {cmd, cmdsize} disiplini</h3>
+<p>Header\'dan hemen sonra, <code>ncmds</code> tane <strong>load command</strong> arka arkaya dizilir. Her komut, türü ne olursa olsun, aynı iki alanla başlar: <code>cmd</code> (komut türü) ve <code>cmdsize</code> (o komutun toplam bayt boyu, peşindeki section/string verisi dâhil). Yükleyici bu disiplin sayesinde akışta ilerler.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">+0</span><span class="nm">cmd</span></div>
+  <div class="bitcell k"><span class="r">+4</span><span class="nm">cmdsize</span></div>
+  <div class="bitcell wide"><span class="r">+8 …</span><span class="nm">komuta özel gövde (struct + strings + sections)</span></div>
+  <span class="legend">Bir sonraki komuta geçmek: ptr += cmdsize. Tanınmayan bir cmd bile boyutu kadar atlanabilir.</span>
+</div>
+<p>Bunun iki sonucu var. Birincisi <strong>ileriye dönük uyumluluk</strong>: eski bir yükleyici tanımadığı bir komutu <code>cmdsize</code> kadar atlayıp devam edebilir. İkincisi <strong>zorunluluk işareti</strong>: bazı komutların <code>cmd</code> değeri <code>LC_REQ_DYLD</code> (<code>0x80000000</code>) biti ile işaretlenir — dyld bu komutu anlamıyorsa ikiliyi yüklemeyi reddetmelidir, sessizce atlayamaz. <code>LC_MAIN</code>, <code>LC_DYLD_INFO_ONLY</code>, <code>LC_DYLD_CHAINED_FIXUPS</code> gibi kritik komutlar bu biti taşır.</p>
+<div class="manpage src-code"><div class="ref">xnu · loader.h — load_command</div><p class="orig">The load commands directly follow the mach_header. ... All load commands must have as their first two fields cmd and cmdsize. ... To advance to the next load command the cmdsize can be added to the offset or pointer of the current load command.</p><p>Format bu ortak başlık sayesinde hem ayrıştırması basit hem genişletilebilirdir: Apple yıllar içinde onlarca yeni LC_ türü ekledi, ama eski ayrıştırıcılar <code>cmdsize</code> ile onların üzerinden atlayabildi.</p></div>
 
-<h3>5. ELF ile karşılaştırma</h3>
-<p>Kavramsal olarak Mach-O load command'leri ELF program header'larına benzer: ikisi de "şu parçayı belleğe şöyle eşle" der. Ama Mach-O daha fazlasını formatın içine gömer. ELF'te code signing, dinamik bağlama bilgisi ve entitlements genelde ayrı mekanizmalar veya bölümlerdeyken, Mach-O'da bunlar birer load command'dir (LC_CODE_SIGNATURE, LC_DYLD_INFO/LC_DYLD_CHAINED_FIXUPS). Bu yüzden Apple platformlarında "ikili = kod + imza + bağlama planı" tek bir dosyadır — bu bütünlük, code signing ve AMFI zorlamasının temelidir.</p>`
+<h3>4. LC_SEGMENT_64 ve section_64: belleğe eşlemenin birimi</h3>
+<p>En önemli load command <code>LC_SEGMENT_64</code>\'tür. Bir <strong>segment</strong>, dosyanın belleğe bir bütün olarak eşlenen ve ortak koruma (protection) taşıyan parçasıdır; içinde sıfır veya daha çok <strong>section</strong> bulunur. Koruma segment düzeyindedir: kod yazılamaz, veri çalıştırılamaz. segment_command_64\'ün kritik alanları:</p>
+<div class="deflist">
+<div><dt>vmaddr / vmsize</dt><dd>Segment belleğe hangi sanal adrese, ne kadar yer kaplayarak eşlenecek. Executable\'da <code>__TEXT</code> tipik olarak <code>0x100000000</code>\'den başlar (<code>__PAGEZERO</code>\'nun hemen üstü).</dd></div>
+<div><dt>fileoff / filesize</dt><dd>Dosyanın hangi ofsetinden ne kadarı eşlenecek. <code>vmsize &gt; filesize</code> olabilir: fark sıfırla doldurulur — <code>__bss</code> (sıfırlanmış veri) tam böyle oluşur.</dd></div>
+<div><dt>maxprot / initprot</dt><dd>İzinler: başlangıç izni (initprot: r-x, rw-, r--) ve bir sayfanın alabileceği en yüksek izin (maxprot). <code>mprotect</code> maxprot\'u aşamaz — W^X (yaz-veya-çalıştır, ikisi birden değil) bu tavanla zorlanır.</dd></div>
+<div><dt>nsects / flags</dt><dd>Segment içindeki section sayısı ve segment bayrakları (ör. <code>SG_READ_ONLY</code>: __DATA_CONST\'u başlangıçtan sonra salt okunur kilitler).</dd></div>
+</div>
+<p>Standart segment haritası:</p>
+<div class="deflist">
+<div><dt>__PAGEZERO</dt><dd>Adres 0\'dan başlayan, 64-bit\'te 4 GB\'lık, <strong>hiç izni olmayan</strong> (---) bir segment. Hiçbir baytı dosyada yer kaplamaz (filesize 0); tek görevi null ve düşük işaretçi erişimlerini anında bir hataya çevirmektir.</dd></div>
+<div><dt>__TEXT (r-x)</dt><dd>Kod ve salt okunur sabitler. section\'lar: <code>__text</code> (makine kodu), <code>__cstring</code> (string sabitleri), <code>__const</code>, <code>__stubs</code>/<code>__stub_helper</code> (lazy binding sıçrama tablosu).</dd></div>
+<div><dt>__DATA_CONST (r-- başlangıçtan sonra)</dt><dd>İşaretçi içeren ama başlatıldıktan sonra değişmemesi gereken veri (ör. GOT benzeri <code>__got</code>, Objective-C sınıf işaretçileri). <code>SG_READ_ONLY</code> ile kilitlenir; çalışma anında bir pointer\'ı ezerek kontrol akışını çalmayı zorlaştırır.</dd></div>
+<div><dt>__DATA (rw-)</dt><dd>Yazılabilir veri: <code>__data</code>, <code>__bss</code>, <code>__objc_*</code> (Objective-C metadata).</dd></div>
+<div><dt>__LINKEDIT (r--)</dt><dd>Linker ve dyld\'nin ürettiği tüm tablolar — bir sonraki başlığın konusu.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">xnu · loader.h — segment_command_64 / section_64</div><p class="orig">The segment load command indicates that a part of this file is to be mapped into the task's address space. ... A segment is made up of zero or more sections.</p><p>Dikkat edilecek incelik: ELF\'in aksine section\'lar ayrı bir tabloda değil, ait oldukları segment\'in <code>LC_SEGMENT_64</code> komutunun <em>içine</em> (<code>section_64</code> kayıtları olarak) gömülüdür. Yani "belleğe eşleme birimi" segment, "içerik etiketleme birimi" section\'dır.</p></div>
+
+<h3>5. __LINKEDIT: tek segment, bir yığın tablo</h3>
+<p><code>__LINKEDIT</code> baytların çöplüğü değil, dyld ve çekirdeğin ihtiyaç duyduğu <em>her tablonun</em> toplandığı salt okunur segmenttir. Önceki load command\'ler buraya ofset verir; segmentin kendisi yalnızca ham veriyi tutar. İçinde yaşayanlar:</p>
+<div class="deflist">
+<div><dt>Symbol table (nlist_64)</dt><dd><code>LC_SYMTAB</code> buraya işaret eder: her sembol için ad (string table ofseti), tip ve adres. <code>nm</code> aracının okuduğu tablo budur.</dd></div>
+<div><dt>String table</dt><dd>Sembol adlarının düz metin olarak durduğu havuz; nlist kayıtları buraya ofsetle bakar.</dd></div>
+<div><dt>Indirect symbol table</dt><dd><code>LC_DYSYMTAB</code>: local/defined/undefined sembol aralıkları ve stub\'ların hangi dış sembole karşılık geldiği.</dd></div>
+<div><dt>Rebase / bind / export verisi</dt><dd><code>LC_DYLD_INFO_ONLY</code> opcode akışları ya da modern <code>LC_DYLD_CHAINED_FIXUPS</code> + <code>LC_DYLD_EXPORTS_TRIE</code> — bir sonraki başlık.</dd></div>
+<div><dt>Function starts / data-in-code</dt><dd><code>LC_FUNCTION_STARTS</code>: fonksiyon sınırlarının sıkıştırılmış listesi (disassembler ve unwinder için).</dd></div>
+<div><dt>Code signature</dt><dd><code>LC_CODE_SIGNATURE</code>\'ın işaret ettiği imza superblob\'u da __LINKEDIT\'in sonundadır.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">xnu · loader.h — SEG_LINKEDIT / symtab_command</div><p class="orig">__LINKEDIT: the segment containing all structs created and maintained by the link editor.</p><p>Tek bir segmentte toplanmaları tesadüf değil: __LINKEDIT çoğu zaman dosyanın sonundadır ve çalışma anında büyük ölçüde salt okunur kalır. Code signature imza doğrulaması bu segment üzerinden hesaplanır; dyld de bind/rebase/export tablolarını buradan okur — yani ikilinin "meta beyni" burasıdır.</p></div>
+
+<h3>6. Rebase ve bind: LC_DYLD_INFO\'dan chained fixups\'a</h3>
+<p>PIE bir ikili her çalıştırmada rastgele bir adrese (ASLR slide) yüklenir ve dış sembollere (ör. <code>printf</code>) bağlanmalıdır. İki iş vardır: <strong>rebase</strong> (ikilinin kendi içindeki mutlak işaretçileri slide kadar kaydır) ve <strong>bind</strong> (dış dylib sembollerinin gerçek adresini doldur). Bunun nasıl kodlandığı iki nesil gördü:</p>
+<div class="deflist">
+<div><dt>Eski: LC_DYLD_INFO_ONLY</dt><dd>__LINKEDIT\'te ayrı <em>opcode akışları</em> tutulur (rebase, bind, lazy_bind, weak_bind, export). dyld bu bytecode\'u çalıştırarak tek tek adresleri düzeltir. lazy binding ile bir fonksiyon ilk çağrıldığında <code>__stub_helper</code> üzerinden bağlanır — maliyet başlatmaya yayılır.</dd></div>
+<div><dt>Modern: LC_DYLD_CHAINED_FIXUPS + LC_DYLD_EXPORTS_TRIE</dt><dd>Düzeltme bilgisi ayrı bir tabloda değil, <strong>işaretçilerin kendi içine</strong> zincirlenir: her pointer\'ın bitlerinin bir kısmı "bir sonraki düzeltilecek işaretçiye kaç adım" bilgisini taşır, bir kısmı hedefi kodlar. dyld zinciri takip ederek sayfaları yerinde düzeltir. Export\'lar ise bir trie (önek ağacı) ile saklanır — sembol aramasını hızlandırır.</dd></div>
+</div>
+<p>Chained fixups\'ın kazancı yalnızca küçük __LINKEDIT değil: düzeltmeler sayfanın içine gömülü olduğundan dyld, <strong>page-in linking</strong> yapabilir — sayfa diskten belleğe ilk getirildiğinde düzeltilir, baştan tüm ikiliyi dolaşmak gerekmez. Bu mekanizmanın tümü dyld\'nin işidir: [[macos-dyld]].</p>
+<div class="manpage src-apple"><div class="ref">Apple — dyld &amp; Mach-O (developer belgeleri, paraphrase)</div><p>Apple, modern sürümlerde klasik dyld-info bind/rebase opcode\'larından chained fixups\'a geçti; amaç başlatma süresini ve bellek basıncını düşürmektir. Eski ve yeni biçim bir arada görülebilir çünkü ikili, hedef OS sürümüne göre biri ya da diğeriyle bağlanır. Kesin biçim <code>mach-o/fixup-chains.h</code> başlığında tanımlıdır.</p></div>
+
+<h3>7. Giriş noktası ve bağımlılıklar</h3>
+<p>Bir executable\'ın "nereden başlayacağı" ve "neye muhtaç olduğu" da birer load command\'dir:</p>
+<div class="deflist">
+<div><dt>LC_MAIN</dt><dd>Giriş noktası. <code>entryoff</code> alanı, <code>main()</code>\'in <code>__TEXT</code> içindeki <em>dosya ofsetini</em> verir (mutlak adres değil — ASLR\'den bağımsız). Eski <code>LC_UNIXTHREAD</code>\'in yerini aldı; o, bir başlangıç yazmaç durumu (PC dâhil) taşırdı.</dd></div>
+<div><dt>LC_LOAD_DYLINKER</dt><dd>Dinamik bağlayıcının yolu: <code>/usr/lib/dyld</code>. Çekirdek önce dyld\'yi yükler, kontrolü ona devreder; gerisini dyld halleder.</dd></div>
+<div><dt>LC_LOAD_DYLIB</dt><dd>Her bağımlı kütüphane için bir tane. Yalnızca yolu değil, beklenen <code>current_version</code> ve <code>compatibility_version</code>\'ı da taşır — sürüm uyumsuzluğu çalışma anında yakalanır. <code>otool -L</code>\'nin listelediği budur.</dd></div>
+<div><dt>LC_RPATH / @rpath</dt><dd>Kütüphane arama yolları. <code>@rpath</code>, <code>@executable_path</code>, <code>@loader_path</code> gibi yer tutucular kütüphanelerin taşınabilir bulunmasını sağlar — ama yanlış yapılandırılmış bir rpath, saldırganın sahte dylib yükletmesine (dylib hijacking) kapı açabilir.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">xnu · loader.h — entry_point_command (LC_MAIN)</div><p class="orig">The entry_point_command is a replacement for thread_command. It is used for main executables to specify the location (file offset) of main().</p><p>"file offset" vurgusu kritik: LC_MAIN mutlak bir adres değil, <code>__TEXT</code> başına göre bir ofset tutar. Böylece ikili ASLR ile nereye kayarsa kaysın, giriş noktası doğru hesaplanır.</p></div>
+
+<h3>8. Güvenlik komutları: imza, şifreleme, kimlik</h3>
+<p>Mach-O\'yu ELF\'ten en çok ayıran şey, güvenlik meta verisinin <em>formatın içinde</em> olmasıdır. Apple platformlarında "ikili = kod + imza + bağlama planı" tek dosyadır — code signing ve AMFI zorlamasının temeli budur.</p>
+<div class="deflist">
+<div><dt>LC_CODE_SIGNATURE</dt><dd>__LINKEDIT\'teki imza superblob\'una ofset verir. İçinde CodeDirectory (her sayfanın hash\'i), entitlements ve CMS imzası bulunur; çekirdek sayfaları eşlerken hash\'leri doğrular. Ayrıntı: [[macos-codesign]], zorlama tarafı: [[macos-amfi]].</dd></div>
+<div><dt>LC_ENCRYPTION_INFO_64</dt><dd>FairPlay DRM: App Store ikilileri şifreli dağıtılır. <code>cryptoff</code>/<code>cryptsize</code> şifreli aralığı, <code>cryptid</code> ise şifreleme durumunu gösterir — <code>cryptid != 0</code> ise <code>__TEXT</code> şifrelidir ve statik analiz boş çıkar. Tersine mühendiste "decrypt from memory" (çalışan süreçten çözülmüş hâli dökme) adımının sebebi budur: [[reverse-mobile]].</dd></div>
+<div><dt>LC_UUID</dt><dd>İkiliye özgü 128-bit kimlik. Crash raporunu doğru <code>.dSYM</code> ile eşleştirmek ve bir ikiliyi sürümler arası izlemek için kullanılır.</dd></div>
+<div><dt>LC_BUILD_VERSION</dt><dd>Hedef platform (<code>PLATFORM_MACOS</code>, <code>PLATFORM_IOS</code> …), minimum OS ve derleme SDK sürümü. Çekirdek ve dyld bazı uyumluluk/sertleştirme kararlarını buna göre verir.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">xnu · loader.h — encryption_info_command_64</div><p class="orig">cryptid: which encryption system, 0 means not-encrypted yet</p><p>Alan adları sade ama sonucu büyük: <code>cryptid</code> sıfırdan farklıysa, dosyayı diskte ne kadar incelersen incele <code>__TEXT</code> anlamsız bayt yığınıdır; anlamlı kod ancak çalışma anında, çekirdek FairPlay katmanını çözdükten sonra bellekte görünür.</p></div>
+
+<h3>9. Fat (universal) binary: tek dosyada çok mimari</h3>
+<p>Tek bir dosya birden çok mimari için kod taşıyabilir. Başta bir <strong>fat_header</strong> (<code>magic</code> = <code>FAT_MAGIC</code> <code>0xcafebabe</code>, <code>nfat_arch</code>) ve her mimari için bir <code>fat_arch</code> kaydı (cputype, cpusubtype, dosya içi ofset, boyut, hizalama) bulunur; ardından bu ofsetlerde arka arkaya tam birer Mach-O durur. macOS\'un Intel\'den Apple Silicon\'a geçişini tek ikiliyle mümkün kılan budur.</p>
+<p>Önemli bir ayrıntı: fat header <strong>her zaman big-endian</strong> yazılır (makine hangi endianness olursa olsun). Çekirdek bir fat binary\'yi çalıştırırken <code>fat_arch</code> tablosunu tarar ve CPU\'ya en uygun dilimi seçer (grade). <code>lipo</code> aracı dilimleri ayırır (<code>-thin</code>), birleştirir (<code>-create</code>) veya listeler (<code>-info</code>). fat/arch yoksa dosya zaten tek bir "thin" Mach-O\'dur.</p>
+<div class="manpage src-spec"><div class="ref">Mach-O format · fat_header / fat_arch</div><p class="orig">#define FAT_MAGIC 0xcafebabe  ·  struct fat_header { magic; nfat_arch; }</p><p>fat_arch tablosu bir "içindekiler dizini"dir: her satır bir mimarinin dosya içinde nereden başladığını söyler. Çekirdek ya da <code>lipo</code> doğru diziye atlar; her dilim kendi başına geçerli, bağımsız bir Mach-O\'dur (kendi mach_header\'ı ve load command\'leriyle).</p></div>
+
+<h3>10. ELF ile derin karşılaştırma ve RE perspektifi</h3>
+<p>Kavramsal olarak Mach-O load command\'leri ELF program header\'larına birebir yakındır (ikisi de "şu parçayı belleğe şöyle eşle" der), ama felsefe farkı önemlidir:</p>
+<div class="deflist">
+<div><dt>Section yerleşimi</dt><dd>ELF\'te section header\'lar ayrı bir tablodadır ve çalışma anında gerekmez (strip edilebilir). Mach-O\'da section\'lar segment komutunun içine gömülüdür.</dd></div>
+<div><dt>Dinamik bağlama</dt><dd>ELF: <code>.dynamic</code> + GOT/PLT + <code>DT_NEEDED</code> girişleri. Mach-O: <code>LC_LOAD_DYLIB</code> + <code>__stubs</code>/<code>__got</code> + chained fixups. Aynı problem, farklı kodlama.</dd></div>
+<div><dt>Bağlayıcı yolu</dt><dd>ELF <code>PT_INTERP</code> → <code>/lib64/ld-linux…</code>; Mach-O <code>LC_LOAD_DYLINKER</code> → <code>/usr/lib/dyld</code>. İkisi de dinamik bağlayıcıyı adlandırır. Linux tarafı: [[linux-exec]].</dd></div>
+<div><dt>İmza ve bütünlük</dt><dd>ELF\'te code signing genelde harici (dosya dışı imza, paket yöneticisi). Mach-O\'da <code>LC_CODE_SIGNATURE</code> ile formatın parçası — zorunlu imza bu yüzden mümkün.</dd></div>
+</div>
+<p>Tersine mühendis için pratik sonuç: bir Mach-O\'yu anlamak, <code>otool -l</code> ile load command\'leri okumak ve <code>__TEXT</code>\'in başladığı adresi, bağımlı dylib\'leri, imzanın ve (varsa) FairPlay şifrelemesinin varlığını saptamakla başlar. Statik incelemenin ilk adımı tam olarak budur: [[reverse-static]]. Bu harita çıkarıldıktan sonra dyld\'nin ikiliyi nasıl canlandırdığına geçilir: [[macos-dyld]].</p>`
   },
   underHood: {
-    html: '<p class="prose">Çekirdek tarafında bir Mach-O\'yu çalışan sürece çeviren yol <code>bsd/kern/mach_loader.c</code>\'dedir. <code>execve</code> bu zinciri tetikler.</p>' +
+    html: '<p class="prose">Bir Mach-O\'yu çalışan sürece çeviren yolun ilk yarısı çekirdekte (<code>bsd/kern/mach_loader.c</code>), ikinci yarısı kullanıcı alanında dyld\'dedir. <code>execve</code> zinciri tetikler; çekirdek dosyayı doğrular ve eşler, sonra işi dyld\'ye devreder. Apple kaynağı açık olduğu için bu yolu dosya düzeyinde izleyebilirsin (<code>apple-oss-distributions/xnu</code>, <code>apple-oss-distributions/dyld</code>).</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">execve()</span><span class="where">bsd/kern</span><p>Yeni program yükleme isteği; eski süreç görüntüsü temizlenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">execve() → exec_activate_image()</span><span class="where">bsd/kern/kern_exec.c</span><p>Yeni program yükleme isteği. Çekirdek dosyanın ilk baytlarına bakıp doğru "image activator"ı seçer; magic <code>0xFEEDFACF</code> (ya da fat için <code>0xcafebabe</code>) Mach-O aktivatörüne yönlendirir.</p></div></li>' +
       '<li class="boundary"><div>çekirdek · görüntü yükleme</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/mach_loader.c" target="_blank" rel="noopener">load_machfile()</a><span class="where">bsd/kern/mach_loader.c</span><p>Yeni bir adres uzayı (vm_map) kurar, parse_machfile\'ı çağırır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">parse_machfile()</span><span class="where">bsd/kern/mach_loader.c</span><p>Başlığı doğrular, yükleme komutlarını sırayla gezer ve her birini ilgili yükleyiciye dağıtır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">load_segment()</span><span class="where">bsd/kern/mach_loader.c</span><p>LC_SEGMENT_64\'leri belleğe eşler; izinleri (initprot) uygular.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">load_dylinker() → dyld</span><span class="where">bsd/kern/mach_loader.c</span><p>LC_LOAD_DYLINKER\'ı da yükler ve kontrolü dyld\'ye devreder.</p></div></li>' +
-      '</ol>'
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/mach_loader.c" target="_blank" rel="noopener">load_machfile()</a><span class="where">bsd/kern/mach_loader.c</span><p>Fat ise CPU\'ya uyan dilimi seçer, yeni bir boş adres uzayı (<code>vm_map</code>) kurar ve <code>parse_machfile</code>\'ı çağırır. __PAGEZERO bu taze haritada en alta yerleşir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">parse_machfile()</span><span class="where">bsd/kern/mach_loader.c</span><p>mach_header\'ı doğrular (magic, filetype, ncmds makul mü), sonra load command\'leri <code>cmdsize</code> adımlarıyla sırayla gezer ve her <code>cmd</code>\'yi ilgili yükleyiciye dağıtır (segment, dylinker, main, code signature…).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">load_segment()</span><span class="where">bsd/kern/mach_loader.c</span><p>Her <code>LC_SEGMENT_64</code>\'ü <code>vmaddr</code>\'a eşler: dosyanın <code>fileoff</code>/<code>filesize</code> aralığını <code>initprot</code> izinleriyle sanal belleğe bağlar (demand paging — sayfalar erişilince gelir). <code>vmsize &gt; filesize</code> farkı sıfırla doldurulur (__bss).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">code signature doğrulama</span><span class="where">bsd/kern · AMFI</span><p>LC_CODE_SIGNATURE varsa imza kaydedilir; sayfalar içeri alınırken hash\'leri doğrulanır. Geçersizse süreç öldürülür — zorlama tarafı: AMFI. Rota: [[macos-codesign]], [[macos-amfi]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">load_dylinker()</span><span class="where">bsd/kern/mach_loader.c</span><p><code>LC_LOAD_DYLINKER</code>\'ın adreslediği <code>/usr/lib/dyld</code>\'yi de belleğe eşler ve giriş noktasını dyld olacak şekilde ayarlar — program kodu değil, önce dyld çalışacaktır.</p></div></li>' +
+      '<li class="boundary"><div>kontrol çekirdek → dyld (kullanıcı alanı)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">dyld: rebase + bind → main()</span><span class="where">dyld (kullanıcı alanı)</span><p>dyld bağımlı dylib\'leri (LC_LOAD_DYLIB) yükler, rebase/bind ya da chained fixups\'ı uygular, initializer\'ları çalıştırır ve en sonunda <code>LC_MAIN</code>\'in <code>entryoff</code>\'una atlar. Ayrıntı: [[macos-dyld]].</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Neden iki yarı? Çekirdek yalnızca güvendebileceği minimum işi yapar: dosyayı doğrular, segmentleri eşler, imzayı denetler ve dyld\'yi başlatır. Sembol çözümleme, kütüphane bağlama gibi karmaşık ve sürümbağımlı işler kullanıcı alanındaki dyld\'ye bırakılır — hata yüzeyi çekirdekten uzak tutulur. "Bu kod hangi yarıda?" sorusu, bir Mach-O davranışını hata ayıklarken ilk ayrımdır.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. ELF tarafını gerçek gör (Linux)', p: 'Mach-O\'nun load command\'lerinin ELF karşılığı program header\'lardır. Konteynerde gerçek çıktı:',
-        shells: [{ label: 'terminal (gerçek, ELF)', copy: 'cc -o m m.c && readelf -l m', pre: '<span class="c">$</span> readelf -l m\nElf file type is DYN (PIE)\nEntry point 0x1040\n  Type           VirtAddr           Flags Align\n  <span class="g">INTERP</span>  /lib64/ld-linux-x86-64.so.2\n  <span class="g">LOAD</span>   0x0000...0000   R      0x1000\n  <span class="g">LOAD</span>   0x0000...1000   R <span class="y">E</span>    0x1000   <span class="c"># __TEXT benzeri</span>\n  <span class="g">LOAD</span>   0x0000...3df0   R<span class="y">W</span>     0x1000   <span class="c"># __DATA benzeri</span>\n  <span class="g">DYNAMIC</span> ...' }] },
-      { h3: '2. Mach-O tarafı (macOS)', p: 'Aynı bilgiyi macOS\'ta otool verir. Load command\'leri, bağımlı dylib\'leri ve mimarileri listeler.',
-        shells: [{ label: 'terminal (macOS, temsilî)', copy: 'otool -l app | less; otool -L app; file app', pre: '<span class="c">$</span> otool -l app        <span class="c"># tüm load command\'ler</span>\n<span class="c">$</span> otool -L app        <span class="c"># bağımlı dylib\'ler</span>\napp:\n\t/usr/lib/libSystem.B.dylib\n<span class="c">$</span> file app\napp: Mach-O 64-bit executable arm64' }] }
+      { h3: '1. Dosyayı tanı ve başlığı oku (macOS)', p: 'file dosya türünü söyler; otool -h mach_header_64\'ü döker: magic, cputype, filetype (EXECUTE/DYLIB), ncmds ve flags (ör. PIE). Çekirdeğin ilk okuduğu 32 baytın insan okunur hâli.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'file app; otool -h app', pre: '<span class="c">$</span> file app\napp: Mach-O 64-bit executable arm64\n<span class="c">$</span> otool -h app\nMach header\n      magic     cputype cpusubtype filetype ncmds sizeofcmds      flags\n <span class="y">0xfeedfacf</span> 16777228          0        2    18       2104 <span class="g">0x00200085</span>\n<span class="c"># 0xfeedfacf = MH_MAGIC_64 · filetype 2 = MH_EXECUTE · flags içinde 0x200000 = MH_PIE</span>' }] },
+      { h3: '2. Load command\'leri gez (macOS)', p: 'otool -l tüm load command akışını sırayla döker: her segment\'in vmaddr\'ı, izinleri, section\'ları ve LC_MAIN/LC_LOAD_DYLINKER gibi komutlar. Lab\'daki haritanın gerçek çıktısı.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'otool -l app | less', pre: '<span class="c">$</span> otool -l app\nLoad command 0\n      cmd <span class="t">LC_SEGMENT_64</span>\n  segname <span class="s">__PAGEZERO</span>\n   vmaddr 0x0000000000000000\n   vmsize 0x0000000100000000   <span class="c"># 4 GB · izin yok (---)</span>\nLoad command 1\n      cmd <span class="t">LC_SEGMENT_64</span>\n  segname <span class="s">__TEXT</span>\n   vmaddr 0x0000000100000000\n maxprot 0x5  initprot 0x5       <span class="c"># r-x</span>\n...\n      cmd <span class="t">LC_MAIN</span>\n entryoff 0x3f9c\n      cmd <span class="t">LC_LOAD_DYLINKER</span>\n     name /usr/lib/dyld' }] },
+      { h3: '3. Bağımlı kütüphaneler ve mimariler (macOS)', p: 'otool -L LC_LOAD_DYLIB\'leri (yol + sürüm) listeler; lipo -info fat binary\'nin içindeki mimari dilimlerini gösterir. Universal bir ikilide iki satır arch görürsün.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'otool -L app; lipo -info app', pre: '<span class="c">$</span> otool -L app\napp:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1345.0.0)\n<span class="c">$</span> lipo -info app\n<span class="c"># thin (tek mimari):</span>\nNon-fat file: app is architecture: arm64\n<span class="c"># universal (fat) olsaydı:</span>\n<span class="c"># Architectures in the fat file: app are: x86_64 arm64</span>' }] },
+      { h3: '4. Sembol tablosunu oku (macOS veya Linux)', p: 'nm, __LINKEDIT\'teki symbol table\'ı (LC_SYMTAB) döker: U = tanımsız (dışarıdan bind edilecek), T = __TEXT\'te tanımlı. Not: otool ve nm macOS\'a özel değil — Linux\'ta llvm (llvm-nm, llvm-otool) veya cctools paketiyle Mach-O dosyalarına uygulanabilir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'nm -m app | head    # Linux: llvm-nm app', pre: '<span class="c">$</span> nm app        <span class="c"># Linux\'ta: llvm-nm app</span>\n                 <span class="y">U</span> _printf        <span class="c"># U = undefined → dyld bind edecek</span>\n0000000100003f9c <span class="g">T</span> _main          <span class="c"># T = __TEXT içinde tanımlı</span>\n                 U dyld_stub_binder' }] },
+      { h3: '5. ELF tarafını gerçek gör (Linux)', p: 'Mach-O load command\'lerinin ELF karşılığı program header\'lardır. Konteynerde gerçek çıktı — LC_SEGMENT_64 ≈ PT_LOAD, LC_LOAD_DYLINKER ≈ PT_INTERP.',
+        shells: [{ label: 'terminal · Linux (gerçek çıktı)', copy: 'cc -o m m.c && readelf -l m', pre: '<span class="c">$</span> readelf -l m\nElf file type is DYN (PIE)\nEntry point 0x1040\n  Type           VirtAddr           Flags Align\n  <span class="g">INTERP</span>  /lib64/ld-linux-x86-64.so.2\n  <span class="g">LOAD</span>   0x0000...0000   R      0x1000\n  <span class="g">LOAD</span>   0x0000...1000   R <span class="y">E</span>    0x1000   <span class="c"># __TEXT benzeri</span>\n  <span class="g">LOAD</span>   0x0000...3df0   R<span class="y">W</span>     0x1000   <span class="c"># __DATA benzeri</span>\n  <span class="g">DYNAMIC</span> ...' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'Mach-O\'da bir bölütün (segment) belleğe nasıl eşleneceğini hangi yapı anlatır?', opts: ['Section header tablosu', 'LC_SEGMENT_64 yükleme komutu', 'Mach header'], answer: 'LC_SEGMENT_64 yükleme komutu',
         ok: 'Doğru. Her LC_SEGMENT_64, bir segmenti vmaddr\'a verilen izinlerle (initprot) eşler. Section\'lar bu segmentin içinde gömülüdür.', no: 'İpucu: Mach-O\'da eşlemeyi yükleme komutları (load commands) anlatır.' },
-      { q: '__PAGEZERO segmentinin görevi nedir?', opts: ['Kodu tutar', 'Null işaretçi erişimlerini yakalar', 'Sembolleri tutar'], answer: 'Null işaretçi erişimlerini yakalar',
-        ok: 'Doğru. __PAGEZERO 4 GB\'lık, hiç izni olmayan bir bölgedir; adres 0 civarına erişim anında hata üretir. ELF\'te bunun karşılığı eşlenmemiş ilk sayfadır.', no: 'İpucu: izni "---" olan, adres 0\'dan başlayan dev bir bölge ne işe yarar?' },
       { q: 'ELF\'teki PT_INTERP\'in Mach-O karşılığı hangisidir?', opts: ['LC_MAIN', 'LC_LOAD_DYLINKER', 'LC_SEGMENT_64 __LINKEDIT'], answer: 'LC_LOAD_DYLINKER',
-        ok: 'Doğru. İkisi de dinamik bağlayıcının yolunu söyler: ELF\'te /lib64/ld-linux, Mach-O\'da /usr/lib/dyld.', no: 'İpucu: PT_INTERP, dinamik bağlayıcıyı (dynamic linker) işaret eder. Mach-O\'da bunu hangi komut yapar?' }
+        ok: 'Doğru. İkisi de dinamik bağlayıcının yolunu söyler: ELF\'te /lib64/ld-linux, Mach-O\'da /usr/lib/dyld.', no: 'İpucu: PT_INTERP, dinamik bağlayıcıyı (dynamic linker) işaret eder. Mach-O\'da bunu hangi komut yapar?' },
+      { q: 'Symbol table, string table, bind/rebase bilgisi ve code signature Mach-O\'da nerede durur?', opts: ['Mach header içinde', '__LINKEDIT segmentinde', 'Her biri ayrı bir dosyada'], answer: '__LINKEDIT segmentinde',
+        ok: 'Doğru. __LINKEDIT, linker ve dyld\'nin ürettiği tüm tabloları (symtab, string table, rebase/bind/export, code signature) tek bir salt okunur segmentte toplar; load command\'ler buraya ofset verir.', no: 'İpucu: linker\'ın ürettiği her şeyin toplandığı segment hangisiydi?' },
+      { q: 'Bir App Store ikilisinde LC_ENCRYPTION_INFO_64\'ün cryptid alanı 0\'dan farklıysa ne olur?', opts: ['İkili fat binary\'dir', '__TEXT şifrelidir; statik analiz boş çıkar', 'Code signature geçersizdir'], answer: '__TEXT şifrelidir; statik analiz boş çıkar',
+        ok: 'Doğru. cryptid != 0 → FairPlay ile __TEXT şifreli. Diskte kod anlamsız görünür; çözülmüş hâli ancak çalışan süreçten bellekten dökülerek elde edilir.', no: 'İpucu: cryptid şifreleme durumunu gösterir. 0\'dan farklıysa __TEXT ne hâldedir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 4', title: 'dyld ve paylaşılan önbellek', desc: 'dyld bir Mach-O\'yu nasıl başlatır? Kütüphaneler neden tek dev bir önbellekte (shared cache) birleştirilir?' },

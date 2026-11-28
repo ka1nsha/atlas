@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Statik analiz: disassembler ve decompiler</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.cfg { display: grid; gap: 8px; }
+.cfg .blk { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 8px 11px; font-family: var(--f-mono); font-size: 12px; opacity: .5; transition: opacity .15s, border-color .15s, background .15s; }
+.cfg .blk.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.cfg .blk .bl { font-size: 10.5px; color: var(--track); letter-spacing: .05em; margin-bottom: 3px; }
+.cfg .arrow { text-align: center; color: var(--muted); font-size: 12px; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+@media (max-width: 560px){ .two { grid-template-columns: 1fr; } }
+.two .pane { border: 1.5px solid var(--line); border-radius: 10px; padding: 9px 11px; background: var(--surface); }
+.two .pane h4 { margin: 0 0 6px; font-size: 11.5px; font-family: var(--f-mono); color: var(--track); }
+.two .pane pre { margin: 0; font-size: 11.5px; white-space: pre-wrap; }
+/* bu modüle özel: ELF bölüm şeridi (bitstrip, linux-vm'den uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 120px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'reverse',
+  crumbs: 'tersine mühendislik › statik analiz › modül 3',
+  eyebrow: 'Modül 3 · Tersine mühendislik',
+  titleHTML: 'Statik analiz: disassembler ve decompiler nasıl düşünür?',
+  lede: 'Bir ikiliyi çalıştırmadan anlamak statik analizdir. Bu modül iki aracı açıklar: baytları komutlara çeviren disassembler ve komutları C-benzeri bir forma yükselten decompiler. İkisinin de nasıl "düşündüğünü", nerede yanıldığını ve kontrol akış grafiğinin (CFG) neden merkezde olduğunu göreceğiz.',
+  meta: ['~30 dk', 'ön koşul: assembly okuma modülü', 'araçlar: objdump · readelf · nm · Ghidra · radare2', 'derinlik: araç kaynağı + man + deney'],
+  intuition: {
+    paras: [
+      'Bir disassembler\'ın işi basit görünür: baytları komutlara çöz. Ama bir sorun var — kod ile veri aynı bayt akışında iç içedir ve x86 komutları değişken uzunluktadır. Nereden başladığına göre aynı baytlar bambaşka komutlara çözülebilir. Bu yüzden iki strateji vardır: <b>doğrusal (linear sweep)</b> baştan sona sırayla çözer (hızlı ama veriyi kod sanabilir); <b>özyinelemeli (recursive descent)</b> kontrol akışını takip eder (jump/call hedeflerine giderek), bu yüzden daha doğrudur ve IDA/Ghidra bunu kullanır.',
+      'Decompiler bir adım öteye gider: komutları analiz edip <b>C-benzeri sözde kod</b> üretir — döngüleri, koşulları, değişkenleri geri kurar. Bu okumayı çok hızlandırır ama <b>kusurludur</b>: tip çıkarımı tahminidir, değişken adları uydurmadır (<code>v1</code>, <code>a2</code>), ve optimizasyonlu kodu bazen yanlış yeniden kurar. İyi bir analist decompiler çıktısına güvenir ama onu her zaman disassembly ile denetler.'
+    ],
+    ideas: [
+      { b: 'Kod mu veri mi?', span: 'Disassembler\'ın temel belirsizliği budur; recursive descent kontrol akışını izleyerek bu soruyu daha iyi yanıtlar.' },
+      { b: 'CFG: temel birim', span: 'Araçlar kodu temel bloklara (basic block) böler ve aralarındaki dalları grafik yapar. Analizin çoğu bu grafik üzerinde yürür.' },
+      { b: 'Decompiler yardımcıdır, kanıt değil', span: 'Sözde kod hızlı okumak içindir; kritik kararlar disassembly ile doğrulanmalıdır.' }
+    ]
+  },
+  lab: {
+    heading: 'Baytlardan kontrol akış grafiğine',
+    intro: 'Bir fonksiyonun baytlarının önce komutlara, sonra temel bloklara, sonra bir CFG\'ye ve en sonda decompiler sözde koduna nasıl yükseldiğini izle.',
+    codeLabel: 'ham bayt → yapı',
+    cmd: '(statik analiz ardışık düzeni)',
+    foot: 'Örnek bir karşılaştırma fonksiyonu. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">; ham baytlar (makine kodu)</span>' },
+      { t: '55 48 89 e5 83 7d fc 00' },
+      { t: '7e 09 ... (jle)' },
+      { t: 'b8 01 00 00 00   ; mov eax,1' },
+      { t: 'eb 05            ; jmp' },
+      { t: 'b8 00 00 00 00   ; mov eax,0' },
+      { t: '5d c3            ; pop rbp; ret' }
+    ],
+    steps: [
+      { pc: [1,2], title: '1) Baytlar gelir', stage: 0,
+        text: 'Elimizde yalnızca bir bayt akışı var. İnsan için anlamsız; önce bunların nerede komut, nerede veri olduğuna karar verilmeli.',
+        term: ['girdi: ham .text baytları'] },
+      { pc: [2,3], title: '2) Disassembly (recursive descent)', stage: 1,
+        text: 'Disassembler giriş noktasından başlar ve <b>kontrol akışını izler</b>: bir <code>jle</code> gördüğünde hem düşen yolu hem de atlama hedefini ayrı ayrı çözer. Böylece araya serpilmiş veriyi yanlışlıkla komut sanmaz.',
+        term: ['prolog çözüldü', 'jle → iki yol keşfedildi'] },
+      { pc: [3,4,5,6], title: '3) Temel bloklara böl', stage: 2,
+        text: 'Komutlar <b>temel bloklara (basic block)</b> ayrılır: her blok tek girişli, tek çıkışlı düz bir komut dizisidir; bir dal (branch) yeni blok başlatır. Bu, analizin atom birimidir.',
+        term: ['blok A: koşul', 'blok B: return 1', 'blok C: return 0'] },
+      { pc: [], title: '4) Kontrol akış grafiği (CFG)', stage: 3,
+        text: 'Bloklar arasındaki dallar bir <b>grafik</b> oluşturur: A koşula göre B\'ye ya da C\'ye gider. Fonksiyonun tüm mantığı artık bu grafikte görünür. IDA/Ghidra\'nın grafik görünümü tam budur; döngüler grafikte geri-kenar (back edge) olarak belirir.',
+        term: ['CFG: A → {B, C}', 'döngü yok, basit dallanma'] },
+      { pc: [], title: '5) Decompiler sözde kodu', stage: 4,
+        text: 'Decompiler CFG\'yi analiz edip yüksek seviye yapı çıkarır: bu grafik bir <code>if/else</code>\'tir. Sözde kod okunurdur ama adlar uydurmadır. Analist buna bakıp hipotez kurar, sonra disassembly ile doğrular.',
+        term: ['if (arg > 0) return 1; else return 0;', '(adlar: v1, a1 — tahmini)'] }
+    ],
+    render: function (s, el, u) {
+      if (s.stage >= 3) {
+        var on = s.stage >= 3;
+        var cfg = '<p class="lab-label">Kontrol akış grafiği</p><div class="cfg">' +
+          '<div class="blk on"><div class="bl">BLOK A</div>cmp arg, 0<br>jle C</div>' +
+          '<div class="arrow">│ ┌───── jle ─────┐</div>' +
+          '<div class="blk on"><div class="bl">BLOK B (düşen)</div>mov eax, 1<br>jmp çıkış</div>' +
+          '<div class="blk on"><div class="bl">BLOK C (atlama)</div>mov eax, 0</div></div>';
+        if (s.stage >= 4) {
+          cfg += '<div class="two"><div class="pane"><h4>disassembly (kanıt)</h4><pre>cmp  [arg], 0\njle  .C\nmov  eax, 1\njmp  .end\n.C: mov eax, 0\n.end: ret</pre></div>' +
+            '<div class="pane"><h4>decompiler (hız)</h4><pre>int sub_401000(int a1){\n  if (a1 > 0)\n    return 1;\n  return 0;\n}</pre></div></div>';
+        }
+        el.innerHTML = cfg;
+      } else {
+        var labels = ['Ham baytlar', 'Komutlara çözüm', 'Temel bloklar'];
+        el.innerHTML = '<p class="lab-label">Yükseliş</p><div class="cfg">' +
+          labels.map(function (t, i) {
+            return '<div class="blk' + (i === s.stage ? ' on' : '') + '"><div class="bl">AŞAMA ' + (i + 1) + '</div>' + t + '</div>';
+          }).join('') + '</div>';
+      }
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: baytlar nasıl yapıya yükselir?',
+    html: `<p class="lead">Lab'daki beş adım iskelet; asıl ayrıntı sökme algoritmalarının tam olarak nasıl karar verdiğinde, kontrol akış grafiğinin nasıl kurulduğunda, decompiler'ın asm'yi bir ara dile (IR) nasıl kaldırdığında ve sembol/string/format bilgisinin analizi nasıl yönlendirdiğinde saklı. Bu bölüm o katmanı araç kaynağı, man sayfası ve spec seviyesinde açar. Komut kodlamasının kendisi için önce [[reverse-asm]]'e bakman faydalı olur.</p>
+
+<h3>1. Temel belirsizlik: kod mu, veri mi?</h3>
+<p>x86/x86-64 bir <strong>von Neumann</strong> mimarisidir: komutlar ve veri aynı bellek uzayında, aynı bayt akışında yaşar. Üstüne x86 komutları <strong>değişken uzunluktadır</strong> (1 ila 15 bayt). Bu ikisi bir araya gelince şu çıkar: bir baytın komut mu yoksa veri mi olduğunu, komutun tam olarak nerede <em>başladığını</em> bilmeden söylemek imkânsızdır. Çözümlemeye bir bayt kaymış yerden başlarsan sonraki tüm komutlar yanlış hizalanır — buna <strong>desenkronizasyon</strong> denir.</p>
+<p>Daha da sinsisi <strong>örtüşen komutlar (overlapping instructions)</strong>: aynı bayt dizisi, farklı ofsetten çözüldüğünde geçerli ama bambaşka bir komut akışına dönüşebilir. Bir atlama (jump) bir komutun <em>ortasına</em> dallanırsa, çözücü oradan itibaren farklı komutlar görür. Obfuscation ve CTF ikililerinde bu bilinçli kullanılır. Ayrıca derleyiciler <strong>kod içine veri</strong> gömer: <code>switch</code> için atlama tabloları (jump table), hizalama dolgusu (<code>00</code>, <code>cc</code>, <code>nop</code>), satır içi sabitler. Genel halde "bu bayt kod mu veri mi" sorusu <strong>çözülemez (undecidable)</strong>; bu yüzden her disassembler bir sezgisele yaslanır, hiçbiri kusursuz değildir.</p>
+
+<h3>2. Linear sweep: hızlı ama kör</h3>
+<p><strong>Linear sweep (doğrusal tarama)</strong> en basit stratejidir: bir bölümün (tipik olarak <code>.text</code>) başından başla, bir komutu çöz, uzunluğu kadar ilerle, sıradakini çöz — bölüm bitene kadar. Her baytı tarar, dolayısıyla erişilebilir tüm gerçek kodu kaçırmaz ve çok hızlıdır. GNU <code>objdump -d</code> bu yaklaşıma yakın çalışır.</p>
+<p>Zayıflığı doğrudan 1. bölümden gelir: akışın içine gömülü veriye rastlayınca onu komut sanıp çözer, yanlış uzunluğu alır ve <strong>sonrasını kaydırır</strong>. Bir jump table\'ın ortasından sonra gelen gerçek kod, desenkronizasyon yüzünden saçma komutlar olarak görünebilir. Linear sweep "her şey koddur" varsayar; veriyi ayırt edemez.</p>
+<div class="manpage src-posix"><div class="ref">objdump(1) · -d, --disassemble</div><p class="orig">Display the assembler mnemonics for the machine instructions from the input file. This option only disassembles those sections which are expected to contain instructions.</p><p>objdump\'ın <code>-d</code> seçeneği yalnızca "komut içermesi beklenen" bölümleri sırayla çözer. "Beklenen" kelimesi anahtardır: araç bölüm başlığına güvenir, akışı izlemez — bu yüzden <code>.text</code> içine gömülü veri onu yanıltabilir. <code>-M intel</code> ile çıktı AT&amp;T yerine Intel sözdizimine çevrilir.</p></div>
+
+<h3>3. Recursive descent: akışı izlemek</h3>
+<p><strong>Recursive descent (özyinelemeli iniş / recursive traversal)</strong> farklı düşünür: bilinen bir giriş noktasından (ELF\'in <code>e_entry</code>\'si, dışa aktarılan semboller, bulunan fonksiyon başları) başlar, bir temel bloğu çözer ve bir <strong>kontrol akışı komutuna</strong> gelince durur. Oradan hedefleri sıraya koyar: koşullu dalda hem hedef hem düşen yol, <code>call</code>\'da çağrılan fonksiyon ve dönüş noktası, <code>jmp</code>\'de hedef. Yalnızca gerçekten <em>ulaşılan</em> baytları çözdüğü için araya serpilmiş veriyi büyük ölçüde atlar. <strong>IDA</strong> ve <strong>Ghidra</strong> bunu kullanır.</p>
+<p>Zayıflığı <strong>dolaylı (indirect) dallardır</strong>: <code>jmp rax</code>, <code>call [rax+8]</code>, <code>switch</code> atlama tabloları, C++ vtable\'ları, fonksiyon işaretçileri. Hedef çalışma anında hesaplandığı için statik olarak her zaman bilinemez; bu durumda özyinelemeli çözücü o kod parçalarını <em>hiç keşfetmez</em>. Gerçek araçlar bu yüzden <strong>melezdir (hybrid)</strong>: recursive descent\'in üstüne boşlukları doldurmak için heuristik linear tarama, jump-table kurtarma, prolog imza taraması ve sembol bilgisi ekler. Hangi komutun dallandığını hatırlamak için [[reverse-asm]]\'deki kodlama bilgisi burada işe yarar.</p>
+
+<h3>4. Temel blok ve kontrol akış grafiği (CFG)</h3>
+<p>Komutlar çözüldükten sonra ilk soyutlama <strong>temel bloktur (basic block)</strong>: tek girişli, tek çıkışlı, dallanmasız düz bir komut dizisi. Araçlar blokları <strong>lider (leader)</strong> komutları bularak keşfeder: (a) giriş noktası, (b) her dalın hedefi, (c) her dalın hemen ardındaki komut. İki lider arasındaki her şey tek bir bloktur.</p>
+<p><strong>Kontrol akış grafiği (CFG)</strong> bu blokları düğüm, aralarındaki dalları kenar yapar. Koşullu dal bir düğümden iki kenar çıkarır (hedef + düşen yol); koşulsuz dal bir kenar. <strong>Döngüler</strong> grafikte bir düğümden kendi atasına giden <strong>geri-kenar (back edge)</strong> olarak belirir. CFG, sonraki her analizin — veri akışı, decompiler yapısı, erişilebilirlik — üstünde yürüdüğü zemindir. IDA/Ghidra\'nın "graph view" ekranı doğrudan bu grafiğin görselidir.</p>
+
+<h3>5. Çağrı grafiği ve çapraz referanslar (xref)</h3>
+<p>CFG bir fonksiyonun <em>içini</em> anlatır; <strong>çağrı grafiği (call graph)</strong> fonksiyonlar <em>arasını</em> anlatır: her fonksiyon bir düğüm, her <code>call</code> bir kenar. Hangi fonksiyonun kimi çağırdığını, yaprak (leaf) fonksiyonların ve üst düzey giriş noktalarının nerede olduğunu buradan görürsün.</p>
+<p>Analistin en çok kullandığı navigasyon aracı <strong>çapraz referanslardır (cross-reference, xref)</strong>: bir adrese <em>nereden</em> atıf yapıldığı. Kod xref\'i bir <code>call</code>/<code>jmp</code>; veri xref\'i bir global değişkene veya string\'e yapılan okuma/yazmadır. Tehlikeli bir API\'nin (ör. <code>strcpy</code>, <code>system</code>, <code>memcpy</code>) tüm çağrı yerlerini xref ile listelemek, kocaman bir ikilide nereye bakılacağını saniyeler içinde söyler — tek tek komut okumadan önce bir "harita" çıkarmanın yoludur.</p>
+
+<h3>6. Decompilation: asm → IR → sözde-C</h3>
+<p>Decompiler, disassembly\'nin bıraktığı yerden devam eder ve komutları <strong>ara dile (intermediate representation, IR)</strong> kaldırır (lifting). Mimariye özgü ayrıntılar (bayrak yazmaçları, adresleme modları, komut varyantları) burada tek tip, basit işlemlere normalize edilir. <strong>Ghidra</strong> buna <strong>P-Code</strong> der; <strong>Hex-Rays</strong> (IDA) <strong>microcode</strong> der. IR üzerinde kabaca şu boru hattı işler: veri akışı analizi (SSA formu) → ölü kod eleme → <strong>yapı kurtarma (structuring)</strong>: CFG\'deki ham dallar <code>if/else</code>, <code>while</code>, <code>for</code>, <code>switch</code> gibi yüksek seviye yapılara geri çevrilir → tip yayılımı → sözde-C üretimi.</p>
+<div class="manpage src-docs"><div class="ref">Ghidra · P-Code</div><p>Ghidra, işlemci komutlarını <strong>P-Code</strong> adlı işlemciden bağımsız bir "register transfer" diline çevirir; tüm analiz ve decompiler bu ara dil üzerinde çalışır. Böylece aynı decompiler mantığı x86, ARM, MIPS ve onlarca başka mimaride tek bir soyutlamayla iş görür: her mimari için ayrı decompiler yazmak yerine, o mimarinin komutlarını P-Code\'a çeviren bir tanım (SLEIGH) yazılır.</p></div>
+
+<h3>7. Decompiler neden kusurlu? Tip, struct ve optimize kod</h3>
+<p>Decompiler asla orijinal kaynağı geri üretmez; <em>makul bir yeniden-kuruluş</em> üretir. Sebebi derlemenin <strong>kayıplı (lossy)</strong> olmasıdır: değişken adları, tipler, yorumlar, <code>struct</code> alan isimleri, hatta programcının niyeti derleme sırasında silinir. Decompiler elindeki tek şey olan makine koduna bakıp tahmin eder — bu yüzden adlar uydurma (<code>v1</code>, <code>a2</code>, <code>sub_401000</code>) olur.</p>
+<p>En zorlandığı iki alan: <strong>tip ve struct kurtarma</strong> — araç yalnızca ofsetleri görür (<code>[rax+8]</code>, <code>[rax+16]</code>), bunlardan bir yapının alanlarını <em>tahmin</em> etmek zorundadır; yanlış tip çıkarımı okunamaz çıktı verir. Ve <strong>optimize edilmiş kod</strong> — satır içi açma (inlining), döngü açma (loop unrolling), SIMD vektörleştirme, kuyruk çağrısı (tail call), yazmaç yeniden kullanımı derleyicinin yaptığı dönüşümlerdir ve decompiler çıktısını kaynaktan hatırı sayılır ölçüde uzaklaştırır. Bu yüzden sözde kod bir <em>başlangıç noktasıdır</em>, son söz değil.</p>
+<div class="manpage src-book"><div class="ref">Eilam · Decompilation\'ın sınırları</div><p>Kitap, hiçbir decompiler\'ın özgün kaynağı garanti altında geri üretemeyeceğini vurgular: derleme tipleri, adları ve niyeti sildiği için araç ancak <i>makul</i> bir yeniden-kuruluş çıkarabilir. Bu yüzden sözde kod bir başlangıç noktasıdır, son söz değil — analist onu disassembly ve dinamik gözlemle çapraz doğrular (bkz. [[reverse-dynamic]]).</p></div>
+
+<h3>8. Semboller, import/export, PLT/GOT</h3>
+<p>Ham komutların ötesinde, bir ikilinin en değerli ipuçları <strong>sembol tablolarındadır</strong>. ELF\'te iki ayrı tablo vardır: <strong>.symtab</strong> (tüm semboller — yerel + global; strip edildiğinde silinir) ve <strong>.dynsym</strong> (dinamik bağlama için gereken semboller; her zaman var olmak zorundadır). <code>readelf -s</code> ikisini de, <code>nm</code> genel sembolleri, <code>nm -D</code> yalnızca .dynsym\'i gösterir.</p>
+<p><strong>Import</strong> = tanımsız (undefined) semboller; dinamik bağlayıcı yüklemede çözer (ör. <code>puts</code>, <code>connect</code>). <strong>Export</strong> = tanımlı global semboller. ELF\'te dış fonksiyon çağrıları <strong>PLT/GOT</strong> üzerinden tembel bağlanır (lazy binding): <code>call printf</code> aslında <code>call printf@plt</code>\'dir — PLT saplaması (stub) GOT girişine bakar; ilk çağrıda çözücü gerçek adresi GOT\'a yazar, sonraki çağrılar doğrudan gider. Analist için bunun anlamı: kaynak kod olmadan bile bir fonksiyonun <code>send</code>, <code>RegSetValueEx</code>, <code>CreateFileW</code> çağırdığını import tablosundan okuyup davranışını tahmin edebilirsin. Yükleyici ve dinamik bağlamanın tam mekaniği için: [[linux-exec]].</p>
+<div class="manpage src-posix"><div class="ref">nm(1) · sembol tipi harfleri</div><p class="orig">"T" The symbol is in the text (code) section.  "D" in the initialized data section.  "U" The symbol is undefined.  "W" a weak symbol.</p><p>nm çıktısındaki harf sembolün karakterini verir: <code>T/t</code> kod (export edilen fonksiyon), <code>D/d</code> başlatılmış veri, <code>U</code> tanımsız — yani bir <strong>import</strong>, dinamik bağlayıcının dolduracağı dış sembol; <code>W/w</code> zayıf (weak). Bir ikilinin "neyi dışarıdan istediğini" görmenin en hızlı yolu <code>nm -D</code> çıktısındaki <code>U</code> satırlarıdır.</p></div>
+
+<h3>9. Stripped binary: yapıyı sıfırdan kurtarmak</h3>
+<p><code>strip</code> komutu <strong>.symtab</strong> ve yerel sembol adlarını siler; geriye yalnızca dinamik bağlama için zorunlu olan .dynsym kalır. Fonksiyon adları gidince araç onları <code>sub_4011a0</code> gibi adreslerle adlandırır. Yapıyı yine de birkaç yoldan kurtarır:</p>
+<ul>
+<li><strong>Kütüphane imzaları</strong>: IDA\'nın <strong>FLIRT</strong>\'ü (Fast Library Identification and Recognition Technology) ve Ghidra\'nın <strong>Function ID</strong>\'si, statik bağlanmış kütüphane fonksiyonlarını (ör. <code>strlen</code>, <code>memcpy</code>) bayt örüntüsünden tanıyıp isimlendirir.</li>
+<li><strong>Prolog taraması</strong>: tipik fonksiyon başları (<code>push rbp; mov rbp,rsp</code>, modern CET\'te <code>endbr64</code>) aranarak fonksiyon sınırları bulunur.</li>
+<li><strong>.eh_frame / exception bilgisi</strong>: istisna işleme için derlenen çerçeve tanımları (FDE) her fonksiyonun adres aralığını taşır; strip edilmiş ikilide bile fonksiyon sınırlarını verir.</li>
+</ul>
+<p>Zararlı yazılımlar analizi yavaşlatmak için neredeyse her zaman strip edilmiştir; bir adım öteye giden <strong>packer</strong>\'lar ise gerçek kodu çalışma anına kadar şifreli tutar — o noktada statik görüntü artık gerçek kod değildir. Bu ayrı bir uğraştır: [[malware-static]] ve [[malware-unpacking]].</p>
+
+<h3>10. Format farkındalığı ve string ipuçları</h3>
+<p>Disassembler baytları çözmeden önce dosya <strong>formatını</strong> ayrıştırmak zorundadır: kodun nerede (hangi bölümde) olduğunu, giriş noktasını, hangi sembol/string/import tablolarının bulunduğunu formatın başlığı söyler. Üç büyük format: <strong>ELF</strong> (Linux), <strong>PE</strong> (Windows), <strong>Mach-O</strong> (macOS/iOS). ELF\'in başlıca bölümleri:</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">yürütülür</span><span class="nm">.text (kod)</span></div>
+  <div class="bitcell"><span class="r">salt-oku</span><span class="nm">.rodata</span></div>
+  <div class="bitcell"><span class="r">oku-yaz</span><span class="nm">.data</span></div>
+  <div class="bitcell"><span class="r">sıfır</span><span class="nm">.bss</span></div>
+  <div class="bitcell"><span class="r">stub</span><span class="nm">.plt</span></div>
+  <div class="bitcell"><span class="r">adresler</span><span class="nm">.got</span></div>
+  <div class="bitcell sec"><span class="r">dinamik</span><span class="nm">.dynsym</span></div>
+  <div class="bitcell"><span class="r">strip\'lenir</span><span class="nm">.symtab</span></div>
+  <span class="legend">.text koddur (disassembler buraya bakar); .rodata string\'leri tutar; .dynsym her zaman var, .symtab strip edilince gider.</span>
+</div>
+<p>PE\'de muadiller <code>.text</code>/<code>.rdata</code>/<code>.data</code> ve Import Address Table (IAT); Mach-O\'da <code>__TEXT</code>/<code>__DATA</code> segmentleri ve <code>__stubs</code>. ELF\'in iç yapısı ve program yükleme için: [[linux-exec]]. Son olarak en ucuz ama en etkili ipucu: <strong>string analizi</strong>. <code>strings</code> aracı yazdırılabilir bayt dizilerini tarar; bulduğu URL\'ler, dosya yolları, format dizgileri, hata mesajları ve komut adları çoğu zaman bir fonksiyonun amacını tek bir komut okumadan ele verir. Deneyimli analist, komutlara dalmadan önce <strong>string + import + xref</strong> haritasına bakar.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Bir decompiler açtığında ekranda tek tuşla beliren sözde kod, aslında arka planda çalışan uzun bir boru hattının çıktısıdır. Ham baytların insan-okunur yapıya yükseldiği zincir (Ghidra/IDA gibi bir araçta kavramsal olarak):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Format ayrıştırıcı</span><span class="where">ELF / PE / Mach-O başlığı</span><p>Dosya başlığını okur: giriş noktası, bölümler (<code>.text</code> nerede?), sembol ve import tabloları, mimari ve bit genişliği. Çözümlemenin "nereden ve neyi" sorusunu yanıtlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Disassembler</span><span class="where">recursive descent + linear yedek</span><p>Giriş noktalarından başlayıp kontrol akışını izleyerek baytları komutlara çözer; boşlukları heuristik linear tarama ile doldurur. Çıktı: ham komut listesi.</p></div></li>' +
+      '<li class="boundary"><div>sökme sınırı · baytlar → yapı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Fonksiyon &amp; CFG kurtarma</span><span class="where">lider analizi, prolog/.eh_frame</span><p>Fonksiyon sınırlarını ve temel blokları bulur, dalları kenar yapıp kontrol akış grafiğini (CFG) ve çağrı grafiğini kurar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/NationalSecurityAgency/ghidra" target="_blank" rel="noopener">IR lifter</a><span class="where">P-Code / microcode</span><p>Mimariye özgü komutları işlemciden bağımsız bir ara dile kaldırır. Bütün üst düzey analiz bu normalize biçim üzerinde yürür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Veri akışı &amp; yapı kurtarma</span><span class="where">SSA, structuring</span><p>Ölü kodu eler, değerleri izler (SSA) ve CFG\'deki ham dalları <code>if/else</code>, döngü, <code>switch</code> gibi yüksek seviye yapılara geri çevirir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Tip/isim kurtarma → sözde-C</span><span class="where">decompiler çıktısı</span><p>Ofsetlerden tip ve struct tahmin eder, değişkenlere ad uydurur (<code>v1</code>, <code>a2</code>) ve okunabilir C-benzeri kod üretir. Kusurludur; analist disassembly ile doğrular.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. objdump: linear sweep ile sök', p: 'Küçük bir fonksiyonu Intel sözdizimiyle çöz. Sol sütun ham baytlar, sağ sütun çözülen komutlar — lab\'daki aynı prolog/jle örüntüsü. objdump bölümü baştan sona sırayla okur (linear sweep).',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'objdump -d -M intel a.out | sed -n "/<main>:/,/ret/p"', pre: '<span class="c">$</span> gcc -O0 sign.c -o a.out\n<span class="c">$</span> objdump -d -M intel a.out | sed -n "/&lt;main&gt;:/,/ret/p"\n0000000000001129 &lt;main&gt;:\n    1129:\t55                   \tpush   rbp\n    112a:\t48 89 e5             \tmov    rbp,rsp\n    112d:\t83 7d fc 00          \tcmp    DWORD PTR [rbp-0x4],0x0\n    1131:\t7e 07                \t<span class="y">jle    113a</span> &lt;main+0x11&gt;\n    1133:\tb8 01 00 00 00       \tmov    eax,0x1\n    1138:\teb 05                \tjmp    113f &lt;main+0x16&gt;\n    113a:\tb8 00 00 00 00       \tmov    eax,0x0\n    113f:\t5d                   \tpop    rbp\n    1140:\tc3                   \tret\n<span class="c"># objdump .text\'i sırayla çözer: gömülü veriye rastlarsa kayabilir</span>' }] },
+      { h3: '2. readelf: semboller ve dinamik bağımlılıklar', p: 'İkilinin hangi kütüphaneleri (NEEDED) ve hangi dış fonksiyonları (UND = undefined/import) istediğini gör. Bu, kod okumadan önceki "niyet haritasıdır".',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'readelf -d a.out | head; readelf -s a.out | grep "FUNC" | head -4', pre: '<span class="c">$</span> readelf -d a.out | head\nDynamic section at offset 0x2dc8 contains 27 entries:\n  Tag                Type            Name/Value\n 0x0000000000000001 (NEEDED)        <span class="g">Shared library: [libc.so.6]</span>\n 0x000000000000000c (INIT)          0x1000\n<span class="c">$</span> readelf -s a.out | grep FUNC | head -4   <span class="c"># .symtab + .dynsym</span>\n     1: 0000000000000000  0 FUNC  GLOBAL DEFAULT <span class="y">UND</span> puts@GLIBC_2.2.5\n     2: 0000000000000000  0 FUNC  GLOBAL DEFAULT <span class="y">UND</span> __libc_start_main@GLIBC_2.34' }] },
+      { h3: '3. nm -D: import/export ayrımı', p: 'U = tanımsız (import, dinamik bağlayıcı çözer), T = text (export). Strip edilmiş bir ikilide düz nm sembol bulamaz ama -D hep çalışır — çünkü .dynsym silinemez.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'nm -D /bin/ls | head -5; echo ---; nm /bin/ls | head -1', pre: '<span class="c">$</span> nm -D /bin/ls | head -5\n                 <span class="y">U</span> abort@GLIBC_2.2.5\n0000000000000000 w __cxa_finalize@GLIBC_2.2.5\n                 <span class="y">U</span> __errno_location@GLIBC_2.2.5\n                 <span class="y">U</span> fgetfilecon\n                 <span class="y">U</span> malloc@GLIBC_2.2.5\n<span class="c">$</span> nm /bin/ls | head -1\n<span class="hi">nm: /bin/ls: no symbols</span>   <span class="c"># strip\'li: .symtab yok → yalnızca -D iş görür</span>' }] },
+      { h3: '4. strings: amacı komutlardan önce ele veren ipuçları', p: 'Yazdırılabilir bayt dizileri çoğu zaman bir programın ne yaptığını doğrudan söyler: yüklenen kütüphaneler, yollar, kullanım mesajları.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'strings -n 6 /bin/ls | head', pre: '<span class="c">$</span> strings -n 6 /bin/ls | head\n/lib64/ld-linux-x86-64.so.2\nlibselinux.so.1\nlibc.so.6\n__libc_start_main\nUsage: %s [OPTION]... [FILE]...\nList information about the FILEs ...\n<span class="c"># string referansları komut okumadan önce amacı ele verir</span>' }] },
+      { h3: '5. radare2: tek komutta otomatik analiz', p: 'rabin2 ikili başlığını (arch, NX, PIC, strip) özetler; r2 -A otomatik analiz yapıp fonksiyonları çıkarır. radare2 çoğu dağıtımda varsayılan kurulu değildir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'rabin2 -I /bin/ls; r2 -A -q -c "afl~main" /bin/ls', pre: '<span class="c">$</span> rabin2 -I /bin/ls      <span class="c"># kurulu değilse: command not found → sudo apt install radare2</span>\narch     x86\nbits     64\nos       linux\nnx       true\npic      true\ncanary   true\n<span class="y">stripped true</span>\n<span class="c">$</span> r2 -A -q -c "afl~main" /bin/ls   <span class="c"># -A: otomatik analiz, afl: fonksiyon listesi</span>\n0x000067d0   52  main' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'IDA/Ghidra\'nın tercih ettiği "recursive descent" çözümleme neden linear sweep\'ten daha doğrudur?', opts: ['Daha hızlı olduğu için', 'Kontrol akışını izleyip yalnızca gerçekten ulaşılan kodu çözdüğü için veriyi komut sanma olasılığı düşer', 'Sembolleri koruduğu için'], answer: 'Kontrol akışını izleyip yalnızca gerçekten ulaşılan kodu çözdüğü için veriyi komut sanma olasılığı düşer',
+        ok: 'Doğru. Akışı izlemek kod/veri ayrımını iyileştirir; linear sweep gömülü veride kayabilir.', no: 'İpucu: fark, kontrol akışını izleyip izlememede.' },
+      { q: 'Recursive descent\'in en büyük zayıflığı nedir?', opts: ['Çok yavaş olması', 'Dolaylı (indirect) dal hedeflerini — jmp rax, jump table, vtable — statik çözememesi, o kodu kaçırabilmesi', 'String\'leri okuyamaması'], answer: 'Dolaylı (indirect) dal hedeflerini — jmp rax, jump table, vtable — statik çözememesi, o kodu kaçırabilmesi',
+        ok: 'Doğru. Hedef çalışma anında hesaplandığından statik çözülemez; araçlar bu yüzden heuristiklerle melez çalışır.', no: 'İpucu: hedef çalışma anında hesaplanan dalları düşün.' },
+      { q: 'Decompiler çıktısına yaklaşımın ne olmalı?', opts: ['Kesin kanıt gibi güvenmek', 'Hızlı okuma için kullanıp kritik kararları disassembly ile doğrulamak', 'Hiç kullanmamak'], answer: 'Hızlı okuma için kullanıp kritik kararları disassembly ile doğrulamak',
+        ok: 'Doğru. Derleme kayıplı olduğu için sözde kod makul bir yeniden-kuruluştur, garanti değil.', no: 'İpucu: decompiler kusurludur; çapraz doğrulama gerekir.' },
+      { q: 'Strip edilmiş bir ELF ikilisinde düz "nm" sembol bulamazken "nm -D" neden çalışır?', opts: ['-D dosyayı sıkıştırır', '.symtab strip\'le silinir ama dinamik bağlama için gereken .dynsym silinemez', '-D kök yetkisi ister'], answer: '.symtab strip\'le silinir ama dinamik bağlama için gereken .dynsym silinemez',
+        ok: 'Doğru. .dynsym dinamik bağlayıcı için zorunludur, bu yüzden strip onu kaldıramaz; import/export izleri orada kalır.', no: 'İpucu: iki sembol tablosu var; biri zorunlu.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tersine mühendislik Modül 4', title: 'Dinamik analiz: debugger iç yapısı', desc: 'ptrace, breakpoint (INT3), single-step ve watchpoint gerçekte nasıl çalışır? Statik görüntünün yalanladığı yerde program çalışırken gerçek davranışı gözlemlenir.' },
+  sources: [
+    { href: 'https://ghidra-sre.org/', text: 'Ghidra', note: 'ücretsiz disassembler + decompiler' },
+    { href: 'https://github.com/NationalSecurityAgency/ghidra', text: 'Ghidra kaynağı (NSA)', note: 'P-Code / decompiler' },
+    { href: 'https://hex-rays.com/ida-free/', text: 'IDA Free', note: 'recursive descent + microcode' },
+    { href: 'https://github.com/radareorg/radare2', text: 'radare2', note: 'rabin2 / r2 analiz' },
+    { href: 'https://www.wiley.com/en-us/Reversing%3A+Secrets+of+Reverse+Engineering-p-9780764574818', text: 'Eilam — Reversing', note: 'araç ve yöntem (birincil)' },
+    { href: 'https://nostarch.com/binaryanalysis', text: 'Andriesse — Practical Binary Analysis', note: 'linear vs recursive, CFG' },
+    { href: 'https://man7.org/linux/man-pages/man1/objdump.1.html', text: 'man 1 objdump', note: 'linear sweep örneği' },
+    { href: 'https://man7.org/linux/man-pages/man1/nm.1.html', text: 'man 1 nm', note: 'sembol tipi harfleri' }
+  ],
+  pageTitle: 'Statik analiz: disassembler ve decompiler'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

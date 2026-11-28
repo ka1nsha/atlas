@@ -29,8 +29,20 @@
 .wl-row { font-family: var(--f-mono); font-size: 12px; display: flex; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 6px; background: var(--bad-soft); color: var(--bad); min-width: 0; }
 .wl-row span:last-child { opacity: .8; }
 .wl-empty { font-family: var(--f-mono); font-size: 12px; color: var(--ok); padding: 5px 8px; border-radius: 6px; background: var(--ok-soft); }
+/* derin bölüm: durum/bucket şeritleri (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.warn { border-color: var(--warn); background: var(--warn-soft); } .bitcell.warn .nm { color: var(--warn); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -39,7 +51,7 @@ var MODULE = {
   eyebrow: 'Modül 8 · Android · Güç yönetimi',
   titleHTML: '<code>wakelock</code>, suspend ve pilin savaşı',
   lede: 'Bir telefon ekranı kapandığında işlemciyi (CPU) durdurup pil harcamayı keser. Ama bir uygulama işini bitirmek için sistemi uyanık tutabilir. Bu modül, güç durumları arasındaki geçişi ve bir wakelock\'un (uyanık tutma) pili nasıl tükettiğini gösterir.',
-  meta: ['~15 dk', 'ön koşul: süreç, kesme', 'bağlam: AOSP'],
+  meta: ['~30 dk', 'ön koşul: süreç, kesme, zamanlayıcı', 'bağlam: AOSP', 'derinlik: AOSP + kernel power docs + Levin'],
   intuition: {
     paras: [
       'Mobil cihazda en değerli kaynak pildir. Linux\'un güç yönetiminin üstüne Android, agresif bir politika ekler: iş yapılmadığı an sistemi <strong>askıya al (suspend)</strong>. Askıya alınan cihazda işlemci tamamen durur ve neredeyse hiç enerji harcanmaz.',
@@ -100,63 +112,119 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: suspend, wakelock ve Doze",
-    html: `<p class="lead">Android'in pil ömrü tek bir agresif fikre dayanır: iş yapılmadığı an bütün sistemi durdur (opportunistic suspend). Wakelock bu kurala konan bir vetodur; Doze ve App Standby ise bu vetoyu kötüye kullanan uygulamaları sistem düzeyinde dizginler. Bu bölüm bu üç mekanizmanın nasıl birlikte çalıştığını AOSP belgelerine dayanarak açar.</p>
+    heading: "Derinlemesine: suspend, wakelock, Doze ve EAS",
+    html: `<p class="lead">Android'in pil ömrü tek bir agresif fikre dayanır: iş yapılmadığı an bütün sistemi durdur (opportunistic suspend). Wakelock bu kurala konan bir vetodur; Doze ve App Standby bu vetoyu kötüye kullananları dizginler; EAS ise cihaz <em>uyanıkken</em> her görevi en az watt yakacak çekirdeğe yerleştirir. Bu bölüm bu zinciri, çekirdek güç çekirdeğinden (power core) framework politikalarına ve scheduler köprüsüne kadar AOSP ve kernel güç belgelerine dayanarak açar.</p>
 
-<h3>1. Opportunistic suspend: çekirdek gerçeği</h3>
-<p>Masaüstü Linux'ta suspend kullanıcının tetiklediği bir olaydır. Android ise <strong>autosleep</strong> (opportunistic suspend) kullanır: çekirdek sürekli "şu an uyuyabilir miyim?" diye kontrol eder ve hiçbir wakelock tutulmuyorsa sistemi otomatik olarak suspend-to-RAM durumuna sokar. Bir wakelock, çekirdeğin <code>/sys/power/wakeup_count</code> üzerinden gördüğü aktif bir wakeup source'tur; sayı sıfırdan büyük olduğu sürece suspend ertelenir. Uygulama tarafındaki <code>PowerManager.WakeLock</code>, bu kernel mekanizmasının üst katmandaki yüzüdür.</p>
-<div class="manpage src-aosp"><div class="ref">power · wakelock</div><p class="orig">Resource consumption is associated with the application using the resource.</p><p>AOSP güç çerçevesi, bir wakelock'un pil maliyetini onu tutan uygulamaya fatura eder — bu yüzden <code>dumpsys batterystats</code> hangi uygulamanın sistemi ne kadar uyanık tuttuğunu uid bazında gösterebilir.</p></div>
+<h3>1. Opportunistic suspend (autosleep): çekirdek gerçeği</h3>
+<p>Masaüstü Linux'ta suspend kullanıcının tetiklediği tek seferlik bir olaydır (<code>echo mem &gt; /sys/power/state</code>). Android ise <strong>autosleep</strong> (opportunistic suspend) kullanır: çekirdek "şu an uyuyabilir miyim?" sorusunu sürekli sorar ve tutulan hiç wakelock yoksa sistemi kendiliğinden suspend-to-RAM durumuna sokar. "Fırsat buldukça uyu" mantığı budur. Mekanizmanın kalbi <code>/sys/power/wakeup_count</code>'tur: bir uyku denemesi, o anki wakeup olay sayacını okuyup geri yazmayı dener; okuma ile yazma arasında yeni bir wakeup gelirse yazma başarısız olur ve suspend iptal edilir. Böylece "tam uyurken gelen olayı kaçırma" yarışı (suspend/wakeup race) kapatılır.</p>
+<div class="manpage src-docs"><div class="ref">kernel · power/wakeup_count</div><p class="orig">The /sys/power/wakeup_count interface allows user space to avoid losing wakeup events while carrying out a system-wide suspend.</p><p>Kullanıcı alanı, suspend'e geçmeden önce <code>wakeup_count</code>'u okur ve geri yazar; arada bir wakeup biriktiyse yazma reddedilir ve geçiş iptal olur. Android'in kullanıcı-alanı wakelock arayüzü (<code>/sys/power/wake_lock</code>, <code>wake_unlock</code>) de bu çekirdek altyapısının üstüne kuruludur.</p></div>
 
-<h3>2. Wakelock türleri</h3>
-<p>Modern Android'de uygulamaların doğrudan kullanması önerilen tek tür <code>PARTIAL_WAKE_LOCK</code>'tur; ekranla ilgili türler deprecated edilmiştir (bunun yerine <code>FLAG_KEEP_SCREEN_ON</code> veya window flag'leri kullanılır).</p>
+<h3>2. Wakelock = wakeup source: Android'in çekirdeğe kattığı kavram</h3>
+<p>"Wakelock" aslında Android'in Linux'a getirdiği bir fikirdir. Kavram başlangıçta reddedildi, sonra yeniden tasarlanıp mainline çekirdeğe <strong>wakeup source</strong> (bir dönem "suspend blocker") adıyla girdi. Her wakeup source, "bu kaynak aktifken sistem uyuyamaz" diyen bir nesnedir; çekirdek tüm aktif kaynakları sayar, sayı sıfıra düşmeden autosleep tetiklenmez. Uygulama tarafındaki <code>PowerManager.WakeLock</code>, PowerManagerService üzerinden bu çekirdek nesnesine bağlanan üst-katman yüzüdür.</p>
+<p>Modern Android'de uygulamaların doğrudan kullanması önerilen tek tür <code>PARTIAL_WAKE_LOCK</code>'tur; ekranla ilgili türler deprecated edilmiştir (ekranı açık tutmak için artık <code>FLAG_KEEP_SCREEN_ON</code> window flag'i kullanılır).</p>
 <div class="deflist">
-<div><dt>PARTIAL_WAKE_LOCK</dt><dd>CPU uyanık kalır; ekran ve klavye ışığı kapalı olabilir. Ekran kapalıyken sessizce pil tüketebildiği için en çok suistimal edilen türdür.</dd></div>
-<div><dt>SCREEN_DIM / SCREEN_BRIGHT</dt><dd>Ekranı (dim veya tam parlak) açık tutar. <strong>Deprecated</strong> — artık window flag'leri tercih edilir.</dd></div>
-<div><dt>FULL_WAKE_LOCK</dt><dd>Ekran + klavye tam açık. <strong>Deprecated</strong>; güç açısından savurgan.</dd></div>
-<div><dt>wakeup source</dt><dd>Wakelock'un kernel karşılığı. Mainline Linux'a Android'in katkısıdır: hangi kaynakların sistemi uyanık tuttuğu <code>/sys/kernel/debug/wakeup_sources</code>'ta görünür.</dd></div>
+<div><dt>PARTIAL_WAKE_LOCK</dt><dd>CPU uyanık kalır; ekran ve klavye ışığı kapalı olabilir. Ekran kapalıyken sessizce pil tükettiği için en çok suistimal edilen türdür — "wakelock leak"in merkezi.</dd></div>
+<div><dt>SCREEN_DIM / SCREEN_BRIGHT · FULL_WAKE_LOCK</dt><dd>Ekranı (loş / tam parlak / tam açık) uyanık tutar. Hepsi <strong>deprecated</strong>; güç açısından savurgan, yerlerini window flag'leri aldı.</dd></div>
+<div><dt>wakeup source (kernel)</dt><dd>Wakelock'un çekirdek karşılığı. Hangi kaynağın sistemi ne kadar süre uyanık tuttuğu <code>/sys/kernel/debug/wakeup_sources</code>'ta (active_count, active_since, prevent_suspend_time sütunları) görünür.</dd></div>
+<div><dt>EPOLLWAKEUP</dt><dd>Çekirdek köprüsü: bir <code>epoll</code> olayı işlenirken sistemin uyumasını engellemek için dosya tanıtıcısına bu bayrak konur; olay tüketilene dek otomatik bir wakeup source tutulur. Android'in olay hattı buna dayanır.</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals — Power</div><p>Levin'in anlattığı gibi: Android'in wakelock'u framework'te bir token'dır, ama asıl icra çekirdektedir; <code>PowerManagerService</code> tutulan kilitlerin toplamını izleyip çekirdeğe "uyuyabilirsin / uyuyamazsın" sinyalini verir. Bu yüzden bir wakelock'u <code>release()</code> etmeyi unutmak, tek bir satır kodun cihazı bütün gece uyanık tutabilmesi demektir. (Paraphrase.)</p></div>
+
+<h3>3. Suspend/resume yolu: SoC nasıl kapanır, kim uyandırır</h3>
+<p>Tutulan son wakelock da bırakılınca çekirdek gerçek suspend'i başlatır. Yol kabaca şu sırayla ilerler: önce tüm kullanıcı görevleri <strong>dondurulur</strong> (freeze — görevler güvenli bir noktada durdurulup kuyruğa alınır), sonra aygıt sürücüleri sırayla kendi <code>suspend</code> geri çağrılarını çalıştırıp donanımı düşük güce alır, en sonda çekirdeğin çekirdek bileşenleri (syscore) durur ve CPU/SoC saatleri kesilir. Bu noktada tüketim neredeyse sıfırdır; RAM içeriği korunur (suspend-to-RAM), ama hiçbir komut işlenmez.</p>
+<p>Peki cihazı kim uyandırır? Yalnızca <strong>wakeup özelliği açık kesmeler</strong> (wakeup-capable IRQ). Bir sürücü ilgili kesmeyi <code>enable_irq_wake()</code> ile işaretlemişse (alarm/RTC, modem, güç tuşu, dokunmatik, ağ), o hat suspend boyunca açık kalır ve geldiğinde resume'u tetikler; diğer tüm kesmeler maskelenir. Hangi kesmelerin sistemi uyandırabildiği ve kesme altyapısının kendisi [[linux-interrupts]] modülünde. Resume, suspend'in tersidir: syscore geri gelir, sürücüler <code>resume</code> çağrılır, görevler çözülür (thaw) ve sistem kaldığı yerden devam eder.</p>
+<div class="manpage src-docs"><div class="ref">kernel · power/suspend-and-interrupts</div><p class="orig">An interrupt that can wake the system from a sleep state should have its "wakeup" capability enabled via enable_irq_wake(), so it is not disabled during the noirq suspend phase.</p><p>Bir kesme, sistemi uykudan uyandıracaksa <code>enable_irq_wake()</code> ile wakeup yeteneği açılmalıdır; böylece suspend'in kesme-kapalı aşamasında devre dışı bırakılmaz. Bir cihazda "neden kendiliğinden uyanıyor" sorusunun yanıtı genelde yanlış davranan bir wakeup kaynağıdır.</p></div>
+
+<h3>4. PowerManagerService: wakelock muhasebesi ve Binder yolu</h3>
+<p>Uygulamanın <code>acquire()</code> çağrısı bir Binder çağrısıyla <code>system_server</code> içindeki <strong>PowerManagerService</strong>'e (PMS) gider. PMS her wakelock'u sahibi (uid/pid, etiket) ile kaydeder, türüne göre sayar ve net sonucu çekirdeğin güç çekirdeğine iletir: tutulan ilgili kilit varsa suspend bloklanır. Binder'ın kendisi ve <code>system_server</code> mimarisi [[android-binder]] ve [[android-services]] modüllerinde.</p>
+<p>Bu muhasebenin ikinci işlevi faturalamadır. PMS ve <code>BatteryStatsService</code>, her wakelock'un süresini onu tutan uid'ye yazar; <code>dumpsys batterystats</code> çıktısındaki "wakelock drain" dökümü ve Battery Historian grafiği tam buradan beslenir. "Kim pili yedi?" sorusu böylece uid düzeyinde yanıtlanabilir.</p>
+<div class="manpage src-aosp"><div class="ref">power · kaynak tüketimi</div><p class="orig">Resource consumption is associated with the application using the resource.</p><p>AOSP güç çerçevesinin temel ilkesi: bir kaynağın (wakelock, sensör, GPS, alarm) maliyeti onu <em>isteyen</em> uygulamaya atfedilir. Bu ilke olmasa "arka planda sistem neden uyanık" sorusu yanıtsız kalırdı.</p></div>
+
+<h3>5. Doze: derin boşta durum makinesi</h3>
+<p>Kullanıcı cihaza bir süre dokunmaz, ekran kapalı ve cihaz şarjsızsa sistem Doze'a girer. Doze tek tek uygulamayı değil <em>tüm cihazı</em> kısıtlar. Android 6'da gelen klasik (deep) Doze ek olarak cihazın <strong>hareketsiz (stationary)</strong> olmasını bekler; Android 7 ile gelen <strong>light Doze</strong> ise ekran kapanıp bir süre geçince, cihaz cepte hareket halindeyken bile daha erken ve daha hafif biçimde devreye girer. <code>DeviceIdleController</code>'ın deep Doze için izlediği durumlar yaklaşık şöyle ilerler:</p>
+<div class="bitstrip">
+  <div class="bitcell ok"><span class="r">0</span><span class="nm">ACTIVE</span></div>
+  <div class="bitcell"><span class="r">1</span><span class="nm">INACTIVE</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">IDLE_PENDING</span></div>
+  <div class="bitcell"><span class="r">3</span><span class="nm">SENSING</span></div>
+  <div class="bitcell"><span class="r">4</span><span class="nm">LOCATING</span></div>
+  <div class="bitcell k"><span class="r">5</span><span class="nm">IDLE</span></div>
+  <div class="bitcell warn"><span class="r">6</span><span class="nm">IDLE_MAINTENANCE</span></div>
+  <span class="legend">DeviceIdleController durum adları (AOSP, yaklaşık). Ekran açılması / hareket / şarj herhangi bir anda ACTIVE'e döndürür. IDLE ↔ IDLE_MAINTENANCE arası salınır; bakım pencereleri arası süre her turda uzar.</span>
+</div>
+<p>IDLE durumunda kısıtlamalar en katıdır; aralarda açılan kısa bakım pencereleri (maintenance window) biriken işi boşaltır. Pencereler arası süre her turda uzadığı için gece boyunca cihaz giderek daha uzun uyur.</p>
+<div class="manpage src-docs"><div class="ref">doze · kısıtlamalar</div><p class="orig">Network access is suspended. The system ignores wake locks. Standard AlarmManager alarms are deferred to the next maintenance window. JobScheduler jobs and syncs are deferred.</p><p>Doze derinleşince dört şey birden olur: ağ askıya alınır, <strong>wakelock'lar yok sayılır</strong> (kötü davranan uygulama bile dizginlenir), standart <code>AlarmManager</code> alarmları ve JobScheduler/sync işleri bir sonraki bakım penceresine ertelenir.</p></div>
+<div class="manpage src-docs"><div class="ref">doze · maintenance window</div><p class="orig">During each maintenance window, the system runs all pending syncs, jobs, and alarms, and lets apps access the network.</p><p>Her bakım penceresinde sistem bekleyen tüm sync/job/alarm'ları toplu çalıştırır ve ağı kısa süre açar; pencere kapanınca cihaz tekrar derin uykuya döner.</p></div>
+
+<h3>6. App Standby bucket'ları: uygulama bazında kısıtlama</h3>
+<p>Doze tüm cihaz boştayken devreye girer; <strong>App Standby</strong> ise cihaz kullanılırken bile az kullanılan uygulamaları <em>tek tek</em> kısar. Sistem her uygulamayı davranışına göre bir bucket'a koyar; bucket ne kadar "soğuk"sa iş/alarm/ağ/mesaj o kadar seyreltilir. Bucket'ı makine öğrenimi (AppStandby) ve açık sinyaller (uygulama açılışı, bildirim) birlikte belirler.</p>
+<div class="bitstrip">
+  <div class="bitcell ok"><span class="r">10</span><span class="nm">ACTIVE</span></div>
+  <div class="bitcell"><span class="r">20</span><span class="nm">WORKING_SET</span></div>
+  <div class="bitcell"><span class="r">30</span><span class="nm">FREQUENT</span></div>
+  <div class="bitcell warn"><span class="r">40</span><span class="nm">RARE</span></div>
+  <div class="bitcell sec"><span class="r">45</span><span class="nm">RESTRICTED</span></div>
+  <span class="legend">UsageStatsManager bucket değerleri. Sağa gidildikçe job/alarm kotası ve ağ erişimi daralır. RESTRICTED (Android 11+) en katı kovadır: çok kaynak yakan veya hiç kullanılmayan uygulamalar buraya düşer.</span>
+</div>
+<div class="manpage src-docs"><div class="ref">app standby · tanım</div><p class="orig">App Standby defers background network activity for apps that the user has not recently interacted with.</p><p>App Standby, kullanıcının son zamanlarda etkileşmediği uygulamanın arka plan ağ etkinliğini (ve iş/alarm'larını) erteler; uygulamayı daha soğuk bir bucket'a indirir. "Restricted" bucket'a düşen uygulama günde çok sınırlı sayıda iş/alarm hakkı alır.</p></div>
+
+<h3>7. Ertelenebilir iş: JobScheduler, WorkManager, AlarmManager</h3>
+<p>Doze ve Standby arka plan işini ertelediğine göre, uygulamaların işi "şimdi değil, uygun olunca" yapacak API'lere taşıması gerekir. Doğru soyutlama budur: işi <em>ne zaman</em> değil, <em>hangi koşullarda</em> yapılacağını tarif et, zamanlamayı sisteme bırak.</p>
+<div class="deflist">
+<div><dt>JobScheduler</dt><dd>Çekirdek framework API'si (API 21+). İşi koşullara bağlar: ağ tipi, şarj durumu, cihaz boşta mı. Sistem bu işleri bakım pencerelerinde toplu çalıştırır — Doze ile tam uyumludur.</dd></div>
+<div><dt>WorkManager</dt><dd>Jetpack kütüphanesi; altında JobScheduler'ı (veya eski cihazlarda AlarmManager'ı) kullanır. Garantili, kalıcı, zincirlenebilir arka plan işi için önerilen yoldur.</dd></div>
+<div><dt>AlarmManager</dt><dd>Belirli bir zamanda uyanmak için. Standart alarmlar Doze'da ertelenir; gerçekten kritik bir an için <code>setExactAndAllowWhileIdle()</code> vardır ama kotalıdır (Doze'da sık sık izin verilmez) — kötüye kullanımı engellemek için.</dd></div>
+<div><dt>FCM high-priority</dt><dd>Anlık bildirim gereken durumda (mesajlaşma) sunucu yüksek öncelikli bir Firebase Cloud Messaging mesajı yollar; bu, cihazı Doze'dan kısa süre çıkarıp uygulamaya geçici izin verir. Düşük öncelikli FCM ise bakım penceresine kadar bekler.</dd></div>
 </div>
 
-<h3>3. Doze: derin boşta kısıtlama</h3>
-<p>Kullanıcı cihaza bir süre dokunmaz ve ekran kapalı/şarjsızsa sistem Doze'a girer. Doze, tek tek uygulamaları değil tüm cihazı kısıtlar.</p>
-<div class="manpage src-docs"><div class="ref">doze · tanım</div><p class="orig">In Doze mode, the system attempts to conserve battery by restricting apps' access to network and CPU-intensive services.</p><p>Doze, cihaz uzun süre hareketsizken ağ ve CPU-yoğun servislere erişimi kısar; wakelock tutsa bile uygulama çoğu zaman çalışamaz.</p></div>
-<div class="manpage src-docs"><div class="ref">doze · kısıtlamalar</div><p class="orig">Suspends network access. Ignores wake locks. Doesn't let JobScheduler run.</p><p>Doze derinleştikçe üç şey birden olur: ağ askıya alınır, <strong>wakelock'lar görmezden gelinir</strong> (kötü davranan uygulama bile dizginlenir) ve JobScheduler/WorkManager işleri ertelenir.</p></div>
-<div class="manpage src-docs"><div class="ref">doze · maintenance window</div><p class="orig">During this maintenance window, the system runs all pending syncs, jobs, and alarms, and lets apps access the network.</p><p>Doze sürekli değildir: periyodik "maintenance window"larda sistem bekleyen tüm sync/job/alarm'ları toplu çalıştırır ve ağı kısa süre açar. Pencereler arası aralık zamanla uzar, böylece gece boyunca tüketim düşer.</p></div>
-
-<h3>4. App Standby ve standby bucket'ları</h3>
-<p>Doze tüm cihaz boştayken devreye girer; App Standby ise cihaz kullanılırken bile <em>tek tek</em> az kullanılan uygulamaları kısıtlar. Sistem her uygulamayı kullanım sıklığına göre bir bucket'a koyar; bucket ne kadar "soğuk"sa job/alarm/ağ o kadar seyrek.</p>
+<h3>8. EAS: scheduler ile güç yönetiminin köprüsü</h3>
+<p>Buraya kadarki her şey cihazı <em>uyutmakla</em> ilgiliydi. Ama cihaz uyanık ve iş yaparken de "en az watt ile en çok iş" sorusu vardır — ve bu doğrudan zamanlayıcıyı (scheduler) ilgilendirir. Modern Android telefonlar <strong>big.LITTLE / DynamIQ</strong> mimarisi kullanır: aynı SoC'de güçlü-ama-aç (big) ve zayıf-ama-tutumlu (LITTLE) çekirdekler bir arada. Bir görevi yanlış çekirdeğe koymak ya performansı ya pili boşa harcar.</p>
+<p><strong>EAS</strong> (Energy Aware Scheduling), Linux zamanlayıcısına eklenen ve mainline'a giren bu farkındalıktır: zamanlayıcı bir <strong>enerji modeli</strong> (her çekirdek kümesinin farklı frekanslarda kaç watt yaktığını anlatan tablo) kullanarak, bir görevi uyandırırken "bu görevi hangi çekirdeğe koyarsam toplam enerji en az olur" hesabını yapar. Görevin ne kadar ağır olduğu <strong>PELT</strong> (Per-Entity Load Tracking) ile ölçülen <code>util</code> değeriyle tahmin edilir. Hafif bir arka plan görevi LITTLE'a, ön plandaki ağır bir görev big'e gider. Zamanlayıcının genel çalışma biçimi ve PELT [[linux-scheduler]] modülünde.</p>
 <div class="deflist">
-<div><dt>active</dt><dd>Uygulama şu an kullanılıyor. Hiçbir kısıtlama yok.</dd></div>
-<div><dt>working set</dt><dd>Sık kullanılıyor. Hafif kısıtlama.</dd></div>
-<div><dt>frequent</dt><dd>Düzenli ama her gün değil. Job/alarm'lar daha seyrek.</dd></div>
-<div><dt>rare</dt><dd>Nadiren kullanılıyor. Ağ, job ve alarm'lar belirgin biçimde sınırlı.</dd></div>
-<div><dt>restricted</dt><dd>Çok fazla kaynak tüketen veya hiç kullanılmayan uygulamalar. En katı kısıtlama.</dd></div>
+<div><dt>schedutil</dt><dd>cpufreq yöneticisi (governor): CPU frekansını, zamanlayıcının ölçtüğü anlık yükten (util) doğrudan türetir. Eski "ondemand" gibi ayrı bir örnekleyiciye göre daha hızlı ve tutarlı tepki verir; EAS ile aynı sinyali paylaşır.</dd></div>
+<div><dt>Energy Model (EM)</dt><dd>Çekirdek kümelerinin frekans-başına-güç tablosu. EAS yerleştirme kararını bu tabloyla verir; yanlış kalibre bir EM pil ömrünü doğrudan bozar.</dd></div>
+<div><dt>uclamp (utilization clamping)</dt><dd>Bir göreve "en az şu kadar hızlı / en çok şu kadar hızlı koş" sınırı koyar. Android ön plandaki UI görevine yüksek taban (min) vererek gecikmeyi düşürür; arka plan görevine düşük tavan (max) vererek frekansı ve pili kısar.</dd></div>
+<div><dt>cpuset cgroup'ları</dt><dd>Android görevleri <code>top-app</code>, <code>foreground</code>, <code>background</code>, <code>system-background</code> gibi cpuset'lere ayırır: arka plan uygulamaları yalnızca birkaç LITTLE çekirdeğe sıkıştırılır, big çekirdekler ön plana ayrılır. Süreçlerin bu gruplara ayrılışı [[android-proc]] modülündeki cgroup anlatısıyla bağlıdır.</dd></div>
 </div>
-<div class="manpage src-docs"><div class="ref">app standby · tanım</div><p class="orig">App Standby lets the system determine that an app is idle when the user isn't actively using it.</p><p>App Standby, kullanıcının aktif kullanmadığı bir uygulamayı "idle" sayar ve onu daha soğuk bir bucket'a indirir; böylece arka plandaki az kullanılan uygulamalar pili yemez.</p></div>
+<div class="manpage src-docs"><div class="ref">kernel · scheduler/sched-energy</div><p class="orig">Energy Aware Scheduling (EAS) lets the scheduler predict the impact of its decisions on the energy consumed by CPUs, relying on an Energy Model of the platform.</p><p>EAS, zamanlayıcının kararlarının CPU enerji tüketimine etkisini önceden kestirmesini sağlar; bunu platformun enerji modeline dayanarak yapar. big.LITTLE'da "perf/watt" dengesini kuran parça budur.</p></div>
 
-<h3>5. Thermal yönetimi</h3>
-<p>Güç yalnızca bir "uyu/uyan" meselesi değildir; cihaz ısındıkça ayrı bir denge devreye girer. Thermal HAL, sıcaklık sensörlerini (skin temperature dahil) okur ve eşikler aşılınca cooling device'ları tetikler: CPU/GPU frekansı düşürülür (thermal throttling), gerekirse çekirdekler kapatılır. Amaç donanımı güvenli sıcaklıkta tutarken performansı olabildiğince korumaktır — bu yüzden yoğun oyunda cihaz bir süre sonra yavaşlar.</p>
-<ul>
-<li><strong>thermal throttling</strong> — sıcaklık eşiği aşılınca frekansın kademeli düşürülmesi.</li>
-<li><strong>cooling device</strong> — çekirdeğin soğutma için kısabileceği bir bileşen (CPU cluster, GPU, modem).</li>
-<li><strong>skin temperature</strong> — cihazın dış yüzey sıcaklığı; kullanıcı güvenliği için ayrı bir eşik.</li>
-</ul>`
+<h3>9. Thermal: sıcaklık bir güç sınırıdır</h3>
+<p>Güç yalnızca "uyu/uyan" değildir; cihaz ısındıkça ayrı bir denge devreye girer. <strong>Thermal HAL</strong>, sıcaklık sensörlerini (CPU, GPU, pil ve kullanıcıya değen yüzeyin sıcaklığı = <strong>skin temperature</strong>) okur; eşikler aşılınca <strong>cooling device</strong>'ları tetikler: CPU/GPU frekansı kademeli düşürülür (<strong>thermal throttling</strong>), gerekirse çekirdek kapatılır veya şarj akımı kısılır. Amaç donanımı güvenli sıcaklıkta tutarken performansı olabildiğince korumaktır — yoğun oyunda cihazın bir süre sonra yavaşlamasının sebebi budur.</p>
+<p>Android, uygulamaların bu baskıyı önceden görebilmesi için <code>PowerManager.getThermalHeadroom()</code> ve termal durum (NONE → LIGHT → MODERATE → SEVERE → CRITICAL) bildiren bir API sunar; oyunlar grafik kalitesini düşürerek throttling'den önce kendini ayarlayabilir.</p>
+<div class="manpage src-aosp"><div class="ref">thermal · HAL</div><p class="orig">The thermal HAL reports device temperatures and throttling severity so the framework can mitigate before hardware limits are reached.</p><p>Thermal HAL, cihaz sıcaklıklarını ve throttling şiddetini framework'e bildirir; böylece sistem donanım sınırına dayanmadan önce (frekans kısma, iş erteleme, şarj yavaşlatma) önlem alabilir.</p></div>
+
+<h3>10. Güvenlik ve gizlilik açısı: wakelock suistimali ve arka plan sınırları</h3>
+<p>Güç yönetimi bir güvenlik yüzeyidir de. Kötü niyetli ya da savruk bir uygulama, bir <code>PARTIAL_WAKE_LOCK</code>'ı bırakmayarak cihazı sessizce uyanık tutabilir (<strong>wakelock leak</strong>) — kullanıcı için bu "pil nereye gitti" diye biten bir gün demektir. Android bunu birkaç katmanda sınırlar: wakelock maliyetinin uid'ye faturalanması suçluyu görünür kılar; aşırı uyandırma yapan uygulamalar App Standby ile daha soğuk bucket'a indirilir; Android 8 (API 26) ile gelen <strong>arka plan yürütme sınırları</strong> arka plan servislerini ve örtük yayınları (implicit broadcast) büyük ölçüde kapatır.</p>
+<p>Gizlilik tarafı da var: "hangi uygulama ne zaman uyanıktı" bilgisi, kullanım alışkanlığını ele veren bir yan-kanaldır; bu yüzden ayrıntılı pil/uyanma istatistikleri normalde ayrıcalıklı arayüzlerin (BATTERY_STATS izni) arkasındadır. Cihaza fiziksel/Magisk ile root erişimi olan bir aktör ise bütün bu muhasebeyi ve <code>/sys/power</code> arayüzlerini doğrudan okuyup değiştirebilir — güç politikalarının güven sınırı en sonunda çekirdek ve root'tur: [[android-rooting]].</p>`
   },
   underHood: {
-    html: '<p class="prose">Uygulamadaki <code>acquire()</code>, Binder üzerinden PowerManagerService\'e gider; orada tutulan wakelock sayısı sıfırdan büyük olduğu sürece çekirdek suspend\'e girmez. Kaynak AOSP\'ta cs.android.com üzerinden okunabilir.</p>' +
+    html: '<p class="prose">Tek bir <code>acquire()</code> çağrısının cihazı nasıl uyanık tuttuğunu, sonra <code>release()</code> ile suspend\'in nasıl açıldığını ve donanım kesmesiyle resume\'un nasıl geldiğini uçtan uca izleyelim. Framework kaynağı AOSP\'ta cs.android.com üzerinden okunabilir; çekirdek güç çekirdeği (power core) ayrıntısı [[linux-interrupts]] ve [[linux-scheduler]] modüllerine bağlanır.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">WakeLock.acquire()</span><span class="where">frameworks/base</span><p>Uygulama API\'si; Binder ile PowerManagerService\'e iletilir.</p></div></li>' +
-      '<li class="boundary"><div>Binder · uygulama → system_server</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/power/PowerManagerService.java" target="_blank" rel="noopener">PowerManagerService</a><span class="where">services/core</span><p>Wakelock sayımını tutar; sayı > 0 ise suspend bloklanır. Doze/standby politikasını da yönetir.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">/sys/power/wake_lock, state</span><span class="where">Linux kernel</span><p>Çekirdek güç çekirdeği (power core): wakelock yoksa suspend-to-RAM, ağır iş thermal/cpufreq ile ayarlanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">wl.acquire(PARTIAL_WAKE_LOCK)</span><span class="where">uygulama · frameworks/base</span><p>Uygulama bir wakelock ister. <code>PowerManager.WakeLock</code> bir Binder çağrısıyla system_server\'a iletilir.</p></div></li>' +
+      '<li class="boundary"><div>Binder · uygulama → system_server (bkz. android-binder)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/power/PowerManagerService.java" target="_blank" rel="noopener">PowerManagerService.acquireWakeLock()</a><span class="where">services/core</span><p>Kilidi sahibiyle (uid/etiket) kaydeder, sayacı artırır. Tutulan ilgili kilit sayısı > 0 olduğu için suspend engellenir; süre uid\'ye faturalanır (batterystats). Doze/standby politikasını da burası yönetir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">/sys/power/wake_lock → wakeup source</span><span class="where">Linux kernel · power core</span><p>Framework\'ün net kararı çekirdeğe iner: aktif bir wakeup source tutulur, <code>wakeup_count</code> sıfıra düşmez, autosleep tetiklenmez. CPU uyanık; iş yapılır.</p></div></li>' +
+      '<li class="boundary"><div>wl.release() · sayaç sıfıra iner → suspend yolu açılır</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">autosleep → freeze + device suspend</span><span class="where">kernel · suspend yolu</span><p>Son kilit bırakılınca çekirdek görevleri dondurur (freeze), sürücülerin <code>suspend</code> geri çağrılarını çalıştırır, syscore\'u durdurur ve SoC saatlerini keser. Suspend-to-RAM: tüketim ≈ 0.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">wakeup IRQ → resume</span><span class="where">kernel · enable_irq_wake()</span><p>Yalnızca wakeup özelliği açık bir kesme (alarm/RTC, güç tuşu, modem) sistemi uyandırır: syscore ve sürücüler <code>resume</code> olur, görevler çözülür (thaw), zamanlayıcı kaldığı yerden devam eder. Hangi kesmelerin uyandırabildiği: [[linux-interrupts]].</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Linux köprüsü: Android\'in suspend\'i, çekirdeğin standart suspend-to-RAM yolunu kullanır; wakelock kavramı (eskiden "wakelocks", sonra kısmen mainline\'a "wakeup sources" olarak girdi) Android\'in Linux\'a en görünür katkılarından biridir.</p>'
+      '<p class="prose" style="margin-top:14px">Linux köprüsü: Android\'in suspend\'i çekirdeğin standart suspend-to-RAM yolunu kullanır; wakelock kavramı (önce "wakelocks"/"suspend blockers", sonra mainline\'a "wakeup sources" olarak girdi) Android\'in Linux\'a en görünür katkılarından biridir. Cihaz uyanıkken frekans ve çekirdek yerleşimi ise thermal, schedutil ve EAS ile ayarlanır: [[linux-scheduler]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Wakelock tutanları gör', p: 'Hangi uygulamaların sistemi uyanık tuttuğunu ve ne kadar süredir tuttuğunu dök. Pil sorunlarının ilk bakılacak yeri burasıdır.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell dumpsys power | grep -i wake', pre: '<span class="c">$</span> adb shell dumpsys power | grep -i wake\n<span class="c"># Wake Locks: size=1</span>\n  PARTIAL_WAKE_LOCK  \'sync\'  <span class="y">ACQ=-2m13s</span> (uid=10234)' }] },
-      { h3: '2. Doze durumunu incele', p: 'Cihazın boşta (idle) durumunu ve bakım penceresi zamanlamasını gör; testte zorla Doze\'a sokabilirsin.',
-        shells: [{ label: 'adb', copy: 'adb shell dumpsys deviceidle', pre: '<span class="c">$</span> adb shell dumpsys deviceidle\n<span class="c"># mState=IDLE, bir sonraki bakım penceresine kalan süre...</span>' }] }
+      { h3: '1. Güç durumunu ve wakelock tutanları gör', p: 'dumpsys power, PowerManagerService\'in o anki durumunu döker: ekran durumu, tutulan wakelock\'lar ve sahipleri. Pil sorunlarında ilk bakılacak yer burasıdır. Çıktılar temsilîdir (biçim cihaz/Android sürümüne göre değişir); gerçek bir cihaza adb ile bağlanıp doğrulayabilirsin.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell dumpsys power | grep -iE "wake|mWakefulness"', pre: '<span class="c">$</span> adb shell dumpsys power | grep -iE "wake|mWakefulness"\nmWakefulness=Asleep\n<span class="c"># Wake Locks: size=1</span>\n  PARTIAL_WAKE_LOCK              \'sync\'  <span class="y">ACQ=-2m13s</span> (uid=10234 pid=5120)' }] },
+      { h3: '2. Pili kim tüketti? batterystats', p: 'batterystats, son tam şarjdan beri uyanmaların ve wakelock\'ların uid bazında dökümünü verir. --charged bayrağı ölçümü son tam şarja sabitler; bir paket adı verince yalnızca o uygulamanın payını görürsün. Ayrıntılı analiz için çıktı Battery Historian ile grafiğe dökülebilir.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell dumpsys batterystats --charged com.ornek.app', pre: '<span class="c">$</span> adb shell dumpsys batterystats --charged com.ornek.app\n<span class="c"># ... Wake lock sync: 41m 12s partial (1180 times) realtime</span>\n<span class="c"># ... Foreground activities: 6m 03s</span>\n<span class="c">#  u0a234 wakelock \'sync\' en çok uyanık tutan: 41m</span>' }] },
+      { h3: '3. Doze durumunu incele ve zorla', p: 'deviceidle, DeviceIdleController\'ın durum makinesini (mState) ve bir sonraki adımın zamanlamasını gösterir. Testte cihazı elle Doze adımlarından geçirebilirsin: unplug ile şarjı simüle et, force-idle ile doğrudan IDLE\'a sok. Kalıcı değişiklik yapmaz, cihazı hareket ettirince ACTIVE\'e döner.',
+        shells: [
+          { label: 'adb · temsilî çıktı', copy: 'adb shell dumpsys deviceidle get deep', pre: '<span class="c">$</span> adb shell dumpsys deviceidle get deep\nIDLE\n<span class="c"># durumlar: ACTIVE, INACTIVE, IDLE_PENDING, SENSING, LOCATING, IDLE, IDLE_MAINTENANCE</span>' },
+          { label: 'adb · test (cihazı zorla Doze\'a sok)', copy: 'adb shell dumpsys deviceidle force-idle', pre: '<span class="c">$</span> adb shell dumpsys battery unplug      <span class="c"># şarjsız gibi davran</span>\n<span class="c">$</span> adb shell dumpsys deviceidle force-idle <span class="c"># doğrudan IDLE\'a</span>\nNow forced in to deep idle mode\n<span class="c">$</span> adb shell dumpsys battery reset        <span class="c"># normale dön</span>' }
+        ] },
+      { h3: '4. Ertelenen işleri (JobScheduler) gör ve tetikle', p: 'cmd jobscheduler, bekleyen işleri ve kısıtlarını listeler; run -f bir işi kısıtları yok sayıp hemen çalıştırır (geliştirme/test için). Doze\'un işi nasıl beklettiğini ve bakım penceresinde nasıl boşalttığını burada gözlersin.',
+        shells: [{ label: 'adb · temsilî çıktı', copy: 'adb shell cmd jobscheduler run -f com.ornek.app 42', pre: '<span class="c">$</span> adb shell cmd jobscheduler run -f com.ornek.app 42\nRunning job [com.ornek.app #42]\n<span class="c"># -f: kısıtları (ağ/şarj/idle) atlayıp zorla çalıştır</span>' }] },
+      { h3: '5. Çekirdek wakeup kaynakları (not)', p: '/sys/power/wake_lock, kullanıcı-alanı wakelock arayüzüdür; /sys/kernel/debug/wakeup_sources ise çekirdeğin bütün wakeup kaynaklarını (active_count, active_since süreleriyle) listeler. NOT: bu dosyalar genelde ayrıcalık ister; root olmayan bir cihazda adb shell erişemeyebilir veya boş görebilirsin. Üretim cihazında root gerekmeden erişmek çoğu zaman mümkün değildir.',
+        shells: [{ label: 'adb · temsilî (erişim root/izin ister)', copy: 'adb shell cat /sys/kernel/debug/wakeup_sources', pre: '<span class="c">$</span> adb shell cat /sys/kernel/debug/wakeup_sources\nname            active_count  active_since  ...\n<span class="y">eventpoll</span>        1180         41213  ...   <span class="c"># epoll kaynaklı (uygulama hattı)</span>\n<span class="y">alarmtimer</span>        512          2037  ...   <span class="c"># RTC/alarm wakeup</span>\n<span class="c"># çoğu cihazda: Permission denied (root yoksa)</span>' }] }
     ]
   },
   quiz: {
@@ -166,14 +234,24 @@ var MODULE = {
       { q: 'Bir PARTIAL_WAKE_LOCK tutulduğunda ne garanti edilir?', opts: ['Ekran açık kalır', 'CPU uyanık kalır, ekran kapalı olabilir', 'Ağ hep açık kalır'], answer: 'CPU uyanık kalır, ekran kapalı olabilir',
         ok: 'Doğru. PARTIAL_WAKE_LOCK yalnızca CPU\'yu uyanık tutar; ekran kapalı kalabilir. Bu yüzden sessizce pil tüketebilir.', no: 'İpucu: "partial" — neyin uyanık kaldığını, neyin kapanabileceğini düşün.' },
       { q: 'Doze modunun amacı nedir?', opts: ['Ekranı parlatmak', 'Uzun boşta uygulamaları kısıtlayıp pil korumak', 'CPU\'yu hızlandırmak'], answer: 'Uzun boşta uygulamaları kısıtlayıp pil korumak',
-        ok: 'Doğru. Doze, cihaz uzun süre hareketsizken ağ/iş/wakelock\'ları kısıtlar ve yalnızca periyodik bakım pencerelerine izin verir; kötü davranan uygulamaları bile dizginler.', no: 'İpucu: cihaz uzun süre boştayken pili korumak için ne yapılır?' }
+        ok: 'Doğru. Doze, cihaz uzun süre hareketsizken ağ/iş/wakelock\'ları kısıtlar ve yalnızca periyodik bakım pencerelerine izin verir; kötü davranan uygulamaları bile dizginler.', no: 'İpucu: cihaz uzun süre boştayken pili korumak için ne yapılır?' },
+      { q: 'Suspend halindeki bir cihazı aşağıdakilerden hangisi uyandırabilir?', opts: ['Her türlü donanım kesmesi', 'Yalnızca wakeup özelliği açık (enable_irq_wake) kesmeler', 'Hiçbiri; yalnızca kullanıcı dokunuşu'], answer: 'Yalnızca wakeup özelliği açık (enable_irq_wake) kesmeler',
+        ok: 'Doğru. Suspend\'de çoğu kesme maskelenir; yalnızca sürücünün wakeup yeteneğini açtığı kaynaklar (alarm/RTC, güç tuşu, modem...) sistemi resume\'a geçirebilir.', no: 'İpucu: suspend\'de kesmelerin çoğu kapalıdır. Hangileri özellikle açık bırakılır?' },
+      { q: 'EAS (Energy Aware Scheduling) big.LITTLE bir telefonda ne yapar?', opts: ['Tüm görevleri en güçlü çekirdeğe koyar', 'Enerji modeline bakıp görevi en az watt yakacak çekirdeğe yerleştirir', 'Ekran parlaklığını ayarlar'], answer: 'Enerji modeline bakıp görevi en az watt yakacak çekirdeğe yerleştirir',
+        ok: 'Doğru. EAS, zamanlayıcıya enerji modeli farkındalığı katar: hafif görev tutumlu LITTLE çekirdeğe, ağır ön plan görevi güçlü big çekirdeğe gider. Böylece perf/watt dengelenir.', no: 'İpucu: "energy aware" — karar verirken neyi hesaba katar?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 9', title: 'Bionic derinlemesine', desc: 'Android\'in libc\'si Bionic\'in glibc\'den farkları; native hata ayıklama, tombstone ve core dump.' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I, Bölüm 13' },
-    { href: 'https://source.android.com/docs/core/power', text: 'AOSP — güç yönetimi' },
-    { href: 'https://developer.android.com/training/monitoring-device-state/doze-standby', text: 'Doze ve App Standby', note: 'developer.android.com' }
+    { href: 'https://source.android.com/docs/core/power', text: 'AOSP — güç yönetimi', note: 'wakelock, suspend (birincil)' },
+    { href: 'https://source.android.com/docs/core/power/device-idle', text: 'AOSP — Doze (device idle)', note: 'durum makinesi, bakım penceresi' },
+    { href: 'https://developer.android.com/training/monitoring-device-state/doze-standby', text: 'Doze ve App Standby', note: 'developer.android.com' },
+    { href: 'https://developer.android.com/topic/performance/power/power-details', text: 'App Standby bucket\'ları', note: 'ACTIVE…RESTRICTED' },
+    { href: 'https://docs.kernel.org/power/suspend-and-interrupts.html', text: 'Kernel docs: suspend & interrupts', note: 'enable_irq_wake, wakeup IRQ' },
+    { href: 'https://docs.kernel.org/driver-api/pm/devices.html', text: 'Kernel docs: güç yönetimi (devices)', note: 'suspend/resume geri çağrıları' },
+    { href: 'https://docs.kernel.org/scheduler/sched-energy.html', text: 'Kernel docs: Energy Aware Scheduling', note: 'enerji modeli, EAS (birincil)' },
+    { href: 'https://source.android.com/docs/core/power/thermal-mitigation', text: 'AOSP — thermal HAL', note: 'throttling, skin temperature' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'güç/PMS (paraphrase)' }
   ],
   pageTitle: 'Güç Yönetimi'
 };

@@ -1,0 +1,256 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Apple platformunda LLDB ve DTrace</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* lab: komut adımlayıcı (KORUNDU) */
+.cmd { display: grid; gap: 6px; }
+.cmd .c { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 11px; opacity: .5; transition: opacity .15s, border-color .15s, background .15s; }
+.cmd .c.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.cmd .c code { font-size: 12.5px; color: var(--track); }
+.cmd .c p { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+.cmd .c.on p { color: var(--ink); }
+/* bu modüle özel: komut/prob adı bit şeritleri (linux-vm .bitstrip ödünç) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'reverse',
+  crumbs: 'tersine mühendislik › LLDB ve DTrace › modül 5',
+  eyebrow: 'Modül 5 · Tersine mühendislik · Apple',
+  titleHTML: 'Apple\'da canlı analiz: LLDB ve DTrace',
+  lede: 'Apple platformlarında dinamik analizin iki temel aracı LLDB (debugger) ve DTrace (sistem geneli izleme) çerçevesidir. Bu modül LLDB\'nin komut dilbilgisini ve Python (SB API) köprüsünü, Darwin\'de Mach exception\'ları üzerinden nasıl çalıştığını, uzaktan hata ayıklamayı (debugserver), DTrace\'in prob/predicate/aggregation mantığını, pid sağlayıcısıyla kullanıcı alanı izlemeyi ve SIP\'in bu araçları neden kısıtladığını — Linux\'taki eBPF karşılığıyla birlikte — spec, Apple belgesi ve deney seviyesinde açar.',
+  meta: ['~30 dk', 'ön koşul: debugger iç yapısı (ptrace/trap) modülü', 'platform: macOS / iOS (Darwin)', 'derinlik: docs + apple + kitap + deney'],
+  ethic: 'Modern iOS/macOS\'ta SIP, AMFI ve kod imzalama birçok canlı analiz işlemini kısıtlar; üçüncü-taraf süreçleri hata ayıklama çoğu zaman özel izin/ortam (kendi cihazın, geliştirici modu, uygun yetki) gerektirir. Yalnızca analiz etme hakkın olan yazılımlarla, kendi sistemlerinde çalış.',
+  intuition: {
+    paras: [
+      '<b>LLDB</b>, Apple\'ın LLVM tabanlı debugger\'ıdır ve Xcode\'un altında çalışan araçtır. Önceki modüldeki ilkelleri (durdur, breakpoint, register oku) Apple platformunda <b>Mach exception</b>\'ları ve task port\'ları üzerinden sağlar (bkz. [[macos-mach-ports]]). Ama LLDB\'nin asıl gücü komut modelidir: breakpoint\'lere koşul ve komut iliştirebilir, çıktıyı biçimlendirebilir ve bir <b>Python köprüsü (SB API)</b> ile her şeyi betikleyebilirsin. Bu, debugger\'ı bir otomasyon platformuna çevirir.',
+      '<b>DTrace</b> farklı bir araçtır: tek bir süreci değil, <b>tüm sistemi</b> düşük ek yükle izler. Çekirdek ve kullanıcı alanına serpilmiş binlerce <b>prob (probe)</b>\'u vardır; bir syscall\'a, bir fonksiyon girişine ya da bir çekirdek olayına bağlanıp veri toplayabilirsin. "Hangi süreç bu dosyayı açıyor?", "bu fonksiyon saniyede kaç kez ve hangi argümanlarla çağrılıyor?" gibi sistem-ölçekli sorular DTrace\'in alanıdır. İkisi birlikte: DTrace neyin ilginç olduğunu bulur, LLDB o noktaya dalar.'
+    ],
+    ideas: [
+      { b: 'LLDB = betiklenebilir', span: 'Komutlar, koşullu breakpoint ve Python SB API ile LLDB tek tek adımlamaktan çok bir analiz betiği yazma aracıdır.' },
+      { b: 'DTrace = sistem geneli', span: 'Düşük ek yükle, üretim sistemini bile izleyebilen prob tabanlı bir çerçeve; D dili ile küçük betikler yazılır.' },
+      { b: 'Kısıtlar gerçek', span: 'SIP ve kod imzalama Apple\'da bu araçların neyi izleyebileceğini sınırlar; bu bir güvenlik özelliğidir, keyfi engel değil.' }
+    ]
+  },
+  lab: {
+    heading: 'LLDB\'de bir fonksiyonu betikle',
+    intro: 'Tek tek adımlamak yerine, bir fonksiyona koşullu breakpoint koyup her çağrıda argümanı otomatik yazan bir LLDB oturumunu izle. Bu, modern dinamik analizin tipik akışıdır.',
+    codeLabel: 'lldb oturumu',
+    cmd: 'lldb ./app',
+    foot: 'Komutlar kavramsaldır. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">(lldb) 1) sembolik breakpoint</span>' },
+      { t: 'b -n process_request' },
+      { t: '<span class="c">(lldb) 2) koşul ekle</span>' },
+      { t: 'breakpoint modify -c "len > 1024" 1' },
+      { t: '<span class="c">(lldb) 3) komut iliştir (durmadan logla)</span>' },
+      { t: 'breakpoint command add 1' },
+      { t: '   &gt; p (char*)$arg1' },
+      { t: '   &gt; continue' },
+      { t: '<span class="c">(lldb) 4) çalıştır</span>' },
+      { t: 'run' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Sembolik breakpoint', on: 0,
+        text: 'Adres yerine <b>sembol adıyla</b> breakpoint konur (<code>process_request</code>). LLDB sembolü çözüp doğru adrese — perde arkasında yine bir trap kurarak — breakpoint yerleştirir. Sembol yoksa adres veya desen de kullanılabilir.',
+        term: ['Breakpoint 1: process_request çözüldü'] },
+      { pc: [3,4], title: 'Koşul ekle', on: 1,
+        text: 'Breakpoint\'e bir <b>koşul</b> iliştirilir: yalnızca <code>len &gt; 1024</code> olduğunda dursun. LLDB her tetikte koşulu değerlendirir; gürültülü çağrıları eler, sadece ilginç durumları yakalar. Bu, el ile adımlamaya göre devasa bir zaman tasarrufudur.',
+        term: ['koşul: len > 1024', 'diğer çağrılar atlanacak'] },
+      { pc: [5,6,7,8], title: 'Komut iliştir', on: 2,
+        text: 'Breakpoint\'e <b>durmadan çalışan komutlar</b> eklenir: argümanı yazdır, sonra devam et. Artık program durmadan, her ilginç çağrıda otomatik veri toplanır — debugger bir <b>izleme (tracing) betiğine</b> dönüşür.',
+        term: ['her tetikte: p (char*)$arg1; continue', 'LLDB artık otomatik logluyor'] },
+      { pc: [9,10], title: 'Çalıştır ve topla', on: 3,
+        text: 'Program koşar; LLDB yalnızca büyük isteklerde argümanı loglar ve akışı sürdürür. Çıktı, elle yüzlerce kez adımlamadan toplanmış bir davranış kaydıdır. Python köprüsüyle bu komutlar tam programlara dönüşebilir (ör. tüm çağrıları bir dosyaya yapılandırılmış yazmak).',
+        term: ['request(1500B): "POST /upload..."', 'request(2048B): "POST /data..."', '(küçük istekler loglanmadı)'] }
+    ],
+    render: function (s, el, u) {
+      var cmds = [
+        { c: 'b -n process_request', p: 'Sembolik breakpoint — adres değil, isim.' },
+        { c: 'breakpoint modify -c "len > 1024"', p: 'Koşul: yalnızca ilginç durumda dur.' },
+        { c: 'breakpoint command add', p: 'Durmadan çalışan komutlar — otomasyon.' },
+        { c: 'run → otomatik log', p: 'Debugger bir izleme betiğine dönüştü.' }
+      ];
+      el.innerHTML = '<p class="lab-label">LLDB: dur-bak\'tan betiğe</p><div class="cmd">' +
+        cmds.map(function (x, i) {
+          return '<div class="c' + (i === s.on ? ' on' : '') + '"><code>' + u.esc(x.c) + '</code><p>' + x.p + '</p></div>';
+        }).join('') + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: iki aracın iç modeli',
+    html: `<p class="lead">Lab\'daki akış hikâyenin iskeleti; asıl ayrıntı LLDB\'nin komut dilbilgisinde, Darwin\'de Mach exception\'larla nasıl konuştuğunda, debugserver üzerinden uzaktan nasıl çalıştığında, DTrace prob adının dört parçasında ve SIP\'in bu araçları neden sınırladığında saklı. Bu bölüm o katmanı Apple, LLVM/DTrace belgeleri ve <i>Advanced Apple Debugging &amp; Reverse Engineering</i> kitabının yaklaşımı (Türkçe özetlenmiş) seviyesinde açar.</p>
+
+<h3>1. LLDB komut dilbilgisi: &lt;isim&gt; &lt;fiil&gt; modeli</h3>
+<p>GDB komutları yıllar içinde biriktiği için düzensizdir; LLDB bilinçli olarak <strong>düzenli (regular) bir dilbilgisi</strong> seçer. Hemen her komut aynı kalıbı izler: bir <em>isim (noun)</em>, bir <em>fiil (verb)</em>, ardından seçenekler ve argümanlar.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">isim · noun</span><span class="nm">breakpoint</span></div>
+  <div class="bitcell k"><span class="r">fiil · verb</span><span class="nm">set</span></div>
+  <div class="bitcell wide"><span class="r">seçenekler · options</span><span class="nm">--name main  /  -n main</span></div>
+  <div class="bitcell wide"><span class="r">argüman</span><span class="nm">(konuma göre)</span></div>
+  <span class="legend">Kalıp: &lt;isim&gt; &lt;fiil&gt; [-seçenek [değer]] [argüman...] — ör. "process launch --stop-at-entry", "thread backtrace", "frame variable".</span>
+</div>
+<p>Bu düzen akılda kalmayı kolaylaştırır: aynı isim altında (<code>breakpoint</code>, <code>process</code>, <code>thread</code>, <code>frame</code>, <code>target</code>, <code>image</code>, <code>memory</code>) tutarlı fiiller bulunur. En sık kullanılanların kısaltması (alias) vardır: <code>b</code> (breakpoint set), <code>r</code> (run), <code>c</code> (continue), <code>n</code>/<code>s</code> (adım), <code>p</code>/<code>po</code> (expression). Analizde en çok işe yarayan birkaç komut:</p>
+<div class="deflist">
+<div><dt>breakpoint set / process launch</dt><dd>Durma noktası kur, programı başlat. <code>breakpoint set -n malloc</code> sembolle; <code>-a &lt;adres&gt;</code> adresle; <code>-r &lt;regex&gt;</code> desenle. <code>process launch --stop-at-entry</code> girişte durarak başlatır.</dd></div>
+<div><dt>frame variable</dt><dd>O anki yığın çerçevesindeki (stack frame) yerel değişkenleri ve argümanları, ifade değerlendirmeden, doğrudan hata ayıklama bilgisinden (debug info) okur. <code>frame select N</code> ile çerçeveler arasında gezilir.</dd></div>
+<div><dt>image lookup</dt><dd>Yüklü modüllerde (image) sembol/adres çözümü. <code>image lookup -n &lt;sembol&gt;</code> isimden adrese; <code>image lookup -a &lt;adres&gt;</code> adresten en yakın sembole + kaynak satırına. Stripped ikililerde adresi anlamlandırmanın temel yolu.</dd></div>
+<div><dt>expression</dt><dd>Çalışan sürecin bağlamında ifade/kod değerlendirir (ayrı başlık). <code>p</code> ve <code>po</code> bunun kısaltmasıdır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">LLDB · GDB to LLDB command map</div><p>LLDB belgesi her GDB komutunun LLDB karşılığını verir ve komut biçimini "&lt;noun&gt; &lt;verb&gt; [-options [option-value]] [argument [argument...]]" olarak tarif eder. GDB\'den gelen analistin köprüsü budur: <code>break foo</code> → <code>breakpoint set --name foo</code>, <code>info registers</code> → <code>register read</code>, <code>print x</code> → <code>expression x</code> (kısaca <code>p x</code>). (Türkçe özet.)</p></div>
+
+<h3>2. LLDB Darwin\'de: Mach exception ve task port</h3>
+<p>Önceki modülde Linux\'ta debugger\'ın <code>ptrace</code> ile süreci kontrol ettiğini gördük. Apple platformunda temel farklıdır: durdurma, breakpoint ve sinyaller <strong>Mach exception</strong> mekanizması üzerinden akar. Bir süreç bir breakpoint komutuna (arm64\'te <code>BRK</code>, x86\'da <code>int3</code>) çarptığında CPU bir istisna üretir; XNU çekirdeği bunu bir <code>EXC_BREAKPOINT</code> Mach mesajına çevirip sürecin kayıtlı <strong>exception port</strong>\'una yollar.</p>
+<p>Debugger, hedef sürecin <strong>task port</strong>\'unu ele geçirip (bir Mach hakkı olan bu port, sürecin tüm belleğine ve iş parçacıklarına erişim verir) kendini o sürecin exception handler\'ı olarak kaydeder. Artık her istisna önce debugger\'a gelir; o da süreci durdurur, kayıtları/belleği task port üzerinden okur, karar verir ve isterse istisnayı tüketip süreci sürdürür. Bu yüzden Apple\'da "bir sürece bağlanma" meselesinin kalbi <strong>task port elde etme</strong>dir — ve tam da bu yüzden sıkı korunur: <code>task_for_pid</code> yetki (entitlement) ya da kök gerektirir. Mach port\'larının ayrıntısı: [[macos-mach-ports]].</p>
+<div class="manpage src-apple"><div class="ref">Apple · Mach exceptions &amp; task ports</div><p>Darwin\'de bir hata ayıklayıcı, hedef task\'ın exception port\'una sahip olarak çekirdeğin ürettiği istisna mesajlarını alır; sürecin belleğine ve thread durumuna task port üzerinden erişir. Bu portu almak (<code>task_for_pid</code> / <code>processor_set</code> yolları) ayrıcalıklıdır: imzalı bir debugger yetkisi (<code>com.apple.security.cs.debugger</code>) ya da hedefte <code>get-task-allow</code>, yoksa kök gerekir. (Türkçe özet.)</p></div>
+
+<h3>3. debugserver ve uzaktan hata ayıklama</h3>
+<p>LLDB tek parça değildir: kullanıcının konuştuğu <strong>LLDB istemcisi</strong> ile hedef süreci fiilen durduran/okuyan <strong>stub</strong> ayrı süreçlerdir. Apple\'da bu stub <code>debugserver</code>\'dır (Xcode/LLDB.framework içinde gelir); Mach exception ve task port işlerini o yapar. İstemci ile stub arasındaki dil, GDB\'den miras alınan <strong>gdb-remote serial protocol (RSP)</strong>\'dur — basit, metin tabanlı paketler (örn. bir kaydı oku, belleği yaz, devam et).</p>
+<p>Bu ayrım uzaktan hata ayıklamayı (remote debugging) doğal kılar: istemci senin Mac\'inde, <code>debugserver</code> hedef cihazda (ör. bir iPhone) çalışır; aralarında RSP bir soket üzerinden akar. iOS analizinde tipik akış budur — cihaza bir <code>debugserver</code> yüklenir, <code>platform select remote-ios</code> ve <code>process connect</code> ile bağlanılır. (Apple dışı platformlarda aynı rolü <code>lldb-server</code> oynar; yani RSP soyutlaması taşınabilirdir.)</p>
+<div class="manpage src-docs"><div class="ref">LLDB · remote debugging (platform / gdb-remote)</div><p>LLDB istemci–stub mimarisiyle çalışır: yerel oturumda bile istemci, hedefi yöneten bir stub ile (Apple\'da <code>debugserver</code>, diğer platformlarda <code>lldb-server</code>) gdb-remote protokolü üzerinden konuşur. Uzak hedef için bir <code>platform</code> seçilir ve <code>process connect</code> ile stub\'a bağlanılır; böylece masaüstündeki istemci başka bir makinedeki/cihazdaki süreci sürer. (Türkçe özet.)</p></div>
+
+<h3>4. SB API: Python scripting köprüsü</h3>
+<p>LLDB\'nin otomasyon gücü <strong>SB API</strong>\'den (Scripting Bridge) gelir: debugger\'ın tüm durumu, kararlı C++ sınıfları olarak dışa açılır ve bu sınıflar <code>lldb</code> adlı bir Python modülü üzerinden erişilebilir. Nesne hiyerarşisi debugger\'ın kendi yapısını yansıtır:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">kök</span><span class="nm">SBDebugger</span></div>
+  <div class="bitcell"><span class="r">hedef</span><span class="nm">SBTarget</span></div>
+  <div class="bitcell"><span class="r">süreç</span><span class="nm">SBProcess</span></div>
+  <div class="bitcell"><span class="r">iş parçacığı</span><span class="nm">SBThread</span></div>
+  <div class="bitcell"><span class="r">çerçeve</span><span class="nm">SBFrame</span></div>
+  <div class="bitcell"><span class="r">değer</span><span class="nm">SBValue</span></div>
+  <span class="legend">SBDebugger ⊃ SBTarget ⊃ SBProcess ⊃ SBThread ⊃ SBFrame ⊃ SBValue — ayrıca SBBreakpoint, SBModule, SBSymbol, SBMemoryRegionInfo.</span>
+</div>
+<p>İki kapı vardır: etkileşimli <code>script</code> komutu bir Python istemi açar (<code>script print(lldb.frame.FindVariable("argc"))</code>), <code>command script import mymod.py</code> ise bir dosyadan özel komutlar yükler. Özel bir komut <code>command script add -f modül.fonksiyon adı</code> ile tanımlanır; bir breakpoint\'e Python geri çağrısı <code>breakpoint command add -F modül.fonksiyon</code> ile iliştirilir. Böylece "dur-bak" yerine, bir kütüphanenin tüm çağrılarını otomatik izleyen, çıktıyı yapılandırılmış yazan yeniden kullanılabilir araçlar yazılır.</p>
+<div class="manpage src-book"><div class="ref">Advanced Apple Debugging — Python ve otomasyon</div><p>Kitabın ilerleyen bölümlerinin ana fikri, LLDB\'nin SB API / Python köprüsüyle <b>kendi analiz araçlarını yazabilmen</b>dir: özel komutlar tanımlamak, bir kütüphanenin tüm çağrılarını otomatik izlemek, hatta çalışan sürece kod enjekte edip değerlendirmek. Böylece dinamik analiz, tek tek tıklama değil, tekrar kullanılabilir betikler kütüphanesi kurma işine dönüşür — bir kez yaz, her hedefte çalıştır. (Türkçe özet.)</p></div>
+
+<h3>5. expression: süreç içinde kod derleyip çalıştırmak</h3>
+<p><code>expression</code> (kısaca <code>p</code>, nesne tanımıyla yazdıran <code>po</code>) LLDB\'nin en güçlü ve en çok şaşırtan komutudur. Yazdığın ifadeyi gömülü bir <strong>Clang</strong> derleyicisi süreç bağlamında derler, makine koduna (JIT) çevirir ve <em>hedef sürecin içinde</em> çalıştırır. Yani sadece değişken okumakla kalmaz: bir fonksiyonu elle çağırabilir (<code>p (int)getpid()</code>), bir değişkeni değiştirebilir (<code>expr myFlag = 1</code>), hatta bellek ayırabilirsin. Değer bir <code>SBValue</code> olarak geri döner; <code>$</code> ile adlandırılıp sonraki ifadelerde kullanılabilir.</p>
+<p>Bu, statik analizde göremeyeceğin şeyleri canlı sormanın yoludur: "bu işaretçinin şu an gösterdiği struct nedir?", "bu metodu şu argümanla çağırsam ne döner?". Bedeli: ifade hedefin içinde kod çalıştırdığı için sürecin durumunu değiştirebilir — gözlem artık masum değildir.</p>
+
+<h3>6. LLDB ile GDB: neden farklı tasarlandı</h3>
+<p>İkisi de aynı işi yapar ama felsefeleri ayrışır. LLDB <strong>LLVM altyapısının bir parçasıdır</strong>: ifade değerlendirme için Clang\'i, disassembly için LLVM\'i, tür bilgisi için aynı DWARF okuyucularını kullanır; bu onu çok mimarili (x86-64, arm64) ve Swift/Obj-C/C++ farkında kılar. Komut dilbilgisi düzenlidir (1. başlık), SB API ile baştan betiklenebilir tasarlanmıştır ve istemci–stub ayrımı uzak hedefleri doğal kılar. GDB\'nin uzun geçmişi ve geniş platform desteği vardır; LLDB ise Apple ekosisteminde (Xcode, iOS cihazları, Swift) <em>varsayılan</em> araçtır. Pratikte: Apple hedefi analiz ediyorsan LLDB, Linux çekirdeği/klasik ELF dünyasında çoğu zaman GDB daha evindedir. Not: LLDB yalnızca Apple\'a özgü değildir; LLVM parçası olarak Linux\'ta da çalışır (orada stub <code>lldb-server</code>\'dır).</p>
+<div class="manpage src-docs"><div class="ref">LLDB · tasarım (LLVM/Clang entegrasyonu)</div><p>LLDB, LLVM/Clang bileşenlerini kütüphane olarak yeniden kullanacak biçimde kurulmuş bir hata ayıklayıcıdır: ifade derlemesi Clang, dezassembly LLVM MC, tür okuma DWARF üzerinden yapılır. Komut yüzeyi düzenli bir dilbilgisi ve kararlı bir betik (SB) API\'si sunar. (Türkçe özet.)</p></div>
+
+<h3>7. DTrace prob adı: provider:module:function:name</h3>
+<p>DTrace\'te izlenebilir her nokta bir <strong>prob (probe)</strong>\'dur ve her probun dört parçalı, iki-noktayla ayrılmış bir adı vardır. Boş bırakılan alan "hepsiyle eşleş" demektir; bu yüzden tek bir ifade binlerce probu seçebilir.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">provider</span><span class="nm">syscall</span></div>
+  <div class="bitcell"><span class="r">module</span><span class="nm">(boş)</span></div>
+  <div class="bitcell"><span class="r">function</span><span class="nm">open</span></div>
+  <div class="bitcell k"><span class="r">name</span><span class="nm">entry</span></div>
+  <span class="legend">syscall::open:entry — open syscall\'ının girişi. "syscall:::entry" ise tüm syscall girişleri; "pid1234:libsystem_c:malloc:entry" belirli süreçte malloc girişi.</span>
+</div>
+<div class="deflist">
+<div><dt>provider</dt><dd>Probu sağlayan altsistem/çekirdek modülü (ör. <code>syscall</code>, <code>pid</code>, <code>fbt</code>, <code>profile</code>, <code>proc</code>, <code>io</code>).</dd></div>
+<div><dt>module</dt><dd>Probun bulunduğu ikili/kütüphane (ör. bir kullanıcı kütüphanesi <code>libsystem_c.dylib</code> ya da bir çekirdek uzantısı). Çoğu zaman boş bırakılır.</dd></div>
+<div><dt>function</dt><dd>Fonksiyon/syscall adı (ör. <code>open</code>, <code>malloc</code>).</dd></div>
+<div><dt>name</dt><dd>Fonksiyon içindeki konum: tipik olarak <code>entry</code> (giriş) ve <code>return</code> (çıkış); profile\'da ise <code>tick-1s</code> gibi zaman adları.</dd></div>
+</div>
+
+<h3>8. Sağlayıcılar (providers): syscall, pid, fbt, profile</h3>
+<p>Her provider bir izleme ailesi açar. Analizde en çok kullanılan dördü:</p>
+<div class="deflist">
+<div><dt>syscall</dt><dd>Her sistem çağrısının giriş ve çıkışına prob. "Bu süreç hangi dosyaları açıyor, hangi syscall\'ı ne sıklıkta çağırıyor" sorularının evi. <code>strace</code>/<code>dtruss</code> bunun üstüne kurulur.</dd></div>
+<div><dt>pid (userland)</dt><dd>Belirli bir sürecin <em>herhangi</em> kullanıcı-alanı fonksiyonuna giriş/çıkış probu — kaynak koda ya da yeniden derlemeye gerek yok. <code>pid$target:::entry</code> betiği hedef süreçteki tüm fonksiyon girişlerini görür; tam da LLDB\'nin breakpoint\'ine benzer ama binlerce noktayı aynı anda, düşük ek yükle.</dd></div>
+<div><dt>fbt (function boundary tracing)</dt><dd>Çekirdek fonksiyonlarının giriş/çıkışı. Çekirdek içini izlemenin yoludur — ama en hassas olanı; SIP açıkken genellikle kısıtlıdır (10. başlık).</dd></div>
+<div><dt>profile</dt><dd>Zaman temelli prob: belirli aralıkla ateşlenir (<code>profile-997</code>, <code>tick-1s</code>). İstatistiksel profil çıkarmak (hangi fonksiyon CPU\'yu yiyor — örnekleme tabanlı) için kullanılır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">DTrace Guide · providers</div><p>DTrace sağlayıcıları probları yayımlayan çekirdek bileşenleridir. <code>syscall</code> sistem çağrılarını, <code>fbt</code> çekirdek fonksiyon sınırlarını, <code>profile</code> zaman temelli örnekleri, <code>pid</code> ise belirli bir sürecin kullanıcı-alanı fonksiyonlarını enstrümante eder. Her prob yalnızca etkinleştirildiğinde (bağlandığında) maliyet doğurur; dokunulmayan prob bedavadır. (Türkçe özet.)</p></div>
+
+<h3>9. D dili: predicate, action, aggregation</h3>
+<p>Bir DTrace betiği, yan yana dizilmiş <strong>clause</strong>\'lardan oluşur. Her clause üç parçalıdır: bir <em>prob tanımı</em>, isteğe bağlı bir <strong>predicate</strong> (<code>/koşul/</code>) ve süslü parantez içinde bir <strong>action</strong>. Predicate sağlanır ve yanlışsa action hiç çalışmaz — gürültüyü kaynağında eler.</p>
+<p>D, awk\'a benzer küçük bir dildir; döngü ve serbest bellek erişimi yoktur (güvenli olması için). Hazır değişkenler iş görür: <code>execname</code> (süreç adı), <code>pid</code>, <code>probefunc</code>, <code>arg0..arg9</code> (prob argümanları), <code>timestamp</code>. Kullanıcı belleğinden veri almak için <code>copyinstr(arg0)</code> gibi yardımcılar gerekir (çekirdek, kullanıcı adresine doğrudan dokunamaz).</p>
+<p>Asıl güç <strong>aggregation</strong>\'dadır. Her olayı tek tek yazmak yüksek hacimde hem gürültü hem ek yüktür; onun yerine <code>@ad[anahtar] = toplayıcı()</code> biçiminde özetlenir. En yaygını <code>@sayac[probefunc] = count()</code>: "her fonksiyonun kaç kez çağrıldığını say". Diğerleri <code>sum()</code>, <code>avg()</code>, <code>quantize()</code> (histogram). DTrace bunları çekirdekte, CPU başına tutar ve sonunda birleştirir — bu yüzden milyonlarca olay bile düşük maliyetle özetlenebilir, üretim sisteminde bile.</p>
+<div class="manpage src-docs"><div class="ref">DTrace Guide · predicates &amp; aggregations</div><p>Bir clause\'un yapısı "prob /predicate/ { action }"\'dır; predicate yanlışsa action atlanır. Aggregation, bir anahtara göre indekslenen ve bir toplama fonksiyonu (count, sum, avg, quantize...) biriktiren özel bir yapıdır; olaylar tek tek kaydedilmek yerine çekirdekte özetlenir, bu da yüksek olay hacminde düşük ek yük sağlar. (Türkçe özet.)</p></div>
+
+<h3>10. Yıkıcı eylemler ve SIP: neden DTrace artık kısıtlı?</h3>
+<p>DTrace çoğunlukla <em>gözlemseldir</em> ama bazı eylemler hedefi değiştirir: <code>stop()</code> (süreci durdur), <code>raise()</code> (sinyal gönder), <code>copyout()</code>/<code>system()</code>. Bunlara <strong>yıkıcı eylem (destructive action)</strong> denir ve kazara zarar vermesin diye ayrıca açılması gerekir (<code>dtrace -w</code> ya da <code>#pragma D option destructive</code>). Tek başlarına bile DTrace\'in neden güçlü — ve tehlikeli — olduğunu gösterirler: sistemdeki herhangi bir süreci gözlemleyip ona müdahale edebilen bir araç.</p>
+<p>İşte bu yüzden modern macOS\'ta <strong>SIP</strong> (System Integrity Protection) DTrace\'i ciddi biçimde kısıtlar. SIP açıkken DTrace, Apple tarafından imzalı/korumalı süreçleri (platform binary\'ler) ve genel olarak çekirdek içini (<code>fbt</code>) izleyemez; <code>-w</code> yıkıcı mod ve ham çekirdek izleme engellenir. Mantık doğrudandır: her şeyi gözleyip değiştirebilen bir araç, sistem bütünlüğü modelinin tam karşıtıdır. Analist, SIP\'i kısmen gevşeterek (<code>csrutil</code>) ya da kendi kontrolündeki/geliştirme cihazında çalışarak bu duvarın içinde kalır. SIP\'in bütün resmi: [[macos-sip]]; kod imzalama ve yetki tarafı: [[macos-codesign]], [[macos-amfi]].</p>
+<p><strong>Linux karşılığı.</strong> Linux\'ta aynı ihtiyacı bugün <strong>eBPF</strong> ve onun DTrace\'ten esinlenmiş ön yüzü <strong>bpftrace</strong> karşılar: çekirdekte doğrulanan (verifier) bayt kodu, map\'lerle toplanan sayaçlar, tracepoint/kprobe/uprobe ve USDT bağlama noktaları. Kavramlar birebir örtüşür — prob ≈ kprobe/uprobe, predicate ≈ filtre, aggregation ≈ BPF map. Ayrıntı: [[linux-ebpf]] ve [[ebpf-tracing]]. Apple tarafında aynı düşük-seviyeli çekirdek olay akışının bir başka yüzü <code>kdebug</code>\'dır: [[macos-kdebug]]. Bu araçların enstrümantasyon açısından ofansif kullanımı: [[offensive-instrumentation]].</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir breakpoint Darwin\'de nasıl tetiklenir?',
+    html: '<p class="prose">Lab\'da LLDB komutlarını gördük; peki <code>continue</code> dediğinde bir breakpoint fiilen nasıl tetikleniyor? Apple\'da yol, Linux\'un <code>ptrace</code> sinyalinden farklı olarak Mach exception\'larından geçer (arm64 örneği):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CPU: trap komutu</span><span class="where">donanım</span><p>LLDB breakpoint adresine bir trap komutu yazmıştı (arm64\'te <code>BRK #0</code>, x86\'da <code>int3</code>). İşlemci oraya ulaşınca bir istisna (synchronous exception) üretir ve denetimi çekirdeğe verir.</p></div></li>' +
+      '<li class="boundary"><div>istisna sınırı · donanım → çekirdek (XNU)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">XNU: Mach exception mesajı</span><span class="where">osfmk · exception</span><p>Çekirdek trap\'i bir <code>EXC_BREAKPOINT</code> Mach istisnasına çevirir ve sürecin kayıtlı <a class="fn" href="macos-mach-ports.html">exception port</a>\'una bir Mach mesajı olarak gönderir. Port bir debugger\'a aitse süreç durdurulur ve mesaj ona iletilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">debugserver: stub</span><span class="where">gdb-remote protokolü</span><p>Hedefin task port\'una sahip olan <code>debugserver</code> istisna mesajını alır, thread durumunu/kayıtları okur ve olayı gdb-remote (RSP) paketine çevirip LLDB istemcisine iletir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">LLDB çekirdeği: breakpoint site</span><span class="where">lldb istemci</span><p>İstemci adresi bir breakpoint\'le eşler, varsa <b>koşulu değerlendirir</b> (<code>len &gt; 1024</code>). Koşul yanlışsa kullanıcıya hiç durmadan <code>continue</code> gönderir; doğruysa iliştirilmiş komutları çalıştırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SB API / Python geri çağrısı</span><span class="where">isteğe bağlı</span><p>Breakpoint\'e Python iliştirilmişse (<code>breakpoint command add -F ...</code>) geri çağrı çalışır: <code>SBFrame</code> ile argümanları/kayıtları okur, loglar, dur ya da devam et kararını döndürür. Debugger burada bir izleme betiğine dönüşür.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Tek-atışlık LLDB oturumu (çapraz platform)', p: '-o ile komutları sırayla besleyip programı başlat, yığını yazdır, çık. Bu komut hem macOS\'ta hem Linux\'ta (LLVM\'in lldb\'si) çalışır. Kendi küçük bir programında dene.',
+        shells: [
+          { label: 'terminal', copy: "lldb -o 'b main' -o run -o 'bt' -o quit ./prog", pre: '<span class="c">$</span> lldb -o \'b main\' -o run -o \'bt\' -o quit ./prog' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '<span class="c">(lldb)</span> b main\nBreakpoint 1: where = prog`main, address = 0x0000000100003f40\n<span class="c">(lldb)</span> run\nProcess 54210 stopped\n* thread #1, stop reason = <span class="y">breakpoint 1.1</span>\n    frame #0: prog`main at prog.c:4\n<span class="c">(lldb)</span> bt\n* thread #1\n  * frame #0: prog`main at prog.c:4\n<span class="c">(lldb)</span> quit' }
+        ] },
+      { h3: '2. image lookup: adresi sembole çöz', p: 'Elindeki bir adresin hangi fonksiyona/kaynağa denk geldiğini bul — stripped olmayan ikililerde adresi anlamlandırmanın temel yolu.',
+        shells: [
+          { label: 'lldb', copy: 'image lookup -n main', pre: '<span class="c">(lldb)</span> image lookup -n main' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '1 match found in /.../prog:\n        Address: prog[0x0000000100003f40] (prog.__TEXT.__text + 0)\n        Summary: prog`<span class="y">main</span> at prog.c:3\n<span class="c">// -a &lt;adres&gt; ile ters yön: adresten en yakın sembole</span>' }
+        ] },
+      { h3: '3. LLDB Python köprüsü (SB API)', p: 'script komutu bir Python istemidir; lldb modülüyle debugger\'ın durumuna programatik erişilir. Burada o anki çerçevenin bir değişkenini okuyoruz. (macOS/Linux)',
+        shells: [
+          { label: 'lldb', copy: 'script print(lldb.frame.FindVariable("argc"))', pre: '<span class="c">(lldb)</span> script print(lldb.frame.FindVariable("argc"))' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '(int) argc = 1\n<span class="c">// SBValue döndü; bir dosyadan "command script import" ile</span>\n<span class="c">// özel komutlar ve breakpoint geri çağrıları yazılabilir</span>' }
+        ] },
+      { h3: '4. DTrace: kim bu dosyayı açıyor? (macOS, root)', p: 'Sistem genelinde open çağrılarını süreç adıyla izle. macOS\'a özgüdür, sudo gerekir ve SIP korumalı süreçleri gizleyebilir.',
+        shells: [
+          { label: 'terminal', copy: 'sudo dtrace -n \'syscall::open*:entry { printf("%s %s", execname, copyinstr(arg0)); }\'', pre: '<span class="c">$</span> sudo dtrace -n \'syscall::open*:entry {\n    printf("%s %s", execname, copyinstr(arg0)); }\'' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: 'dtrace: description \'syscall::open*:entry\' matched 4 probes\nCPU  ID   FUNCTION:NAME\n  2  148   open_nocancel:entry  <span class="y">Safari</span> /Users/.../Cookies.binarycookies\n  0  146   open:entry           <span class="y">mdworker</span> /var/db/...\n<span class="c"># SIP: korumalı süreçlerin bir kısmı listelenmeyebilir</span>' }
+        ] },
+      { h3: '5. DTrace aggregation + pid sağlayıcı (macOS, root)', p: 'Bir programı -c ile başlat ve en çok çağırdığı syscall\'ları say — tek tek değil, çekirdekte özetle. $target o programın pid\'idir.',
+        shells: [
+          { label: 'terminal', copy: "sudo dtrace -n 'syscall:::entry /pid==$target/ { @[probefunc]=count(); }' -c ./app", pre: '<span class="c">$</span> sudo dtrace -n \'syscall:::entry /pid==$target/\n    { @[probefunc]=count(); }\' -c ./app' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: 'dtrace: description \'syscall:::entry\' matched 1 probe\n<span class="c"># program çıkınca birikim basılır (azdan çoğa):</span>\n  stat64        37\n  read         <span class="y">412</span>\n  write        <span class="y">388</span>\n  ...\n<span class="c"># dtruss da bu altyapıya dayanır: "sudo dtruss ./app"</span>' }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'LLDB\'de bir breakpoint\'e komut ve "continue" iliştirmek neyi sağlar?', opts: ['Programı kalıcı durdurur', 'Program durmadan, her tetikte otomatik veri toplar (debugger bir izleme betiğine döner)', 'Breakpoint\'i siler'], answer: 'Program durmadan, her tetikte otomatik veri toplar (debugger bir izleme betiğine döner)',
+        ok: 'Doğru. Bu, elle yüzlerce kez adımlamadan davranış kaydı toplamanın yoludur; SB API / Python köprüsüyle tam otomasyona çıkar.', no: 'İpucu: "continue" iliştirmek programı durdurmadan gözlemlemeyi sağlar.' },
+      { q: 'Apple platformunda LLDB bir sürece bağlanırken hangi mekanizmayı kullanır?', opts: ['Linux\'taki gibi ptrace', 'Mach exception\'ları ve hedefin task port\'u', 'Doğrudan /proc dosya sistemi'], answer: 'Mach exception\'ları ve hedefin task port\'u',
+        ok: 'Doğru. Darwin\'de breakpoint/istisnalar Mach exception olarak exception port\'a gelir; debugger hedefin task port\'uyla belleğe/thread\'e erişir — bu yüzden task_for_pid ayrıcalıklıdır.', no: 'İpucu: ptrace Linux\'undur; Apple\'da mekanizma Mach tabanlıdır.' },
+      { q: 'Bir DTrace prob adının (provider:module:function:name) dört parçası neyi belirtir?', opts: ['Dört ayrı CPU çekirdeği', 'Probu kim sağlıyor, hangi ikilide, hangi fonksiyonda, fonksiyonun neresinde', 'Sadece bir süslü isimdir, anlamı yok'], answer: 'Probu kim sağlıyor, hangi ikilide, hangi fonksiyonda, fonksiyonun neresinde',
+        ok: 'Doğru. provider (ör. syscall), module (ikili/kütüphane), function (fonksiyon adı), name (entry/return). Boş alan "hepsiyle eşleş" demektir.', no: 'İpucu: ad bir yerin dört koordinatıdır — kim, nerede, hangi fonksiyon, fonksiyonun neresi.' },
+      { q: 'SIP (System Integrity Protection) açıkken DTrace\'in kısıtlanmasının mantığı nedir?', opts: ['Performans kaybını önlemek', 'Her süreci gözleyip müdahale edebilen bir araç, sistem bütünlüğü modeliyle çelişir', 'Lisans gereği'], answer: 'Her süreci gözleyip müdahale edebilen bir araç, sistem bütünlüğü modeliyle çelişir',
+        ok: 'Doğru. SIP açıkken DTrace korumalı/imzalı süreçleri ve fbt (çekirdek) izlemeyi, -w yıkıcı modu kısıtlar; aracın gücü tam da güvenlik modelinin karşıtı olduğu için.', no: 'İpucu: DTrace yıkıcı eylemlerle süreçlere müdahale edebilir; SIP\'in amacı neydi?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tersine mühendislik Modül 6', title: 'Mobil uygulama RE: iOS ve Android', desc: 'IPA/APK çıkarma, sembol/segment ve Frida ile runtime analiz.' },
+  sources: [
+    { href: 'https://nostarch.com/advanced-apple-debugging-reverse-engineering', text: 'Advanced Apple Debugging & RE (Kodeco)', note: 'bu modülün ana kaynağı (paraphrased)' },
+    { href: 'https://lldb.llvm.org/use/tutorial.html', text: 'LLDB kılavuzu (tutorial)', note: 'komut modeli' },
+    { href: 'https://lldb.llvm.org/use/map.html', text: 'GDB to LLDB command map', note: '<isim> <fiil> dilbilgisi' },
+    { href: 'https://lldb.llvm.org/use/python-reference.html', text: 'LLDB Python (SB API)', note: 'otomasyon köprüsü' },
+    { href: 'https://lldb.llvm.org/use/remote.html', text: 'LLDB remote debugging', note: 'debugserver / gdb-remote' },
+    { href: 'http://dtrace.org/guide/preface.html', text: 'DTrace kılavuzu (illumos)', note: 'prob/predicate/aggregation' },
+    { href: 'https://developer.apple.com/library/archive/documentation/Darwin/Reference/ManPages/man1/dtrace.1.html', text: 'man dtrace(1) · Apple', note: 'macOS dtrace / -w' }
+  ],
+  pageTitle: 'Apple platformunda LLDB ve DTrace'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

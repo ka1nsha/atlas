@@ -27,8 +27,29 @@
 .world .item { border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; font-size: 12.5px; background: var(--bg); }
 .world .item.key { border-color: var(--track); font-weight: 600; }
 @media (max-width: 620px) { .monitor .arrow { transform: rotate(90deg); } }
+/* derinlemesine: bit/katman şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* derinlemesine: TrustZone ↔ StrongBox karşılaştırma (macos-sep .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -37,7 +58,8 @@ var MODULE = {
   eyebrow: 'Modül 16 · Android · Donanım destekli güvenlik',
   titleHTML: 'İki dünya: <code>TrustZone</code> ve güvenli yürütme',
   lede: 'Bir parmak izi şablonu ya da ödeme anahtarı, Android çalışsa bile Android\'in göremeyeceği bir yerde durmalı. ARM TrustZone, işlemciyi iki dünyaya böler: normal dünyada Android, güvenli dünyada (secure world) ise izole bir güven ortamı (TEE) çalışır.',
-  meta: ['~16 dk', 'ön koşul: süreç/IPC', 'bağlam: ARM TrustZone'],
+  meta: ['~32 dk', 'ön koşul: süreç/IPC · ARM64 istisna seviyeleri', 'mimari: ARM TrustZone (Cortex-A)', 'derinlik: ARM spec + AOSP/Trusty + GlobalPlatform + deney'],
+  ethic: '<b>Not.</b> Bu modül TrustZone/TEE\'nin donanım tasarımını, güven modelini ve saldırı yüzeyini <em>kavramsal ve savunma amaçlı</em> anlatır; çalışır sömürü (exploit) ya da belirli bir cihazı kırma tekniği içermez. TEE kodu büyük ölçüde kapalı (closed) ve satıcıya özgü olduğundan, bazı ayrıntılar kamuya açık belge ve araştırmadan gelir ve "kesin böyledir" yerine "kaynak böyle tarif eder" biçiminde verilir. Cihaza/yongaya göre değişen her yer işaretlenmiştir.',
   intuition: {
     paras: [
       'Bazı sırlar o kadar hassastır ki, işletim sistemi tümüyle ele geçirilse bile sızmamalıdır: cihaz şifreleme anahtarları, parmak izi/yüz şablonları, DRM anahtarları, ödeme jetonları. Bunları normal belleğe koymak, Android\'e güvenmek demektir — ve Android çok büyük bir saldırı yüzeyidir (attack surface).',
@@ -121,78 +143,172 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: tek CPU, iki dünya",
-    html: `<p class="lead">Android'in en hassas sırları — disk şifreleme anahtarları, parmak izi şablonları, ödeme anahtarları — normal işletim sisteminin hiç göremeyeceği bir yerde tutulur. Bunu mümkün kılan, ARM TrustZone'un tek bir fiziksel CPU'yu iki ayrı yürütme ortamına (normal world ve secure world) bölmesidir. Çekirdek tamamen ele geçirilse bile, saldırgan secure world'deki ham anahtarlara dokunamaz.</p>
+    heading: "Derinlemesine: tek SoC, iki dünya — NS biti, EL3 ve TEE",
+    html: `<p class="lead">İki dünya fikri hikâyenin iskeleti; asıl ayrıntı, "secure" bitinin (NS) CPU'dan veri yoluna, bellek denetleyicisinden çevre birimlerine kadar nasıl yayıldığında; istisna seviyelerinin (EL0–EL3) secure world'ü nasıl katmanladığında; <code>SMC</code> komutunun dünya geçişini nasıl kurduğunda; TEE OS, trusted application ve GlobalPlatform API'lerinin bu çerçeveye nasıl oturduğunda saklı. Bu bölüm o katmanı <strong>ARM Architecture Reference Manual</strong> ve TrustZone belgeleri (burada otorite odur), <code>source.android.com</code> Trusty belgeleri, GlobalPlatform TEE spesifikasyonu ve Levin'in <em>Android Internals</em>'ından paraphrase ile açar. İngilizce birebir alıntılar verildiği gibi bırakılmıştır; ARM/GP tarafında Türkçe özet verildiği belirtilir.</p>
 
-<h3>1. Normal world ve secure world</h3>
-<p>TrustZone, bir donanım özelliğidir: CPU her an ya normal world'de ya da secure world'dedir ve bunu bir donanım biti (NS — Non-Secure bit) belirler. İki dünyanın ayrı belleği, ayrı cache etiketleri ve ayrı peripheral erişim izinleri vardır. Normal world'de koca Android yığını (Linux kernel + framework + uygulamalar) çalışır; secure world'de ise küçük, güvenilir bir TEE OS çalışır. Donanım, normal world'ün secure world belleğini okumasını fiziksel olarak engeller — bu bir yazılım kuralı değil, silikon seviyesinde bir sınırdır.</p>
+<h3>1. Secure world ve NS biti: tek bir bitin silikona yayılması</h3>
+<p>TrustZone bir donanım özelliğidir: SoC (system-on-chip) her an ya <strong>normal world</strong>'de ya da <strong>secure world</strong>'dedir ve bunu tek bir donanım biti — <strong>NS (Non-Secure) biti</strong> — belirler. Bu bitin dehası, yalnızca CPU çekirdeğinde kalmamasıdır: bellek erişimleriyle birlikte sistem veri yolunda (bus) da taşınır. Böylece "güvenlik" bir yazılım kuralı değil, çipin fiziğine işlenmiş bir etikettir.</p>
 <div class="deflist">
-<div><dt>normal world</dt><dd>Android'in tamamı burada: Linux kernel (EL1), uygulamalar (EL0). Büyük saldırı yüzeyi, düşük güven.</dd></div>
-<div><dt>secure world</dt><dd>TEE OS ve trusted application'lar. Küçük kod tabanı, yüksek güven; sırların tutulduğu yer.</dd></div>
-<div><dt>secure monitor</dt><dd>EL3'te çalışır; iki dünya arasındaki tek geçiş kapısıdır, context'i kaydedip değiştirir.</dd></div>
+<div><dt>CPU çekirdeği</dt><dd>İşlemcinin o anki güvenlik durumu EL3'teki <code>SCR_EL3.NS</code> bitiyle seçilir. Secure world'deyken NS=0, normal world'deyken NS=1. Cache satırları ve TLB girişleri de bu bitle etiketlenir; iki dünyanın önbellekleri birbirine karışmaz.</dd></div>
+<div><dt>Veri yolu (AXI bus)</dt><dd>Her bellek işlemi, AMBA AXI veri yolunda bir <strong>NS sinyali</strong> (<code>AxPROT[1]</code>) taşır. Normal world'den çıkan bir okuma "non-secure" damgalıdır; secure belleğe ulaşmaya çalışırsa donanım reddeder.</dd></div>
+<div><dt>Bellek denetleyicisi (TZASC)</dt><dd><strong>TZASC</strong> (TrustZone Address Space Controller), DRAM'i bölgelere ayırıp her birini "secure" ya da "non-secure" olarak işaretler. Secure bölgeye non-secure bir işlem eriştiğinde denetleyici engeller — yani secure bellek, Linux çekirdeği için fiziksel olarak görünmez.</dd></div>
+<div><dt>Çevre birimleri (TZPC)</dt><dd><strong>TZPC</strong> (TrustZone Protection Controller), belirli çevre birimlerini (kripto motoru, parmak izi sensörü, güvenli ekran yolu) secure world'e ayırır; bu birimlere normal world hiç erişemez.</dd></div>
 </div>
-<div class="manpage src-aosp"><div class="ref">trusty · overview</div><p class="orig">On ARM systems, Trusty uses ARM's TrustZone to virtualize the main processor and create a secure TEE.</p><p>ARM'de secure world ayrı bir yonga değildir — aynı ana işlemci, TrustZone ile sanallaştırılıp ikiye bölünür. Böylece pahalı bir ikinci CPU olmadan donanım izolasyonu sağlanır.</p></div>
+<div class="manpage src-spec"><div class="ref">ARM · TrustZone for Cortex-A — güvenlik durumu</div><p>ARM belgeleri TrustZone'u, NS bitini işlemciden sistem veri yoluna taşıyan bir donanım mimarisi olarak tanımlar: bus üstündeki non-secure işlemler secure kaynaklara (bellek, çevre birimi) erişemez; bu ayrım TZASC ve TZPC gibi denetleyicilerle sistem düzeyinde zorlanır. Bir SoC'u pahalı ikinci bir çip olmadan iki yürütme ortamına böler. (Türkçe özet; birincil kaynak ARM ARM / TrustZone belgeleridir.)</p></div>
 
-<h3>2. Dünyalar arası geçiş: SMC ve secure monitor</h3>
-<p>Normal world bir güvenli işleme ihtiyaç duyduğunda (örneğin "şu veriyi anahtarla imzala"), doğrudan secure world'e atlayamaz. Bunun yerine bir <code>SMC</code> (Secure Monitor Call) komutu çalıştırır. Bu komut CPU'yu EL3'teki secure monitor'a sokar; monitor normal world'ün register/context'ini kaydeder, secure world'e geçer ve ilgili trusted application'ı çağırır. İş bitince kontrol aynı yoldan normal world'e döner. Bu geçiş, iki işletim sistemi arasındaki tek köprüdür ve her adımı donanım tarafından denetlenir — kavramsal olarak Linux'taki syscall sınırının bir benzeri, ama iki ayrı OS arasında.</p>
-
-<h3>3. TEE OS ve trusted application'lar</h3>
-<p>Secure world'de çalışan küçük işletim sistemine TEE OS denir. Üreticiye göre değişir: Qualcomm'da QSEE, Google Pixel'de Trusty, Samsung'da TEEGRIS. Üstünde çalışan güvenli uygulamalara trusted application (TA) denir — anahtar yönetimi, parmak izi eşleştirme, DRM gibi işler burada yapılır. TA'lar birbirinden de izole çalışır; biri çökerse diğerleri etkilenmez.</p>
-<div class="manpage src-aosp"><div class="ref">trusty · isolation</div><p class="orig">At run time, Trusty apps run as isolated processes in unprivileged mode under the Trusty kernel.</p><p>TA'lar secure world içinde bile ayrıcalıksız (unprivileged) ve izole process'ler olarak koşar. Yani bir TA'nın ele geçirilmesi, otomatik olarak tüm secure world'ün ele geçirilmesi anlamına gelmez.</p></div>
-<div class="manpage src-aosp"><div class="ref">trusty · third-party</div><p class="orig">Third-party app development isn't supported in Trusty.</p><p>Secure world'e üçüncü taraf uygulama kabul edilmez; saldırı yüzeyini küçük tutmak için yalnızca üreticinin imzaladığı TA'lar yüklenir.</p></div>
-
-<h3>4. Ham anahtar normal world'e asla çıkmaz</h3>
-<p>Modelin özü şudur: normal world bir anahtarı doğrudan görmez; yalnızca secure world'den bir tanıtıcı (key handle / key blob) ve işlemin sonucunu alır. Örneğin Keystore bir anahtar üretildiğinde, anahtar secure world'de kalır ve dışarıya şifreli bir blob olarak verilir. "Bu veriyi imzala" isteği secure world'e gider, imza geri döner — ham anahtar bitleri hiçbir zaman Linux belleğine düşmez.</p>
-<div class="manpage src-aosp"><div class="ref">trusty · delegation</div><p class="orig">Software running on the main processor delegates any operations that require use of secret data to the TEE processor.</p><p>Sır gerektiren her işlem secure world'e devredilir (delegation). Normal world yalnızca "yap" der ve sonucu alır; sırrın kendisini hiç tutmaz.</p></div>
-
-<h3>5. Hardware root of trust ve ayrı güvenlik yonggaları</h3>
-<p>TrustZone yazılımsal izolasyonun donanıma dayanmasını sağlar, ama güvenin bir başlangıç noktası olmalı: hardware root of trust. Bu genelde yonga içine kalıcı olarak yazılmış (fused) bir anahtardır ve boot zincirinin ilk halkasını imzalar (Verified Boot buna dayanır). Bazı cihazlar bir adım daha ileri gider: TrustZone'dan da ayrı, fiziksel olarak bağımsız bir güvenlik yongası kullanır — Google'ın Titan M'i, Qualcomm'un SPU'su gibi. Ana CPU tamamen ele geçirilse bile bu ayrı silikon kendi sırlarını korur; StrongBox Keymaster bu ayrı yonga üstünde çalışır.</p>
+<h3>2. İstisna seviyeleri: EL3 monitör, Secure EL1 TEE OS, Secure EL0 TA</h3>
+<p>Secure world yassı (flat) değildir; ARM64'ün <strong>exception level</strong> (istisna/ayrıcalık seviyesi) merdiveni secure tarafta da geçerlidir. Her dünyanın kendi EL0/EL1'i vardır, EL3 ise ikisinin üstünde durur ve geçişi yönetir. EL seviyelerinin genel resmi için [[macos-arm64]]; burada secure/normal karşıtlığına bakıyoruz:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">EL3 · secure monitor</span><span class="nm">dünya geçişinin sahibi</span></div>
+  <div class="bitcell k"><span class="r">S-EL1 · secure</span><span class="nm">TEE OS (Trusty, QSEE…)</span></div>
+  <div class="bitcell k"><span class="r">S-EL0 · secure</span><span class="nm">Trusted App (TA)</span></div>
+  <div class="bitcell"><span class="r">EL1 · normal</span><span class="nm">Android/Linux çekirdeği</span></div>
+  <div class="bitcell wide"><span class="r">EL0 · normal</span><span class="nm">Android uygulamaları</span></div>
+  <span class="legend">Dört seviye iki dünyaya dağılır. EL3 en ayrıcalıklı katmandır ve NS bitini o çevirir. Secure EL1/EL0, normal EL1/EL0'ın aynası ama ayrı dünyada.</span>
+</div>
 <div class="deflist">
-<div><dt>TEE (TrustZone)</dt><dd>Ana CPU içinde secure world. Keymaster/Gatekeeper burada; hızlı ama ana işlemciyle aynı silikonda.</dd></div>
-<div><dt>StrongBox</dt><dd>Ayrı, sertifikalı güvenlik yongası (Titan M, SPU). Fiziksel saldırılara karşı daha dayanıklı.</dd></div>
-<div><dt>root of trust</dt><dd>Yongaya kalıcı yazılmış anahtar; tüm güven zincirinin başladığı değiştirilemez nokta.</dd></div>
+<div><dt>EL3 — secure monitor</dt><dd>En ayrıcalıklı katman. İki dünya arasındaki <em>tek</em> geçiş kapısı; <code>SCR_EL3.NS</code>'yi çevirir, bağlamı kaydedip geri yükler. Pratikte burada ARM Trusted Firmware (TF-A) gibi bir EL3 çalışma-zamanı (runtime firmware) koşar.</dd></div>
+<div><dt>Secure EL1 — TEE OS</dt><dd>Küçük, güvenilir işletim sistemi (Trusty kernel, QSEE, Kinibi, TEEGRIS). Kendi sayfa tablolarını ve zamanlayıcısını yönetir, TA'ları çalıştırır. Normal world'ün EL1'indeki Linux çekirdeğinin secure karşılığı.</dd></div>
+<div><dt>Secure EL0 — Trusted App</dt><dd>Güvenli uygulamalar burada, <em>ayrıcalıksız</em> (unprivileged) koşar — tıpkı normal world'de uygulamaların EL0'da koşması gibi. Bir TA, TEE OS'u (S-EL1) doğrudan ele geçiremez; aralarında bir ayrıcalık sınırı vardır.</dd></div>
 </div>
-<p>Bu katmanlar birlikte, parmak izi doğrulamanın, kilit ekranı parolasının ve ödeme anahtarlarının — Android çökse veya root edilse bile — korunmasını sağlar.</p>`
+<p>Bu katmanlı yapı ofansif açıdan kritiktir: normal world tümüyle ele geçse bile saldırgan hâlâ EL3 kapısının dışındadır; bir S-EL0 TA'sı düşse bile S-EL1 TEE OS'u ve EL3 monitör ayakta kalabilir. Her sınır ayrı bir çitle donanımda zorlanır.</p>
+
+<h3>3. SMC ve dünya geçişi: tek köprünün mekaniği</h3>
+<p>Normal world bir güvenli işleme ihtiyaç duyduğunda (örneğin "şu veriyi anahtarla imzala") doğrudan secure world'e atlayamaz. Bunun yerine bir <code>SMC</code> (<strong>Secure Monitor Call</strong>) komutu çalıştırır. SMC bir tuzaktır (trap): CPU'yu anında EL3'teki secure monitör'e sokar. Kavramsal olarak Linux'taki <code>svc</code> (syscall) komutunun bir üst katmandaki akrabasıdır — ama EL0→EL1 değil, bir dünyadan diğerine geçirir.</p>
+<p>Monitörün dünya geçişinde yaptıkları (world switch):</p>
+<ul>
+<li><strong>Bağlam kaydı:</strong> Normal world'ün genel register'ları, stack pointer'ı ve durum register'ları (bazıları donanımca "banked" tutulur, bazılarını monitör elle kaydeder) güvenli bir yere alınır.</li>
+<li><strong>NS bitini çevir:</strong> Monitör <code>SCR_EL3.NS</code>'yi 0 yapar; artık sonraki tüm bellek erişimleri "secure" damgalı çıkar.</li>
+<li><strong>Secure bağlamı yükle:</strong> TEE OS'un durumu geri yüklenir ve kontrol <code>eret</code> ile Secure EL1'e verilir. İş bitince aynı yol tersine işler (<code>ERET → normal world</code>).</li>
+</ul>
+<p>Hangi işin istendiği, SMC'nin bir <strong>fonksiyon tanıtıcısıyla</strong> (function identifier, <code>w0</code> register'ında) belirtilir. ARM bunu standartlaştırmıştır: <strong>SMC Calling Convention (SMCCC)</strong>. Tanıtıcının üst bitleri çağrının türünü kodlar — 32/64-bit mi, "hızlı" (fast, hemen dönen) mi yoksa "yielding" (uzun sürüp bölünebilen) mi, ve hangi hizmet aralığına (ARM mimarisi, SiP = silikon üreticisi, Trusted OS…) ait olduğu. Argümanlar kalan register'larda, büyük tamponlar ise paylaşımlı bellekte (§7) taşınır.</p>
+<div class="manpage src-spec"><div class="ref">ARM · SMC Calling Convention (DEN 0028)</div><p>SMCCC, <code>SMC</code> (ve <code>HVC</code>) çağrıları için bir fonksiyon tanıtıcısı düzeni tanımlar: <code>w0</code>'daki tanıtıcının bit 31'i hızlı/yielding çağrı türünü, bit 30'u 32/64-bit kuralını, alt alanlar ise hizmet sahibini (ARM arch, CPU, SiP, OEM, Standard Secure/Trusted OS) seçer. Böylece farklı EL3 firmware ve TEE'ler aynı çağrı sözleşmesinde buluşur. (Türkçe özet; birincil kaynak ARM DEN 0028'dir.)</p></div>
+
+<h3>4. TEE OS gerçeklemeleri: Trusty, QSEE, Kinibi, TEEGRIS, OP-TEE</h3>
+<p>Secure EL1'de koşan küçük işletim sistemine TEE OS (ya da Trusted OS) denir. TrustZone donanımı aynıdır ama üstüne kurulan yazılım yongaya/üreticiye göre değişir:</p>
+<div class="deflist">
+<div><dt>Trusty</dt><dd>Google'ın açık kaynaklı TEE OS'u (AOSP'nin parçası); Pixel'de ve bazı cihazlarda kullanılır. Küçük Little-Kernel türevi bir çekirdek üstünde TA'ları izole process'ler olarak koşturur. ARM'de TrustZone, x86'da ise sanallaştırmayla çalışabilir.</dd></div>
+<div><dt>QSEE / QTEE</dt><dd>Qualcomm'un TEE'si (Qualcomm Secure Execution Environment); Snapdragon'lu cihazların çoğunda bulunur. Normal world tarafı <code>qseecom</code> sürücüsüyle konuşur.</dd></div>
+<div><dt>Kinibi</dt><dd>Trustonic'in TEE'si; geçmişte birçok Samsung Exynos cihazında (ve başka üreticilerde) kullanıldı.</dd></div>
+<div><dt>TEEGRIS</dt><dd>Samsung'un kendi geliştirdiği, daha yeni TEE OS'u; Kinibi'nin yerini alan Exynos tabanlı Galaxy'lerde görülür.</dd></div>
+<div><dt>OP-TEE</dt><dd>Linaro öncülüğünde açık kaynak referans TEE'si; GlobalPlatform API'lerini uygular, OP-TEE + TF-A ikilisi standart bir referans yığınıdır. Linux'taki genel TEE alt sistemiyle (<code>/dev/tee*</code>) konuşur.</dd></div>
+</div>
+<div class="manpage src-aosp"><div class="ref">trusty · overview</div><p class="orig">On ARM systems, Trusty uses ARM's TrustZone to virtualize the main processor and create a secure TEE.</p><p>ARM'de secure world ayrı bir yonga değildir — aynı ana işlemci, TrustZone ile sanallaştırılıp ikiye bölünür. Trusty bu secure world'de koşan TEE OS'tur; böylece pahalı bir ikinci CPU olmadan donanım izolasyonu sağlanır.</p></div>
+
+<h3>5. Trusted application'lar: KeyMint, Gatekeeper, Weaver, DRM, biyometri</h3>
+<p>TEE OS'un üstünde çalışan güvenli uygulamalara <strong>trusted application</strong> (TA) denir. Android'in donanım-destekli güvenlik güvencelerinin çoğu aslında birer TA'dır:</p>
+<div class="deflist">
+<div><dt>KeyMint / Keymaster</dt><dd>Keystore'un güvenli dünya tarafı: anahtar üretir, saklar (sarmalı blob olarak), imzalar/şifreler ve anahtar yetkilerini (purpose, auth-bound, rollback) donanımda zorlar. Ayrıntı: [[android-crypto]].</dd></div>
+<div><dt>Gatekeeper</dt><dd>Kilit ekranı parolasını/PIN'ini secure world'de doğrular ve yanlış denemelere artan gecikme (throttling) dayatır — çalınan cihazda kaba kuvveti kırar. [[android-crypto]].</dd></div>
+<div><dt>Weaver</dt><dd>Bazı cihazlarda deneme sayacını ve bir sırrı ayrı, kurcalamaya-dirençli bir elemanda tutarak Gatekeeper'ı güçlendirir (anti-replay/entropi).</dd></div>
+<div><dt>Widevine (DRM)</dt><dd>Korumalı video oynatımında içerik anahtarlarını secure world'de tutar; en yüksek güvenlik seviyesinde (L1) çözme ve çerçeve işleme güvenli yoldan geçer, çözülmüş içerik normal world'e açık düşmez.</dd></div>
+<div><dt>Biyometrik eşleştirici (matcher)</dt><dd>Parmak izi/yüz şablonları secure world'de saklanır ve eşleştirme orada yapılır; normal world yalnızca "eşleşti/eşleşmedi" kararını alır. Kavram olarak SEP'teki SBIO ile aynı: [[macos-sep]].</dd></div>
+</div>
+<p>Donanım kökünün uzaktan kanıtlanması (bir anahtarın gerçekten TEE'de üretildiğini sunucuya ispatlamak) <strong>key attestation</strong> ile yapılır ve bu da TEE'ye dayanır: [[android-attestation]]. TA'ların kendisi de birbirinden izole çalışır:</p>
+<div class="manpage src-aosp"><div class="ref">trusty · isolation</div><p class="orig">At run time, Trusty apps run as isolated processes in unprivileged mode under the Trusty kernel.</p><p>TA'lar secure world içinde bile ayrıcalıksız (unprivileged) ve izole process'ler olarak koşar. Yani bir TA'nın ele geçirilmesi, otomatik olarak tüm secure world'ün (TEE OS'un) ele geçirilmesi anlamına gelmez — TA ile TEE OS arasında bir ayrıcalık sınırı vardır.</p></div>
+<div class="manpage src-aosp"><div class="ref">trusty · third-party</div><p class="orig">Third-party app development isn't supported in Trusty.</p><p>Secure world'e üçüncü taraf uygulama kabul edilmez; saldırı yüzeyini küçük tutmak için yalnızca üreticinin imzaladığı TA'lar yüklenir. Bu, "ne kadar az kod, o kadar az açık" ilkesinin doğrudan uygulamasıdır.</p></div>
+
+<h3>6. GlobalPlatform TEE: standart iki API</h3>
+<p>Farklı TEE OS'lar olsa da, uygulama ve TA yazarları her yonga için sıfırdan başlamak istemez. <strong>GlobalPlatform</strong>, TEE için iki standart arayüz tanımlar; OP-TEE ve çoğu ticari TEE bunları uygular:</p>
+<div class="deflist">
+<div><dt>TEE Client API (normal world)</dt><dd>Normal world'deki istemci kodunun TEE ile konuşma biçimi: bir TEE bağlamı aç (<code>TEEC_InitializeContext</code>), bir TA'ya oturum aç (<code>TEEC_OpenSession</code>), komut çağır (<code>TEEC_InvokeCommand</code>). Parametreler ve paylaşımlı bellek bu API üzerinden geçer.</dd></div>
+<div><dt>TEE Internal Core API (TA tarafı)</dt><dd>TA'nın secure world içinde kullandığı hizmetler: kriptografi, güvenli depolama (secure storage), zaman, rastgelelik. TA bu API'yle yazılır; altındaki donanım değişse de TA kodu taşınabilir kalır.</dd></div>
+</div>
+<p>İki uçlu bu tasarım, §3'teki SMC mekaniğinin üstüne oturan bir soyutlamadır: istemci "komut çağır" der, altta bu bir SMC'ye ve dünya geçişine dönüşür; TA ise "bu tamponu şifrele" der, altta donanım kripto motorunu kullanır.</p>
+<div class="manpage src-docs"><div class="ref">GlobalPlatform · TEE System Architecture</div><p>GlobalPlatform TEE spesifikasyonları, normal world istemcisi için <em>TEE Client API</em>'yi ve TA'lar için <em>TEE Internal Core API</em>'yi tanımlar; amaç, farklı TEE gerçeklemeleri arasında taşınabilir bir güvenli-uygulama modeli sağlamaktır. Normal world ile TEE arasındaki istek/yanıt ve paylaşımlı bellek alışverişi bu API'lerle soyutlanır. (Türkçe özet; birincil kaynak GlobalPlatform belgeleridir.)</p></div>
+
+<h3>7. Paylaşımlı bellek ve world-switch: büyük tamponları güvenle taşımak</h3>
+<p>Bir SMC yalnızca birkaç register taşıyabilir. Peki "şu 2 KB'lık veriyi imzala" gibi bir istekte veri nasıl geçer? Yanıt: <strong>paylaşımlı bellek</strong> (shared memory). Normal world, <em>non-secure</em> bir bellek bölgesi ayırır ve bu bölgenin fiziksel adresini SMC ile secure world'e bildirir. Secure world bu non-secure belleğe erişebilir (asimetri: §10), veriyi oradan okur, sonucu oraya yazar.</p>
+<p>Bu tasarımın ince bir güvenlik sonucu vardır: paylaşımlı tampon normal world'ün belleğindedir, yani <em>TA iş yaparken bile normal world onu değiştirebilir</em>. Dikkatli bir TA, kritik değerleri paylaşımlı bellekten kendi secure belleğine <em>kopyalar</em> ve orada doğrular — aksi hâlde bir <strong>double-fetch / TOCTOU</strong> (time-of-check-to-time-of-use) açığı doğar: TA değeri bir kez okuyup kontrol eder, ikinci okuyuşta normal world değeri değiştirmiştir. Aynı şekilde TA, normal world'den gelen bir işaretçiyi (pointer) körü körüne izlememeli; o işaretçinin secure belleği göstermediğini doğrulamalıdır (§10).</p>
+
+<h3>8. Secure storage ve RPMB: TEE'nin kalıcı ama güvenli hafızası</h3>
+<p>TEE'nin kendine ait büyük, kalıcı bir diski yoktur; verisini normal world'ün dosya sistemine yazmak zorundadır. O hâlde iki sorun var: gizlilik ve <strong>geri-alma (rollback)</strong>. Gizlilik kolay: TEE, veriyi donanım köküne bağlı bir anahtarla şifreleyip kimliğini doğrulayarak (authenticated encryption) normal world'e verir; normal world blob'u saklar ama okuyamaz/değiştiremez. Zor olan rollback: saldırgan, eski bir şifreli blob'un kopyasını saklayıp sonra geri koyabilir ("deneme sayacını 0'a geri sar" gibi).</p>
+<p>Bu yüzden anti-rollback için monotonik (yalnızca artan) bir sayaç gerekir ve o sayaç normal world'ün kurcalayamayacağı bir yerde durmalıdır. Donanım çözümü <strong>RPMB</strong>'dir: <strong>Replay Protected Memory Block</strong>, eMMC/UFS depolama yongasının içinde özel bir bölümdür. RPMB'ye yazmak, yalnızca secure world'ün bildiği bir anahtarla kimliği doğrulanmış (authenticated) bir işlem gerektirir ve donanım bir yazma sayacı tutar; böylece normal world ne RPMB'yi taklit edebilir ne de eski bir durumu geri oynatabilir. TEE, kritik sayaç/durumunu buraya bağlayarak replay saldırılarını kapatır.</p>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals (Cilt III, paraphrase)</div><p>Levin, TEE'nin kalıcı depolama için normal world'e bağımlı olduğunu ama bunu güvenli-depolama (secure storage) katmanıyla — veriyi donanım anahtarıyla şifreleyip, anti-rollback için RPMB gibi replay-korumalı bir depoya bağlayarak — kapattığını tarif eder. Böylece disk fiziksel olarak sökülse veya bir blob geri oynatılsa bile sır ne okunur ne de eski durumu yeniden kullandırılır. (Türkçe özet; kitabın metni birebir aktarılmamıştır, ayrıntı cihaza göre değişir.)</p></div>
+
+<h3>9. StrongBox vs TrustZone: aynı silikon mu, ayrı yonga mı?</h3>
+<p>TrustZone güçlüdür ama bir sınırı vardır: secure world, ana SoC'un silikonunu ve DRAM'ini normal world'le <em>paylaşır</em>. Bu, bazı fiziksel ve yan-kanal (side-channel) saldırılarına kavramsal olarak açık bırakır. En kritik sırlar için Android, bir adım öteye gider: <strong>StrongBox</strong> — ana işlemciden fiziksel olarak ayrı, kurcalamaya-dirençli ayrı bir güvenlik yongası (discrete secure element), örneğin Pixel'deki Titan M ya da Qualcomm'un SPU'su.</p>
+<div class="duo">
+  <div class="col"><h5>TEE / TrustZone (TRUSTED_ENVIRONMENT)</h5><ul>
+    <li>Ana SoC içinde "secure world" (aynı silikon)</li>
+    <li>SMC ile normal dünyadan ayrılır; NS biti sınırı</li>
+    <li>Hızlı; ana CPU'nun gücünü kullanır</li>
+    <li>Fiziksel/yan-kanal yüzeyi AP ile paylaşımlı</li>
+  </ul></div>
+  <div class="col mach"><h5>StrongBox (secure element)</h5><ul>
+    <li>Fiziksel olarak ayrı yonga (ör. Titan M)</li>
+    <li>Kendi CPU'su, güvenli deposu, donanım RNG'si</li>
+    <li>Kurcalamaya ve yan-kanala dirençli</li>
+    <li>Daha yavaş; kısıtlı algoritma kümesi</li>
+  </ul></div>
+</div>
+<p class="duo-link">ikisi de amaç olarak "sırrı ana işlemciden ayır" der; fark, ayrımın aynı silikonda (zaman/bölge paylaşımlı) mı yoksa ayrı yongada (fiziksel) mı olduğudur</p>
+<p>Bu ayrım, Apple'ın <strong>Secure Enclave</strong>'iyle doğrudan aynı felsefeyi paylaşır — SEP de ayrı bir fiziksel çekirdektir ve StrongBox onun Android dünyasındaki en yakın karşılığıdır: [[macos-sep]]. İlginç bir karşıtlık: Apple en kritik sırları <em>her zaman</em> ayrı çekirdekte (SEP) tutarken, Android'in temeli paylaşımlı-silikon TrustZone'dur ve StrongBox isteğe/cihaza bağlı bir üst katmandır. En kritik sayaç/kök sırların ayrı yongaya taşınması tartışması [[android-crypto]]'da StrongBox başlığıyla sürer.</p>
+
+<h3>10. Güven asimetrisi ve saldırı yüzeyi (kavramsal · savunma)</h3>
+<p>TrustZone'un güvenlik modeli <strong>asimetriktir</strong> ve bunu anlamak modelin hem gücünü hem riskini açıklar: <em>secure world, normal world'ün belleğini okuyabilir; normal world ise secure world'ü hiç göremez.</em> Bu, paylaşımlı bellek (§7) için gereklidir ama secure world'e muazzam bir güç/sorumluluk yükler — secure dünya hata yaparsa, tüm cihazın güvencesi çöker.</p>
+<p>Normal world'ün secure dünyaya açılan kapısı, çekirdekteki <strong>TEE sürücüsüdür</strong>: Linux'un genel TEE alt sistemi <code>/dev/tee0</code> (istemci) ve <code>/dev/teepriv0</code> (ayrıcalıklı) uçlarını sunar (OP-TEE), Qualcomm <code>qseecom</code> kullanır, Trusty ise <code>/dev/trusty-ipc-dev0</code> gibi uçlar açar. Bu sürücü, TEE Client API çağrılarını SMC'lere çevirir. Saldırgan açısından bakıldığında hedef artık koca Android değil, bu dar arayüz ve onun ardındaki secure dünya kodudur.</p>
+<p>Burada güvenli dünyanın tarihsel zafiyet sınıfları (hepsi <em>kavramsal/savunma</em> çerçevesinde) önem kazanır:</p>
+<ul>
+<li><strong>TA girdi doğrulama hataları:</strong> Bir TA, normal world'den gelen tamponları işler; bellek güvenliği hatası (buffer overflow vb.) olan bir TA, S-EL0'da kod çalıştırılmasına yol açabilir. Küçük kod tabanı bu yüzden kritiktir.</li>
+<li><strong>İşaretçi/adres doğrulama ve TOCTOU:</strong> Normal world'den gelen bir işaretçiyi doğrulamadan izlemek ya da paylaşımlı belleği iki kez okumak (§7), secure belleğe yazma ya da denetimi atlatma riskidir.</li>
+<li><strong>Ayrıcalık yükseltme zinciri:</strong> Historik olarak bazı TEE'lerde savunma katmanları (ASLR, stack canary) normal world'e göre zayıftı. Bir S-EL0 TA'sından S-EL1 TEE OS'a, oradan EL3'e tırmanan bir zincir — nadir ama var — <em>tüm</em> donanım güvencelerini (anahtarlar, biyometri, DRM, hatta Verified Boot) çökertebilir.</li>
+</ul>
+<p>Bu yüzden TEE açıkları nadir ama çok değerlidir: tek bir TA hatası, normal world'ün tüm sertleştirmesini ([[offensive-mitigations]]) anlamsız kılabilir çünkü sır zaten secure dünyadadır. Savunma stratejisi nettir: secure dünyayı olabildiğince küçük tutmak, TA'ları izole etmek (§5), en kritik sırları ayrı yongaya taşımak (§9) ve güven zincirini değiştirilemez bir <strong>hardware root of trust</strong>'a bağlamak — ki bu kök, önyükleme güvenliğinin (Verified Boot) de temelidir: [[android-boot]]. Root bir cihazda çekirdeği ele geçirse bile TEE'deki sırlara neden ulaşamadığının çerçevesi: [[android-rooting]].</p>`
   },
 
   underHood: {
-    heading: 'Bileşenler: hangi dünyada, ne iş yapar',
-    html: '<p class="prose">TrustZone bir donanım özelliğidir; üstüne kurulan yazılım yığını yongaya göre değişir ama roller aynıdır:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Bileşen</th><th>Dünya</th><th>Görevi</th></tr></thead><tbody>' +
-      '<tr><td><b>Android + uygulamalar</b></td><td>Normal</td><td>Her şeyi yapar ama sırlara doğrudan erişemez; TEE\'den hizmet ister</td></tr>' +
-      '<tr><td><b>keymaster / Gatekeeper HAL</b></td><td>Normal</td><td>İsteği SMC ile güvenli dünyaya köprüler</td></tr>' +
-      '<tr><td><b>Güvenli monitör (secure monitor)</b></td><td>EL3</td><td>İki dünya arasındaki tek geçiş; bağlam değiştirir, dünya bitini çevirir</td></tr>' +
-      '<tr><td><b>TEE OS (QSEE, Trusty, TEEGRIS)</b></td><td>Güvenli</td><td>Küçük işletim sistemi; güvenilir uygulamaları (TA) çalıştırır</td></tr>' +
-      '<tr><td><b>Trusted application (TA)</b></td><td>Güvenli</td><td>Anahtar işlemleri, parmak izi eşleştirme, DRM — sırrın kullanıldığı yer</td></tr>' +
-      '<tr><td><b>Donanım güvenlik modülü (Titan M, SPU)</b></td><td>Ayrı yonga</td><td>TrustZone\'dan da ayrı; kök anahtarları ve sayaçları fiziksel olarak izole tutar</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Bazı cihazlar bir adım daha atar: Google\'ın <strong>Titan M</strong>\'i veya Qualcomm\'un SPU\'su, TrustZone\'un da dışında, tamamen ayrı bir güvenlik yongasıdır (discrete secure element). En kritik sırlar (kilit ekranı deneme sayacı, kök anahtarlar) oraya konur; böylece ana işlemci tümüyle çökse bile fiziksel olarak korunurlar.</p>' +
-      '<p class="prose">Saldırgan açısından bu, saldırı yüzeyini daraltır: artık hedef koca Android değil, güvenli dünyadaki küçük TEE kodu ve SMC arayüzüdür. Bu yüzden TEE zafiyetleri (Cilt III\'ün konusu) nadir ama çok değerlidir — tek bir TEE açığı tüm donanım güvencelerini çökertebilir.</p>'
+    heading: 'Bir anahtar işlemi: normal world → SMC → secure world TA',
+    html: '<p class="prose">Lab iki dünyayı üstten gösterdi. Burada aynı yolu <em>istisna seviyeleri ve sürücü katmanları</em> düzeyinde izleyelim: bir uygulama donanım-destekli anahtarıyla imza istediğinde istek, normal world EL0\'dan başlayıp SMC ile EL3 monitöre, oradan Secure EL1 TEE OS\'a ve Secure EL0\'daki TA\'ya iner; yalnızca sonuç geri döner. (Bileşen/uç adları yongaya göre değişir; akış temsilîdir.)</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">uygulama → AndroidKeyStore</span><span class="where">normal world · EL0</span><p>Uygulama bir anahtar <em>tanıtıcısıyla</em> (handle) "bununla imzala" der; elinde ham anahtar yoktur. İstek <code>keystore2</code> sistem servisine (Binder/AIDL) gider, o da KeyMint HAL\'ına iletir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">TEE sürücüsü</span><span class="where">normal world · EL1 (Linux)</span><p>İstek çekirdekteki TEE sürücüsüne ulaşır — OP-TEE\'de <code>/dev/tee0</code>/<code>/dev/teepriv0</code>, Qualcomm\'da <code>qseecom</code>, Trusty\'de <code>trusty-ipc</code>. Sürücü, TEE Client API çağrısını bir SMC\'ye hazırlar: sarmalı key blob ve veri için non-secure paylaşımlı bellek ayrılır, fiziksel adresi register\'a konur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SMC #&lt;func-id&gt;</span><span class="where">EL1 → EL3</span><p>Sürücü <code>SMC</code> komutunu çalıştırır. CPU anında EL3\'e tuzaklanır; SMCCC fonksiyon tanıtıcısı (<code>w0</code>) hangi hizmetin/Trusted OS\'un istendiğini söyler. Bu, iki dünya arasındaki tek kapıdır.</p></div></li>' +
+      '<li class="boundary"><div>dünya sınırı · normal world → secure world</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">secure monitor (dispatch)</span><span class="where">EL3 · TF-A vb.</span><p>Monitör normal world bağlamını kaydeder, <code>SCR_EL3.NS</code>\'yi 0 yapar (artık erişimler "secure" damgalı) ve çağrıyı ilgili Trusted OS\'a yönlendirir. <code>eret</code> ile kontrol Secure EL1\'e geçer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">TEE OS (Trusty / QSEE…)</span><span class="where">secure world · S-EL1</span><p>TEE OS\'un çekirdeği, fonksiyon tanıtıcısına ve oturuma bakarak isteği doğru TA\'ya (burada KeyMint) ulaştırır. TA\'yı ayrıcalıksız bir bağlamda (S-EL0) zamanlar; paylaşımlı belleğin konumunu TA\'ya iletir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">KeyMint TA</span><span class="where">secure world · S-EL0</span><p>TA, paylaşımlı bellekten gelen veriyi önce <em>kendi</em> secure belleğine kopyalayıp doğrular (TOCTOU\'ya karşı). Sarmalı blob\'u donanım köküne bağlı anahtarla açar (unwrap), anahtar yetkilerini (purpose, auth-bound) denetler, ham anahtarla veriyi imzalar. Ham anahtar bu sınırın içinde doğar ve kalır.</p></div></li>' +
+      '<li class="boundary"><div>yalnızca sonuç · secure world → normal world (ERET)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">imza geri döner</span><span class="where">normal world · EL0</span><p>TA sonucu paylaşımlı belleğe yazar; monitör NS bitini geri çevirir, Android bağlamını yükler. keystore2 üzerinden uygulamaya yalnızca <strong>imza</strong> ulaşır — ham anahtar bir an bile normal world\'e düşmedi.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Özet: her güvenli işlem aynı makineden geçer — EL0\'daki uygulama, EL1\'deki TEE sürücüsü, EL3\'teki monitör ve secure dünyadaki TEE OS + TA. İstisna seviyeleri ([[macos-arm64]]) iki dünyayı katmanlar, NS biti erişimi donanımda zorlar, SMC tek köprüyü kurar. Bu iskelet FBE sınıf anahtarları, Gatekeeper parola doğrulaması ve DRM için de aynıdır; değişen yalnızca çağrılan TA\'dır: [[android-crypto]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Donanım destekli anahtar var mı?', p: 'Android\'de bir anahtarın TEE ya da StrongBox (ayrı yonga) tarafından mı korunduğu KeyInfo.isInsideSecureHardware() ile anlaşılır. Keystore anahtarlarının attestation\'ı donanım kökünü kanıtlar.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell cmd keystore list', pre: '<span class="c">$</span> adb shell dumpsys | grep -i keymaster\n<span class="c"># keymaster TA sürümü, güvenlik seviyesi:</span>\n<span class="c"># SecurityLevel: TRUSTED_ENVIRONMENT (TEE) veya STRONGBOX (ayrı yonga)</span>' }] },
-      { h3: '2. TEE arayüzünü yokla', p: 'Normal dünyada TEE\'ye giden sürücü uç noktalarını görebilirsin (cihaza göre değişir). İçeriği değil, yalnızca varlığını.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell ls -l /dev | grep -iE "tzic|qseecom|tee|trusty"', pre: '<span class="c">$</span> adb shell ls /dev | grep -iE "tzic|qseecom|tee|trusty"\n<span class="c"># örn: qseecom (Qualcomm), tee0/teepriv0 (OP-TEE), trusty-ipc-dev0</span>\n<span class="c"># bunlar normal dünyanın güvenli dünyaya açılan kapılarıdır</span>' }] }
+      { h3: '1. TEE arayüzünü yokla: normal dünyanın kapıları', p: 'Normal dünyada secure dünyaya giden sürücü uç noktalarını (TEE sürücüsü) görebilirsin. İçeriği değil, yalnızca varlığını; hangi uç görünürse altında o TEE yığını vardır. Uçlar cihaza/yongaya göre değişir; çoğu root veya ayrıcalık ister.',
+        shells: [{ label: 'adb · cihazda (labelli · uçlar cihaza göre değişir)', copy: 'adb shell ls -l /dev | grep -iE "tee|trusty|qseecom|tzic|spcom"', pre: '<span class="c">$</span> adb shell ls -l /dev | grep -iE "tee|trusty|qseecom|tzic|spcom"\n<span class="c"># olası uçlar (hepsi aynı anda olmaz):</span>\n<span class="c">#   tee0, teepriv0          → OP-TEE (genel Linux TEE alt sistemi)</span>\n<span class="c">#   qseecom                 → Qualcomm QSEE</span>\n<span class="c">#   trusty-ipc-dev0         → Google Trusty</span>\n<span class="c">#   spcom / spss            → Qualcomm SPU (ayrı güvenlik yongası)</span>\n<span class="c"># bunlar normal dünyanın güvenli dünyaya açılan SMC kapılarıdır</span>' }] },
+      { h3: '2. Önyükleme günlüğünde TEE izi (root)', p: 'Çekirdek, açılışta TEE sürücüsünü başlatırken günlüğe (dmesg) iz bırakır: OP-TEE sürüm satırı, Trusty IPC, qseecom başlatma. Bu, hangi TEE OS\'un yüklü olduğuna dair kaba bir ipucudur. dmesg çoğu cihazda root gerektirir.',
+        shells: [{ label: 'adb · root gerekli (labelli · çıktı cihaza göre değişir)', copy: 'adb shell su -c "dmesg | grep -iE \'optee|trusty|qseecom|tzic|tz_log|secure os\'"', pre: '<span class="c">$</span> adb shell su -c "dmesg | grep -iE \'optee|trusty|qseecom\'"\n<span class="c"># temsilî satırlar (cihaza göre değişir):</span>\noptee: probing for conduit method\noptee: revision 3.x (…)\noptee: initialized driver\n<span class="c"># ya da: trusty-ipc …  /  qseecom: qseecom_init …</span>' }] },
+      { h3: '3. Donanım destekli anahtarın güvenlik seviyesi', p: 'Bir Keystore anahtarının TRUSTED_ENVIRONMENT (TEE) mi yoksa STRONGBOX (ayrı yonga) mi olduğu, anahtarın normal bellekten ne kadar uzak olduğunu söyler. API tarafında KeyInfo.getSecurityLevel()/isInsideSecureHardware() ile; cihazda keystore2 dumpsys çıktısı sınırlıdır.',
+        shells: [{ label: 'adb · not: keystore2\'de çıktı sınırlı (labelli · kavramsal)', copy: 'adb shell getprop | grep -iE "keymint|keymaster|ro.hardware.keystore"', pre: '<span class="c">$</span> adb shell getprop | grep -iE "keymint|keymaster|keystore"\n<span class="c"># örn. ro.hardware.keystore → TEE sağlayıcısına ipucu</span>\n<span class="c"># anahtarın gerçek seviyesi API\'de görünür:</span>\n<span class="c">#   SecurityLevel.TRUSTED_ENVIRONMENT → TEE (secure world, aynı SoC)</span>\n<span class="c">#   SecurityLevel.STRONGBOX           → ayrı güvenlik yongası (ör. Titan M)</span>' }] },
+      { h3: '4. Bir TEE çağrısı neye benzer? (kavramsal · GlobalPlatform)', p: 'Normal dünya istemcisi secure dünyayı GlobalPlatform TEE Client API ile çağırır; bu, altta §3\'teki SMC\'ye ve dünya geçişine dönüşür. Aşağıdaki OP-TEE taslağı cihazda derlemek için değil, istek/yanıt ve paylaşımlı bellek akışını göstermek içindir.',
+        shells: [{ label: 'C · kavramsal (OP-TEE / GlobalPlatform TEE Client API)', copy: 'TEEC_InitializeContext(NULL, &ctx);\nTEEC_OpenSession(&ctx, &sess, &ta_uuid, TEEC_LOGIN_PUBLIC, NULL, &op, NULL);\nTEEC_InvokeCommand(&sess, CMD_SIGN, &op, NULL);  // → SMC → secure world TA\nTEEC_CloseSession(&sess);\nTEEC_FinalizeContext(&ctx);', pre: '<span class="c">// normal dünya istemcisi (kavramsal)</span>\nTEEC_InitializeContext(<span class="y">NULL</span>, &amp;ctx);                 <span class="c">// TEE\'ye bağlan</span>\nTEEC_OpenSession(&amp;ctx, &amp;sess, &amp;ta_uuid, …);        <span class="c">// hedef TA (UUID ile)</span>\n<span class="c">// op.params → paylaşımlı bellek (büyük tampon secure world\'e böyle geçer)</span>\nTEEC_InvokeCommand(&amp;sess, CMD_SIGN, &amp;op, …);        <span class="c">// → SMC → S-EL1 → TA</span>\n<span class="c">// yalnızca SONUÇ döner; ham anahtar secure world\'de kalır</span>\nTEEC_CloseSession(&amp;sess);' }] },
+      { h3: '5. Düşün: neden TEE\'nin içine bakamıyorsun?', p: 'Yukarıdaki deneyler yalnızca TEE\'nin <em>varlığını</em> ve kapısını gösterir, içini değil. Neden? Çünkü gözlemlenemezlik tasarımın amacıdır — tıpkı SEP gibi.',
+        shells: [{ label: 'cevap (kavramsal)', pre: '<span class="c">#</span> secure world belleğini dök → TZASC engeller (NS işlem reddedilir)\n<span class="c">#</span> TA\'nın ham anahtarını oku → anahtar S-EL0/donanım kökü dışına çıkmaz\n<span class="c">#</span> SMC\'yi dinle → yalnızca istek/sonuç geçer, sır geçmez\n<span class="c">#</span> çekirdeği (EL1) ele geçir → yine EL3 kapısının ve NS bitinin dışındasın\n<span class="c">#</span> root bile TEE sırrını çıkaramaz; yalnızca KULLANDIRABILIR → [[android-rooting]]' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'Normal dünya ile güvenli dünya arasındaki geçiş hangi komutla yapılır?', opts: ['syscall', 'SMC (Secure Monitor Call)', 'ioctl'], answer: 'SMC (Secure Monitor Call)',
         ok: 'Doğru. SMC komutu işlemciyi EL3\'teki güvenli monitöre atlatır; iki dünya arasındaki tek kapı budur.', no: 'İpucu: syscall normal dünyada çekirdeğe gider. Dünyalar arası geçiş için özel bir komut var.' },
-      { q: 'Keystore ile imzalarken ham anahtar nerede bulunur?', opts: ['Uygulamanın belleğinde', 'Yalnızca güvenli dünyada', 'logcat\'te'], answer: 'Yalnızca güvenli dünyada',
-        ok: 'Doğru. Normal dünya yalnızca bir tanıtıcı (handle) ve sonucu görür; ham anahtar güvenli dünyadan hiç çıkmaz.', no: 'İpucu: tüm mesele anahtarı Android\'den uzak tutmak. O zaman nerede durur?' },
-      { q: 'Titan M gibi bir donanım güvenlik modülünün TrustZone\'dan farkı nedir?', opts: ['Aynı şeydir', 'Tamamen ayrı, fiziksel olarak izole bir yongadır', 'Sadece yazılımdır'], answer: 'Tamamen ayrı, fiziksel olarak izole bir yongadır',
-        ok: 'Doğru. TrustZone ana işlemci içinde bir ayrımdır; Titan M/SPU ise ayrı bir yongadır (discrete secure element) — ana işlemci çökse bile fiziksel korunur.', no: 'İpucu: TrustZone aynı çipin içinde iki dünyaydı. Titan M nerede duruyor?' }
+      { q: 'Titan M gibi bir donanım güvenlik modülünün (StrongBox) TrustZone\'dan farkı nedir?', opts: ['Aynı şeydir', 'Tamamen ayrı, fiziksel olarak izole bir yongadır', 'Sadece yazılımdır'], answer: 'Tamamen ayrı, fiziksel olarak izole bir yongadır',
+        ok: 'Doğru. TrustZone ana SoC içinde bir ayrımdır (silikon paylaşımlı); StrongBox/Titan M/SPU ise ayrı bir yongadır (discrete secure element) — ana işlemci çökse bile fiziksel korunur. Apple\'ın SEP\'iyle aynı felsefe.', no: 'İpucu: TrustZone aynı çipin içinde iki dünyaydı. Titan M nerede duruyor?' },
+      { q: 'TrustZone\'da Secure EL1 ve EL3 hangi rollere karşılık gelir?', opts: ['EL3 = TEE OS, Secure EL1 = Trusted App', 'EL3 = secure monitor (dünya geçişi), Secure EL1 = TEE OS', 'İkisi de normal dünya uygulamasıdır'], answer: 'EL3 = secure monitor (dünya geçişi), Secure EL1 = TEE OS',
+        ok: 'Doğru. EL3\'teki secure monitör NS bitini çevirip dünya geçişini yönetir; Secure EL1\'de TEE OS (Trusty/QSEE…) koşar, Secure EL0\'da ise Trusted App\'ler. Normal dünyada EL1=Android çekirdeği, EL0=uygulamalar.', no: 'İpucu: en ayrıcalıklı katman (EL3) geçişi yönetir; TEE OS onun bir altında (S-EL1) çalışır.' },
+      { q: 'TrustZone\'un güven modeli neden "asimetrik"tir?', opts: ['Normal dünya secure dünyayı okuyabilir, tersi olmaz', 'Secure dünya normal dünya belleğini okuyabilir, tersi olmaz', 'İki dünya birbirini hiç göremez'], answer: 'Secure dünya normal dünya belleğini okuyabilir, tersi olmaz',
+        ok: 'Doğru. Secure world, paylaşımlı tamponları okumak için normal world belleğine erişebilir; normal world ise secure belleği hiç göremez (TZASC/NS biti engeller). Bu asimetri paylaşımlı bellek için gerekli ama secure dünyaya büyük sorumluluk yükler — bir TA hatası çok değerlidir.', no: 'İpucu: paylaşımlı tampon normal dünyanın belleğindedir; onu kim okuyabilmeli?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 17', title: 'Kimlik doğrulama ve şifreleme', desc: 'Kilit ekranı, Gatekeeper, Keystore ve dosya bazlı şifreleme (FBE) donanım köküne nasıl bağlanır?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt III, Bölüm 2' },
-    { href: 'https://source.android.com/docs/security/features/trusty', text: 'AOSP — Trusty TEE' },
-    { href: 'https://source.android.com/docs/security/features/keystore', text: 'AOSP — Hardware-backed Keystore' },
-    { href: 'https://developer.arm.com/documentation/100935/latest/', text: 'ARM — TrustZone for Cortex-A' }
+    { href: 'https://developer.arm.com/documentation/100935/latest/', text: 'ARM — TrustZone for Cortex-A', note: 'NS biti, secure/normal world, EL3 (birincil)' },
+    { href: 'https://developer.arm.com/documentation/ddi0487/latest', text: 'Arm Architecture Reference Manual (DDI0487)', note: 'exception level\'lar, SMC, güvenlik durumu' },
+    { href: 'https://developer.arm.com/documentation/den0028/latest', text: 'ARM — SMC Calling Convention (DEN0028)', note: 'SMC fonksiyon tanıtıcıları' },
+    { href: 'https://source.android.com/docs/security/features/trusty', text: 'AOSP — Trusty TEE', note: 'TEE OS, TA izolasyonu, delegation' },
+    { href: 'https://source.android.com/docs/security/features/keystore', text: 'AOSP — Hardware-backed Keystore', note: 'KeyMint, güvenlik seviyeleri' },
+    { href: 'https://globalplatform.org/specs-library/tee-system-architecture/', text: 'GlobalPlatform — TEE System Architecture', note: 'TEE Client API / Internal Core API' },
+    { href: 'https://optee.readthedocs.io/', text: 'OP-TEE belgeleri', note: 'referans TEE + Linux TEE sürücüsü (/dev/tee*)' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt III (paraphrase)' }
   ],
   pageTitle: 'TrustZone ve TEE'
 };

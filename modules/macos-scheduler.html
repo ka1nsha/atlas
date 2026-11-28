@@ -25,8 +25,29 @@
 .cpu { border: 1.5px solid var(--ok); background: var(--ok-soft); border-radius: 10px; padding: 9px 11px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
 .cpu b { font-family: var(--f-display); color: var(--ok); } .cpu .q { font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
 .noteline { font-family: var(--f-mono); font-size: 12px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 2px; }
+/* derinlemesine: öncelik bandı şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* Apple Silicon P-core / E-core cluster görseli */
+.clusters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
+@media (max-width: 560px) { .clusters { grid-template-columns: 1fr; } }
+.cl { border: 1.5px solid var(--line); border-radius: 10px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.cl.p { border-color: var(--bad); background: var(--bad-soft); }
+.cl.e { border-color: var(--ok); background: var(--ok-soft); }
+.cl h5 { margin: 0 0 6px; font-family: var(--f-display); font-size: 14px; }
+.cl.p h5 { color: var(--bad); } .cl.e h5 { color: var(--ok); }
+.cl .cores { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.cl .core { font-family: var(--f-mono); font-size: 11px; padding: 3px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--sunk); }
+.cl p { margin: 0; font-size: 12.5px; color: var(--muted); }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -35,7 +56,7 @@ var MODULE = {
   eyebrow: 'Modül 11 · macOS / iOS · Mach zamanlayıcı',
   titleHTML: 'Mach <code>zamanlayıcı</code>: öncelik bantları',
   lede: 'XNU\'da zamanlama birimi task değil thread\'dir. Mach zamanlayıcı (scheduler), çalışmaya hazır thread\'leri önceliklerine göre bantlara (priority bands) yerleştirir ve her an en yüksek öncelikli hazır thread\'i seçer. GCD\'nin QoS sınıfları da burada bir önceliğe eşlenir. Linux\'un EEVDF\'iyle temel farkını adım adım göreceksin.',
-  meta: ['~18 dk', 'ön koşul: thread kavramı', 'bağlam: XNU'],
+  meta: ['~32 dk', 'ön koşul: thread kavramı', 'bağlam: Mach / XNU', 'derinlik: Apple + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'Mach\'ta bir <strong>task</strong> yalnızca kaynakların (bellek, port) kabıdır; işi yapan ve zamanlanan birim <strong>thread\'dir</strong>. Her thread\'in bir <strong>önceliği (priority, 0–127)</strong> vardır ve çalışmaya hazır thread\'ler önceliklerine göre <strong>bantlara (priority bands)</strong> ayrılmış çalıştırılabilir kuyrukta (run queue) bekler.',
@@ -126,61 +147,159 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: Mach thread'leri nasıl zamanlar?",
-    html: `<p class="lead">Mach scheduler, Linux'tan iki temel noktada ayrılır: zamanlama birimi task değil <strong>thread</strong>'dir ve öncelik, mutlak sayısal bir priority band sistemine dayanır (Linux'un göreli vruntime/fairness modelinin aksine). Bu bölüm Apple'ın Kernel Programming Guide'ına, XNU kaynağına ve Jonathan Levin'in OS Internals serisine dayanır.</p>
+    html: `<p class="lead">Lab'daki "en yüksek öncelikli hazır thread'i seç" kuralı hikâyenin iskeleti; asıl ayrıntı önceliğin 0–127 arası nasıl bölündüğünde, run queue'nun bitmap'inde, timeshare önceliğinin CPU kullanımıyla nasıl söndüğünde, QoS'un hangi somut sayıya düştüğünde, priority inversion'ı çözen turnstile mekanizmasında ve Apple Silicon'ın P/E çekirdek yönlendirmesinde saklı. Bu bölüm Apple'ın <em>Kernel Programming Guide</em>'ına (Mach Scheduling and Thread Interfaces), açık kaynak XNU ağacına (<code>osfmk/kern/sched_*.c</code>) ve Jonathan Levin'in <em>*OS Internals</em> serisine dayanır.</p>
 
-<h3>1. Thread tabanlı zamanlama</h3>
-<p>Mach'ta bir task yalnızca bir kaynak konteyneridir (address space, port name space); gerçek işi thread'ler yapar ve zamanlanan da onlardır. Her thread'in bir base priority'si ve anlık bir sched_priority'si vardır. Bir process'in birden çok thread'i birbirinden bağımsız zamanlanır.</p>
+<h3>1. Zamanlanan birim: thread, task değil</h3>
+<p>Mach'ta bir <strong>task</strong> yalnızca bir kaynak konteyneridir (adres uzayı <code>vm_map</code>, port isim uzayı <code>ipc_space</code>); CPU'ya alınan ve önceliklendirilen birim <strong>thread</strong>'dir. Bir task'ın birden çok thread'i birbirinden tamamen bağımsız zamanlanır — biri real-time bandında koşarken diğeri arka planda sürünüyor olabilir. Bu, XNU'nun melez doğasının doğrudan sonucudur: thread ve zamanlayıcı Mach katmanındadır, PID/kullanıcı/sinyal ise BSD <code>proc</code>'ta. Ayrıntı: [[macos-xnu]].</p>
+<p>Her thread çekirdekte iki önceliği birden taşır: bir <strong>taban öncelik</strong> (base priority — QoS'tan veya API'den gelen "olması gereken" seviye) ve bir <strong>anlık zamanlama önceliği</strong> (sched_pri — timeshare sönümü ve geçici yükseltmelerle oynanan gerçek değer). Zamanlayıcı kararı daima anlık önceliğe bakar; taban öncelik ise sönümün geri döneceği zemindir.</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/thread.h — struct thread · sched_pri / base_pri</div><p>Thread yapısı zamanlama durumunu tek yerde tutar: <code>base_pri</code> (taban), <code>sched_pri</code> (anlık), <code>sched_mode</code> (TIMESHARE / FIXED / REALTIME), CPU kullanım sayaçları ve thread'in o an hangi run queue'da/çekirdekte olduğu. <code>thread.c</code> bu yapıyı oluşturur; zamanlama kararları <code>sched_prim.c</code>'de bu alanları okur. Alan adları XNU sürümüne göre değişebilir; ayrım sabittir: "olması gereken" öncelik ile "şu anki" öncelik ayrı tutulur.</p></div>
 
-<h3>2. Priority band'ler (0–127)</h3>
-<p>Mach, 0–127 arası 128 öncelik seviyesini dört banda böler. Bir thread her zaman bir bandın içinde kalır; yalnızca band içinde yukarı/aşağı hareket eder.</p>
-<div class="manpage src-apple"><div class="ref">apple · kernel · scheduling</div><p class="orig">The priority levels are divided into four bands according to their characteristics.</p><p>Dört band: <strong>normal</strong> (0–63, sıradan uygulama thread'leri), <strong>system high priority</strong> (daha önemli ama real-time değil), <strong>kernel mode</strong> (çekirdek thread'leri) ve <strong>real-time</strong> (96–127, deadline garantisi isteyen ses/video).</p></div>
-<div class="deflist">
-<div><dt>normal (0–63)</dt><dd>Sıradan uygulama thread'leri. Timesharing bu bandda devreye girer.</dd></div>
-<div><dt>system high</dt><dd>Normalin üstünde ama real-time değil; sistem için önemli işler.</dd></div>
-<div><dt>kernel mode</dt><dd>Çekirdek içi thread'ler için ayrılmış band.</dd></div>
-<div><dt>real-time (96–127)</dt><dd>Deadline tabanlı; en yüksek öncelik, ses/video gibi zaman kritik iş.</dd></div>
+<h3>2. Öncelik bantları ve <code>sched.h</code> sabitleri (0–127)</h3>
+<p>Mach, 0–127 arası 128 öncelik seviyesini dört banda böler. Bir thread normalde kendi bandının içinde kalır; timeshare yalnızca band <em>içinde</em> yukarı/aşağı oynatır.</p>
+<div class="manpage src-apple"><div class="ref">apple · Mach Scheduling and Thread Interfaces</div><p class="orig">The priority levels are divided into four bands according to their characteristics.</p><p>Dört band: <strong>normal</strong> (0–63, sıradan uygulama thread'leri), <strong>system high priority</strong> (normalin üstü ama real-time değil), <strong>kernel mode</strong> (çekirdek thread'leri, ~80–95) ve <strong>real-time</strong> (96–127, deadline isteyen ses/video).</p></div>
+<p>Bu bantların somut sayısal çapaları XNU'nun <code>osfmk/kern/sched.h</code> dosyasındaki <code>BASEPRI_*</code> sabitleridir. Yukarıdan aşağıya:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">96–127</span><span class="nm">real-time (BASEPRI_REALTIME 96)</span></div>
+  <div class="bitcell wide"><span class="r">80–95</span><span class="nm">kernel / sistem (MAXPRI_KERNEL 95)</span></div>
+  <div class="bitcell"><span class="r">63</span><span class="nm">MAXPRI_USER</span></div>
+  <div class="bitcell"><span class="r">47</span><span class="nm">FOREGROUND</span></div>
+  <div class="bitcell"><span class="r">37</span><span class="nm">USER_INITIATED</span></div>
+  <div class="bitcell"><span class="r">31</span><span class="nm">DEFAULT</span></div>
+  <div class="bitcell"><span class="r">20</span><span class="nm">UTILITY</span></div>
+  <div class="bitcell"><span class="r">4</span><span class="nm">THROTTLE</span></div>
+  <div class="bitcell"><span class="r">0</span><span class="nm">MINPRI</span></div>
+  <span class="legend">Üst bant → alt bant. Kullanıcı thread'leri 0–63 arasında yaşar; 96+ real-time bandı ayrı bir dünyadır. Sayılar temsilî çapalardır, sürüme göre kayabilir.</span>
 </div>
+<div class="manpage src-code"><div class="ref">osfmk/kern/sched.h — MINPRI / MAXPRI / BASEPRI_*</div><p>Bantların sınırları burada makro olarak tanımlıdır: <code>MINPRI</code> (0), <code>MAXPRI</code> (127), <code>MAXPRI_USER</code> (63), <code>BASEPRI_FOREGROUND</code> (47), <code>BASEPRI_USER_INITIATED</code> (37), <code>BASEPRI_DEFAULT</code> (31), <code>BASEPRI_UTILITY</code> (20), <code>MAXPRI_THROTTLE</code> (4) ve <code>BASEPRI_REALTIME</code> (96). QoS'tan gelen "foreground/utility/background" niyetleri doğrudan bu çapalara oturur — yani tryIt'teki QoS→öncelik tablosu uydurma değil, bu başlık dosyasının yansımasıdır.</p></div>
 
-<h3>3. Timesharing ve priority decay</h3>
-<p>Normal banddaki bir thread CPU'yu ne kadar çok kullanırsa, anlık önceliği o kadar düşer (CPU usage decay). Böylece CPU'yu uzun tutan bir thread yavaşça geri çekilir ve bekleyenler öne geçer; boşta kalan thread'in önceliği zamanla geri toparlanır. Bu, Linux'un vruntime fikriyle aynı amaca (adalet) farklı bir yolla ulaşır.</p>
-<div class="manpage src-apple"><div class="ref">apple · kernel · scheduling</div><p class="orig">Threads can migrate between priority levels for a number of reasons, largely as an artifact of the time sharing algorithm used. However, this migration is within a given band.</p><p>Thread'ler timesharing yüzünden seviyeler arasında gezer — ama yalnızca kendi bandı içinde. Bir normal-band thread'i asla kendiliğinden real-time banda çıkamaz.</p></div>
+<h3>3. Run queue: öncelik başına kuyruk + bitmap</h3>
+<p>Zamanlayıcının "en yüksek öncelikli hazır thread'i" nasıl O(1)'de bulduğunun sırrı veri yapısındadır. Her işlemci (ve pset) için bir <strong>run queue</strong> tutulur: bu, öncelik seviyesi başına bir bağlı listeden (her bandda ayrı FIFO) ve hangi seviyelerin boş <em>olmadığını</em> gösteren bir <strong>bitmap</strong>'ten oluşur. Bir thread hazır olunca kendi önceliğinin kuyruğuna eklenir ve bitmap'teki ilgili bit set edilir.</p>
+<p>Seçim artık arama değil, tek bir donanım komutudur: bitmap'te "en yüksek set bit"i bul (find-first-set), o önceliğin kuyruğundan baştaki thread'i çek. 128 seviyeyi tek tek taramak gerekmez. Real-time thread'ler ayrı, mutlak öncelikli bir kuyrukta tutulur ve timeshare kuyruğundan önce bakılır.</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/sched_prim.c — run_queue_dequeue() / run_queue_enqueue()</div><p>Run queue, <code>struct run_queue</code> içinde öncelik başına bir <code>queue_head_t</code> dizisi ve bir <code>bitmap</code> taşır; <code>run_queue_dequeue()</code> bitmap'ten en yüksek dolu önceliği bulup o kuyruğun başındaki thread'i çeker. Aynı öncelikteki thread'ler aralarında round-robin (FIFO) döner. Bu, geleneksel Mach timeshare zamanlayıcısının çekirdeğidir; modern clutch zamanlayıcısı aynı fikri thread gruplarına genişletir (madde 10).</p></div>
 
-<h3>4. QoS class'larının band'e eşlenmesi</h3>
-<p>GCD modülündeki QoS class'ları (userInteractive, userInitiated, utility, background) soyut niyet ifadeleridir; scheduler bunları somut priority seviyelerine çevirir. userInteractive yüksek önceliğe, background ise alt seviyelere düşer. Böylece geliştirici ham sayı yerine "bu iş kullanıcıyı mı bekletiyor" niyetini bildirir.</p>
+<h3>4. Timeshare: CPU kullanımıyla öncelik sönümü (decay)</h3>
+<p>Normal banddaki bir thread'in modu <code>TIMESHARE</code>'dir. Kuralı basittir: thread CPU'yu ne kadar kullanırsa anlık önceliği (<code>sched_pri</code>) tabanının o kadar <em>altına</em> çekilir. Böylece CPU'yu uzun tutan bir thread yavaşça geri çekilir, bekleyenler öne geçer; thread beklemeye/uykuya geçince biriken kullanım zamanla söner (decay/aging) ve önceliği tabanına geri toparlanır. Sonuç, Linux'un vruntime'ıyla aynı adalet amacına farklı bir yoldan ulaşan, çok seviyeli geri besleme kuyruğuna (MLFQ) benzer bir davranıştır.</p>
+<p>İki ayrıntı önemlidir. Birincisi: sönüm oranı sistem yüküne bağlıdır — sistem ne kadar yüklüyse öncelik o kadar hızlı düşer (yük arttıkça adalet baskısı artar). İkincisi: bu oynama <strong>yalnızca band içinde</strong> olur; bir normal-band thread'i CPU'yu ne kadar az kullanırsa kullansın kendiliğinden real-time banda yükselemez.</p>
+<div class="manpage src-apple"><div class="ref">apple · Mach Scheduling and Thread Interfaces</div><p class="orig">Threads can migrate between priority levels for a number of reasons, largely as an artifact of the time sharing algorithm used. However, this migration is within a given band.</p><p>Apple'ın kendi ifadesi: thread'ler timesharing yüzünden seviyeler arasında gezer — ama göç daima bandın içindedir.</p></div>
+<div class="manpage src-code"><div class="ref">osfmk/kern/priority.c — update_priority() / compute_priority()</div><p>Periyodik <code>sched_tick</code> ve thread kalkış/iniş noktalarında <code>update_priority()</code> thread'in biriken CPU kullanımını (<code>cpu_usage</code>) bir kaydırma tablosuyla (<code>sched_pri_shifts</code>, yüke bağlı) sönümleyip yeni <code>sched_pri</code>'yi hesaplar. Böylece "CPU kullanan düşer, bekleyen yükselir" kuralı sürekli ama kademeli uygulanır. Fonksiyon ve tablo adları sürüme göre değişebilir; mantık sabittir.</p></div>
+
+<h3>5. QoS'tan zamanlayıcı önceliğine</h3>
+<p>GCD'deki QoS sınıfları ([[macos-gcd]]) soyut <em>niyet</em> ifadeleridir; zamanlayıcıya inmeden önce somut bir taban önceliğe çevrilmeleri gerekir. Bu çeviri <code>osfmk/kern/thread_policy.c</code>'de, madde 2'deki <code>BASEPRI_*</code> çapaları kullanılarak yapılır:</p>
 <div class="deflist">
-<div><dt>userInteractive</dt><dd>En yüksek (UI, animasyon). Anında yanıt beklenir.</dd></div>
-<div><dt>userInitiated</dt><dd>Kullanıcının başlattığı, sonucu beklenen iş.</dd></div>
-<div><dt>utility</dt><dd>Uzun süren, ilerleme gösterilen iş (indirme).</dd></div>
-<div><dt>background</dt><dd>En düşük. Kullanıcı farkında değil (senkronizasyon, yedekleme).</dd></div>
+<div><dt>userInteractive → ~47 (FOREGROUND)</dt><dd>UI, animasyon, ana thread. En yüksek kullanıcı önceliği, en kısa gecikme.</dd></div>
+<div><dt>userInitiated → ~37</dt><dd>Kullanıcının başlattığı, sonucunu beklediği iş (belge açma).</dd></div>
+<div><dt>default → ~31</dt><dd>Açıkça QoS belirtilmemiş iş için taban.</dd></div>
+<div><dt>utility → ~20</dt><dd>İlerleme çubuğuyla süren iş (indirme, içe aktarma); enerji gözetilir.</dd></div>
+<div><dt>background → ~4 (THROTTLE)</dt><dd>Kullanıcının farkında olmadığı iş (yedekleme, indeksleme). En düşük; ayrıca disk/ağ I/O'su da kısılır (throttle).</dd></div>
 </div>
+<p>İki mekanizma QoS'u statik bir etiketten fazlası yapar. <strong>Propagation (devir):</strong> <code>dispatch_async</code> ile gönderilen iş, çağıran bağlamın QoS'unu bir "snapshot" olarak taşır; böylece bir userInitiated akıştan tetiklenen alt işler de uygun öncelikte koşar. <strong>Clamp/override:</strong> bir thread'in önceliği harici olarak bir tavana sıkıştırılabilir (örn. <code>taskpolicy</code> ile arka plana indirme) veya geçici olarak yükseltilebilir (turnstile — madde 7). QoS'un GCD tarafındaki hikâyesi: [[macos-gcd]].</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/thread_policy.c — thread_policy_set(THREAD_QOS_POLICY)</div><p>Kullanıcı alanı bir thread'in QoS'unu <code>thread_policy_set()</code> ile bildirir; çekirdek bunu bir taban önceliğe ve bir I/O/zamanlama politikasına çevirir. QoS yalnızca zamanlayıcı önceliğini değil, aynı zamanda I/O tier'ını ve (Apple Silicon'da) hangi çekirdek kümesine yönlendirileceğini de etkiler — yani tek bir niyet, hem tepkisellik hem enerji politikası demektir.</p></div>
 
-<h3>5. Real-time thread'ler</h3>
-<p>Real-time band, deadline garantisi isteyen thread'ler içindir: thread, scheduler'a "önümüzdeki B döngünün A'sında çalışmam gerek" der. Ama bu <em>soft</em> real-time'dır — kernel elinden geleni yapar, kesin garanti vermez.</p>
-<div class="manpage src-apple"><div class="ref">apple · kernel · scheduling</div><p class="orig">The kernel will make every effort to honor the request, but since this is soft real-time, it cannot be guaranteed.</p><p>Ses motorları (CoreAudio) bu bandı kullanır: bir ses buffer'ı zamanında dolmazsa duyulabilir bir çatırtı olur, bu yüzden deadline kritiktir.</p></div>
+<h3>6. Real-time band ve time-constraint policy</h3>
+<p>Real-time band (96+), deadline isteyen thread'ler içindir ve timeshare sönümüne tabi değildir. Bir thread bu moda <code>thread_policy_set</code> ile <strong>THREAD_TIME_CONSTRAINT_POLICY</strong> vererek girer; dört parametreyle "ihtiyacımı" tarif eder:</p>
+<div class="deflist">
+<div><dt>period</dt><dd>İşin tekrarlama dönemi (örn. ses buffer periyodu). 0 ise periyodik değildir.</dd></div>
+<div><dt>computation</dt><dd>Her dönemde garanti istenen CPU süresi (minimum çalışma kotası).</dd></div>
+<div><dt>constraint</dt><dd>computation'ın tamamlanması gereken son tarih (deadline); period'dan büyük olamaz.</dd></div>
+<div><dt>preemptible</dt><dd>Kotası dolmadan bu thread'in önalınıp alınamayacağı.</dd></div>
+</div>
+<p>Bu bir <em>soft</em> real-time sözleşmesidir: çekirdek elinden geleni yapar ama kesin garanti vermez. Ses motorları (CoreAudio render thread'i) tam olarak bunu kullanır; bir ses buffer'ı deadline'ında dolmazsa duyulabilir bir çatırtı olur.</p>
+<div class="manpage src-apple"><div class="ref">apple · Mach Scheduling and Thread Interfaces</div><p class="orig">The kernel will make every effort to honor the request, but since this is soft real-time, it cannot be guaranteed.</p><p>Deadline garantisi "best effort"tür; donanım ve yük uygun olduğunda tutulur. Bu yüzden gerçek zamanlı ses yazan kod, computation/constraint değerlerini gerçek işine göre dikkatle ölçmek zorundadır.</p></div>
 
-<h3>6. Apple Silicon: P-core ve E-core</h3>
-<p>Apple Silicon'da iki tür çekirdek vardır: performance core (P-core, hızlı ama güç yiyen) ve efficiency core (E-core, yavaş ama tasarruflu). Scheduler, QoS'a göre çekirdek seçer: userInteractive iş P-core'a, background iş E-core'a yönlendirilir. Bu, hem performansı hem pil ömrünü QoS niyetinden türetir — Linux'un homojen çekirdek varsayımından farklı bir boyut.</p>
+<h3>7. Turnstile: öncelik devralma ve priority inversion</h3>
+<p>Mutlak öncelikli bir sistemin klasik tuzağı <strong>priority inversion</strong> (önceliğin tersine çevrilmesi): düşük öncelikli bir thread bir kilidi tutarken, yüksek öncelikli bir thread aynı kilidi bekler; arada orta öncelikli thread'ler CPU'yu kaparsa, yüksek öncelikli thread'i fiilen düşük öncelikli olan bloklar. Darwin bunu <strong>turnstile</strong> mekanizmasıyla çözer: bir thread bir kaynağı (kilit, port) beklemeye başladığında, çekirdek beklenen kaynağın <em>sahibini</em> geçici olarak bekleyenin önceliğine <strong>yükseltir (priority push / QoS override)</strong>. Sahip kaynağı bırakınca yükseltme geri alınır.</p>
+<p>Turnstile, çekirdeğin birçok senkronizasyon primitifinin altında ortak bir "öncelik devralma" altyapısı olarak yatar: <code>os_unfair_lock</code> ve pthread mutex'leri (ulock üstünden), <code>dispatch_sync</code> ile başka bir kuyruğa bağımlı olma, ve en önemlisi <strong>senkron Mach mesajlaşması</strong> — bir client bir server'a mesaj gönderip yanıt beklediğinde, server thread'i client'ın QoS'una yükseltilebilir (special reply port + sync IPC override). Böylece XPC üstünden yapılan bir çağrı, server tarafını da çağıranın aciliyetiyle koşturur. Mach port hakları ve mesajlaşma: [[macos-mach-ports]]; GCD tarafındaki QoS override: [[macos-gcd]].</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/turnstile.c — turnstile / priority donation</div><p>Turnstile, bekleyen thread'lerle sahip thread arasındaki öncelik ilişkisini modelleyen bir çekirdek nesnesidir. Bekleyenlerin en yükseğinin önceliği sahibe "bağışlanır" (donation); zincirleme bağımlılıklarda (A, B'yi bekler, B, C'yi bekler) yükseltme zincir boyunca yayılır. Kaynak serbest kalınca öncelik eski değerine döner. Bu, priority inversion'ı çözen genel, yeniden kullanılabilir mekanizmadır.</p></div>
 
-<h3>Linux EEVDF ile karşılaştırma</h3>
-<p>Linux EEVDF, adaleti göreli vruntime ve virtual deadline ile sağlar; tüm normal thread'ler aynı havuzda yarışır. Mach ise mutlak priority band'lere dayanır: bir band tamamen başka bir bandın üstündedir, band içinde timesharing devreye girer. Mach'ın real-time bandı Linux'un SCHED_FIFO/SCHED_RR + SCHED_DEADLINE sınıflarına denk düşer. Pratik sonuç: Mach'ta öncelik daha katı ve öngörülebilir, Linux'ta daha akışkan ve adildir.</p>`
+<h3>8. Apple Silicon: AMP, cluster'lar ve E-core yönlendirmesi</h3>
+<p>Apple Silicon <strong>asimetrik (AMP — Asymmetric Multiprocessing)</strong> bir tasarımdır: hızlı ama güç yiyen <strong>performance core</strong>'lar (P-core) ve yavaş ama tasarruflu <strong>efficiency core</strong>'lar (E-core), ayrı <strong>cluster</strong>'lar hâlinde paketlenir. Zamanlayıcı artık yalnızca "hangi thread" değil, "hangi çekirdek kümesi" sorusuna da yanıt verir.</p>
+<div class="clusters">
+  <div class="cl p"><h5>P-cluster (performance)</h5><div class="cores"><span class="core">P0</span><span class="core">P1</span><span class="core">P2</span><span class="core">P3</span></div><p>Yüksek QoS: userInteractive / userInitiated. Düşük gecikme, yüksek frekans — ama pahalı.</p></div>
+  <div class="cl e"><h5>E-cluster (efficiency)</h5><div class="cores"><span class="core">E0</span><span class="core">E1</span><span class="core">E2</span><span class="core">E3</span></div><p>Düşük QoS: utility / background ve sistem bakım işleri. Enerji ve termal bütçeyi korur.</p></div>
+</div>
+<p>Kural QoS'tan türetilir: background/utility iş E-cluster'a, kullanıcının beklediği iş P-cluster'a yönlendirilir. Böylece arka plan senkronizasyonu pili boşaltmaz, UI akıcı kalır. Çekirdek sayısı ve sınıfları çalışma anında <code>sysctl hw.perflevel0.*</code> (P) ve <code>hw.perflevel1.*</code> (E) ile okunur (tryIt). Bu yönlendirmeye zamanlayıcının yanında donanıma yakın bir <strong>CLPC</strong> (Closed Loop Performance Controller) eşlik eder: yükü ölçüp hangi cluster'ın açılacağına/frekansa dair öneri üretir; CLPC'nin kendisi kapalı kaynaktır.</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I (paraphrase)</div><p>Levin'in anlattığı gibi, Apple AMP donanımı için zamanlayıcıyı "clutch"tan türeyen, cluster-farkında bir <strong>Edge</strong> zamanlayıcısına evriltti: thread grupları ve QoS kovaları, hangi cluster'da koşacaklarına göre de ağırlıklandırılır. Amaç, işi her zaman mümkün olan en verimli çekirdeğe koyarken tepkiselliği bozmamaktır — Linux'un tarihsel olarak homojen çekirdek varsaydığı yerde XNU bu asimetriyi birinci sınıf bir girdi yapar.</p></div>
+
+<h3>9. Processor set, affinity ve preemption (AST)</h3>
+<p><strong>Processor set (pset)</strong>, işlemcileri mantıksal gruplara ayırır; bir thread bir pset'e bağlanır ve yalnızca o kümedeki çekirdeklerde koşar. Apple Silicon'da P ve E cluster'lar doğal olarak ayrı pset'lere karşılık gelir. <strong>Affinity</strong> ise <code>thread_policy_set(THREAD_AFFINITY_POLICY)</code> ile verilen bir <em>ipucudur</em>: aynı affinity etiketli thread'leri önbellek paylaşımı için bir arada tutmaya çalışır — ama zorlayıcı bir pinleme değildir ve Apple Silicon'da büyük ölçüde desteklenmez (çekirdek seçimini bilerek sisteme bırakır). macOS, Linux'un <code>taskset</code>'i gibi doğrudan çekirdek pinlemesini kullanıcıya sunmaz.</p>
+<p><strong>Önalım (preemption)</strong> ise <strong>AST</strong> (Asynchronous System Trap) üzerinden yürür. Çalışan bir thread'den daha yüksek öncelikli biri hazır hale geldiğinde zamanlayıcı anında bağlam değiştirmez; bunun yerine o çekirdek için bir AST bayrağı set eder (<code>AST_PREEMPT</code>). Thread bir sonraki güvenli noktaya (kesmeden/syscall'dan dönüş, kullanıcı alanına geçiş) geldiğinde bu bayrak sınanır ve yeniden zamanlama orada yapılır. Quantum (dilim, tipik olarak ~10 ms) dolduğunda da bir <code>AST_QUANTUM</code> set edilir. Yani önalım kararı ile asıl bağlam değişimi zaman ve yer olarak ayrıktır.</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/sched_prim.c — csw_check() / ast.h — AST_PREEMPT</div><p>Bir thread hazır olduğunda <code>csw_check()</code> o anki çekirdekte çalışanla karşılaştırır; gelen daha yüksek öncelikliyse (veya quantum dolmuşsa) uygun AST bayrağını set eder. <code>ast_taken_*</code> yolları bu bayrağı güvenli noktalarda görüp <code>thread_block()</code>'u tetikler. Böylece preemption "hemen şimdi" değil, "ilk güvenli noktada" gerçekleşir.</p></div>
+
+<h3>10. Clutch/Edge zamanlayıcı ve Linux EEVDF ile karşılaştırma</h3>
+<p>XNU'nun zamanlayıcısı tek bir algoritma değil, boot anında seçilebilen bir dizi uygulamadan oluşur. Geleneksel Mach timeshare'den (madde 3–4) modern varsayılan olan <strong>clutch</strong> zamanlayıcısına evrildi: clutch, thread'leri yalnızca tek tek değil, ait oldukları <em>thread group</em> (örn. aynı uygulama/koalisyon) ve QoS kovası düzeyinde de adil paylaştırır — böylece çok thread açan bir uygulama, az thread açan bir uygulamayı ezemez. Apple Silicon için bunun cluster-farkında türevi <strong>Edge</strong>'dir (madde 8).</p>
+<p>Linux ile karşıtlık nettir. <strong>Linux EEVDF/CFS</strong> ([[linux-scheduler]]) adaleti <em>göreli</em> bir büyüklükle (vruntime + sanal deadline) sağlar; tüm normal görevler tek havuzda yarışır, mutlak bir öncelik tavanı yoktur. <strong>Mach</strong> ise <em>mutlak</em> priority band'lere dayanır: bir band tamamen başka bir bandın üstündedir, adalet (timeshare sönümü) yalnızca band içinde devreye girer. Mach'ın real-time bandı Linux'un <code>SCHED_FIFO</code>/<code>SCHED_RR</code> + <code>SCHED_DEADLINE</code> sınıflarına denk düşer. Pratik sonuç: Mach'ta öncelik daha katı ve öngörülebilir (özellikle real-time ve QoS için), Linux'ta daha akışkan ve istatistiksel olarak adildir.</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/sched_clutch.c — clutch / Edge zamanlayıcı</div><p>Clutch zamanlayıcısı, run queue'yu "thread group × QoS kovası" hiyerarşisi olarak modeller: her grup kendi içinde adil paylaşım alır, kovalar arası öncelik ise QoS'a göredir. Edge yapılandırması (<code>CONFIG_SCHED_EDGE</code>) buna cluster boyutunu ekler: her kova için hangi cluster'ın tercih edileceği ve thread'lerin cluster'lar arası nasıl göç edeceği (migration) burada kararlaşır. Bu, geleneksel tek-run-queue modelinin AMP çağına taşınmış hâlidir.</p></div>`
   },
   underHood: {
-    html: '<p class="prose">Thread bir olayı (kilit, mesaj, uyku) beklemek için CPU\'yu bıraktığında ya da dilimi bittiğinde zamanlayıcı yeni bir thread seçer. Seçim ve bağlam değişimi (context switch) XNU\'da <code>osfmk/kern/sched_prim.c</code> altında yapılır.</p>' +
-      '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">thread_block()</a><span class="where">osfmk/kern/sched_prim.c</span><p>Çalışan thread CPU\'yu gönüllü bırakır (bekleme) veya önalınır; yeniden zamanlama tetiklenir.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">thread_select()</a><span class="where">osfmk/kern/sched_prim.c</span><p>Çalışacak sonraki thread\'i belirler; önce yerel çekirdeğin run queue\'suna bakar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">run_queue_dequeue()</a><span class="where">osfmk/kern/sched_prim.c</span><p>Öncelik bantlarına göre dizili kuyruktan en yüksek öncelikli hazır thread\'i çeker.</p></div></li>' +
-      '<li class="boundary"><div>seçim yapıldı · thread\'i CPU\'ya al</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">machine_switch_context()</a><span class="where">osfmk/arm64 · x86_64</span><p>Eski thread\'in yazmaç/yığın durumunu kaydeder, yeninin durumuna geçer. Linux context_switch()\'in karşılığı.</p></div></li>' +
-      '</ol>' +
-      '<p class="prose" style="margin-top:14px"><strong>Linux ile fark:</strong> Linux EEVDF "en az pay almış uygun görevi" seçer (vruntime + sanal son tarih); Mach "en yüksek öncelikli hazır thread\'i" seçer ve normal thread\'lerin önceliğini CPU kullanımına göre dinamik ayarlar. İkisi de adaleti ve akıcılığı hedefler, ama mekanizma farklıdır.</p>'
+    html: `<p class="prose">Bir thread ya kendi isteğiyle (kilit/mesaj/uyku beklemek için) ya da önalındığı için CPU'yu bıraktığında zamanlayıcı yeni bir thread seçer ve bağlam değiştirir. Önalım kararı ile asıl geçişin ayrık olduğuna dikkat et: karar bir AST bayrağıyla konur, geçiş ilk güvenli noktada yapılır. Zincirin tamamı XNU'da <code>osfmk/kern/sched_prim.c</code> çevresindedir.</p>
+      <ol class="chain">
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">csw_check() → AST_PREEMPT / AST_QUANTUM</span><span class="where">osfmk/kern/sched_prim.c · ast.h</span><p>Daha yüksek öncelikli bir thread hazır olduğunda (veya quantum dolduğunda) o çekirdek için bir AST bayrağı set edilir. Henüz bağlam değişmez — yalnızca "yeniden zamanla" notu bırakılır.</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">ast_taken_* → thread_block()</a><span class="where">osfmk/kern/sched_prim.c</span><p>Thread güvenli bir noktaya gelince (kesme/syscall dönüşü) AST sınanır; çalışan thread CPU'yu bırakır ve yeniden zamanlama başlar.</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">thread_select()</a><span class="where">osfmk/kern/sched_prim.c</span><p>Bu çekirdekte çalışacak sonraki thread'i belirler: önce real-time kuyruğu, sonra yerel run queue; Apple Silicon'da uygun cluster (P/E) de burada seçilir (clutch/Edge).</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">run_queue_dequeue()</a><span class="where">osfmk/kern/sched_prim.c</span><p>Öncelik başına dizili kuyruktan, bitmap'teki en yüksek dolu önceliğe bakıp hazır thread'i O(1)'de çeker.</p></div></li>
+      <li class="boundary"><div>seçim yapıldı · thread'i CPU'ya al</div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">machine_switch_context()</a><span class="where">osfmk/arm64 · x86_64</span><p>Eski thread'in yazmaç/yığın durumunu kaydeder, yeninin durumuna geçer (ARM64'te <code>Switch_context</code>). Linux <code>context_switch()</code>'in karşılığı; bu noktadan sonra yeni thread çalışıyordur.</p></div></li>
+      </ol>
+      <p class="prose" style="margin-top:14px"><strong>Linux ile fark:</strong> Linux EEVDF "en az pay almış uygun görevi" seçer (vruntime + sanal son tarih); Mach "en yüksek öncelikli hazır thread'i" seçer ve normal thread'lerin önceliğini CPU kullanımına göre dinamik ayarlar. İkisi de adaleti ve akıcılığı hedefler, ama mekanizma farklıdır: Mach'ta mutlak bant + bitmap seçimi, Linux'ta göreli zaman çizelgesi. Karşılaştırma: [[linux-scheduler]].</p>`
   },
   tryIt: {
     items: [
-      { h3: '1. QoS → öncelik eşlemesini düşün', p: 'GCD modülündeki QoS sınıfları çekirdekte bir önceliğe eşlenir. Bir macOS\'ta thread önceliklerini görmek için (bu konteynerde çalışmaz, macOS\'ta dene):',
-        shells: [{ label: 'terminal (macOS) · temsilî', copy: 'ps -eM | head', pre: '<span class="c">$</span> ps -eM | head   <span class="c"># thread listesi ve öncelikleri (PRI)</span>\n<span class="c"># PRI 47 ≈ user-interactive, 31 ≈ default, 4 ≈ background</span>' }] },
-      { h3: '2. QoS ↔ öncelik tablosu', p: 'Kabaca eşleme (temsilî; sürüme göre değişir). Yüksek QoS, yüksek temel öncelik demektir.',
-        shells: [{ label: 'QoS → temel öncelik (temsilî)', pre: '<span class="c"># QoS sınıfı            temel öncelik</span>\nuser-interactive        ~47\nuser-initiated          ~37\ndefault                 ~31\nutility                 ~20\nbackground              ~4\n<span class="c"># real-time (ayrı mod)   96–127</span>' }] }
+      { h3: '1. P-core / E-core sayısını oku (yalnızca Apple Silicon)', p: 'AMP donanımında çekirdekler "perflevel" olarak sınıflanır: perflevel0 = performance (P), perflevel1 = efficiency (E). Zamanlayıcının QoS\'a göre yönlendirdiği kümeleri burada görürsün. Intel Mac\'te tek perflevel vardır. Bu konteynerde çalışmaz; macOS\'ta dene.',
+        shells: [{ label: 'terminal · macOS/Apple Silicon (temsilî; makineye göre değişir)', copy: 'sysctl hw.ncpu hw.nperflevels hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu hw.perflevel0.name hw.perflevel1.name', pre: `<span class="c">$</span> sysctl hw.ncpu hw.nperflevels hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu
+hw.ncpu: 8
+hw.nperflevels: 2                       <span class="c"># 2 → asimetrik (AMP). Intel Mac'te 1 olurdu</span>
+hw.perflevel0.physicalcpu: 4            <span class="c"># 4 P-core (performance cluster)</span>
+hw.perflevel1.physicalcpu: 4            <span class="c"># 4 E-core (efficiency cluster)</span>
+<span class="c">$</span> sysctl hw.perflevel0.name hw.perflevel1.name
+hw.perflevel0.name: Performance
+hw.perflevel1.name: Efficiency</span>` }] },
+      { h3: '2. Thread\'lerin önceliklerine bak (yalnızca macOS)', p: 'ps -M bir sürecin thread\'lerini tek tek listeler; PRI sütunu her thread\'in o anki zamanlama önceliğidir (0–127 bandı). Aynı sürecin thread\'lerinin farklı önceliklerde olabildiğini gör. Linux\'taki /proc yerine burada BSD ps kullanılır.',
+        shells: [{ label: 'terminal · macOS (temsilî; makineye göre değişir)', copy: 'ps -M -p $(pgrep -n WindowServer)', pre: `<span class="c">$</span> ps -M -p &lt;pid&gt;
+USER   PID   TT  %CPU STAT PRI  STIME   UTIME COMMAND
+user  742    ??  0.3  S    47   0:12.4  0:03.1 /path/App     <span class="c"># ana (UI) thread ≈ foreground 47</span>
+                      S    31                                <span class="c"># default bandı worker</span>
+                      S    20                                <span class="c"># utility QoS worker</span>
+                      S     4                                <span class="c"># background QoS worker (throttle)</span>
+<span class="c"># PRI değerleri sched.h çapalarına (47/31/20/4) denk düşer</span>` }] },
+      { h3: '3. Bir sürecin QoS\'unu elle kıs (taskpolicy, yalnızca macOS)', p: 'taskpolicy bir programı belirli bir QoS tavanına (clamp) sıkıştırarak çalıştırır. -c utility ile iş utility bandına iner; -b ile tam arka plana (throttle). Apple Silicon\'da bu, işi E-core\'a yönlendirir ve I/O\'yu da kısar. Davranışı tryIt-5\'teki powermetrics ile doğrulayabilirsin.',
+        shells: [{ label: 'terminal · macOS (komut; çıktı üretmez)', copy: 'taskpolicy -c utility ./hesap_yogun & taskpolicy -b ./yedekleme &', pre: `<span class="c">$</span> taskpolicy -c utility ./hesap_yogun   <span class="c"># utility QoS tavanı → pri ~20</span>
+<span class="c">$</span> taskpolicy -b ./yedekleme             <span class="c"># background/throttle → pri ~4, E-core, kısık I/O</span>
+<span class="c"># taskpolicy çıktı basmaz; etkisi zamanlama/çekirdek seçiminde görünür</span>` }] },
+      { h3: '4. Real-time (time-constraint) thread kur (macOS, kavramsal)', p: 'Bir thread\'i Mach real-time bandına sokmak thread_policy_set + THREAD_TIME_CONSTRAINT_POLICY ile olur. CoreAudio render thread\'inin yaptığı budur. Değerler mach_timebase_info ile nanosaniyeden çevrilir. Kaydet, derle (clang, macOS), çalıştır:',
+        shells: [
+          { label: 'rt_thread.c', copy: `#include <mach/mach.h>\n#include <mach/thread_policy.h>\n#include <mach/mach_time.h>\n\n// ns -> mach absolute time birimi\nstatic uint32_t ns_to_abs(uint64_t ns) {\n    mach_timebase_info_data_t tb; mach_timebase_info(&tb);\n    return (uint32_t)(ns * tb.denom / tb.numer);\n}\n\nvoid make_realtime(void) {\n    struct thread_time_constraint_policy p;\n    p.period      = ns_to_abs(10000000); // 10 ms dönem\n    p.computation = ns_to_abs( 2000000); //  2 ms garanti CPU\n    p.constraint  = ns_to_abs( 3000000); //  3 ms deadline\n    p.preemptible = 1;\n    thread_policy_set(mach_thread_self(),\n        THREAD_TIME_CONSTRAINT_POLICY,\n        (thread_policy_t)&p,\n        THREAD_TIME_CONSTRAINT_POLICY_COUNT);\n}`,
+            pre: `<span class="c">// rt_thread.c — thread'i real-time (time-constraint) moda sokar</span>
+<span class="pa">#include</span> &lt;mach/thread_policy.h&gt;
+struct thread_time_constraint_policy p;
+p.period      = ns_to_abs(<span class="y">10000000</span>); <span class="c">// 10 ms dönem</span>
+p.computation = ns_to_abs(<span class="y">2000000</span>);  <span class="c">//  2 ms garanti CPU</span>
+p.constraint  = ns_to_abs(<span class="y">3000000</span>);  <span class="c">//  3 ms deadline</span>
+p.preemptible = <span class="y">1</span>;
+thread_policy_set(mach_thread_self(),
+    THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&amp;p,
+    THREAD_TIME_CONSTRAINT_POLICY_COUNT);` },
+          { label: 'terminal · macOS (temsilî)', copy: 'clang rt_thread.c -o rt_thread && ./rt_thread', pre: `<span class="c">$</span> clang rt_thread.c -o rt_thread &amp;&amp; ./rt_thread
+<span class="c"># çağrı KERN_SUCCESS dönerse thread artık pri 96+ bandındadır</span>
+<span class="c"># sample/powermetrics ile artık "realtime" modda göründüğünü doğrulayabilirsin</span>` }
+        ] },
+      { h3: '5. QoS ve çekirdek kümesi kalıntısını ölç (powermetrics, sudo, macOS)', p: 'powermetrics, iş yükünün P/E cluster\'lar arasında nasıl dağıldığını ve süreçlerin QoS zaman dökümünü gösterir. Zamanlayıcının background işi E-core\'a attığını burada gözlersin. root gerektirir ve yalnızca macOS\'ta çalışır.',
+        shells: [{ label: 'terminal · macOS/Apple Silicon (temsilî; sudo gerekir)', copy: 'sudo powermetrics --samplers cpu_power,tasks -n1 -i1000', pre: `<span class="c">$</span> sudo powermetrics --samplers cpu_power,tasks -n1 -i1000
+*** Sampled system activity ***
+E-Cluster Active Residency:  38%      <span class="c"># arka plan/utility işi burada</span>
+P-Cluster Active Residency:  12%      <span class="c"># UI/userInteractive burada</span>
+...
+Name             ID    CPU ms/s   QoS (bg/util/ui)
+hesap_yogun    5123     210.4     util yoğun       <span class="c"># taskpolicy -c utility ile kısılmıştı</span>
+WindowServer    742      63.1     ui yoğun          <span class="c"># userInteractive → P-cluster</span>
+<span class="c"># alan adları/biçim sürüme göre değişir; fikir: QoS → cluster kalıntısı</span>` }] },
+      { h3: '6. QoS ↔ öncelik tablosu (özet)', p: 'Kabaca eşleme; sched.h çapalarına dayanır (sürüme göre kayabilir). Yüksek QoS, yüksek taban öncelik demektir.',
+        shells: [{ label: 'QoS → taban öncelik (sched.h çapaları)', pre: `<span class="c"># QoS sınıfı            taban öncelik   sched.h sabiti</span>
+user-interactive        ~47             BASEPRI_FOREGROUND
+user-initiated          ~37             BASEPRI_USER_INITIATED
+default                 ~31             BASEPRI_DEFAULT
+utility                 ~20             BASEPRI_UTILITY
+background              ~4              MAXPRI_THROTTLE
+<span class="c"># real-time (ayrı mod)   96–127          BASEPRI_REALTIME+</span>` }] }
     ]
   },
   quiz: {
@@ -190,14 +309,22 @@ var MODULE = {
       { q: 'Normal (timeshare) bir thread dilimini (quantum) tüketince önceliğine ne olur?', opts: ['Yükselir', 'Geçici olarak düşer', 'Değişmez'], answer: 'Geçici olarak düşer',
         ok: 'Doğru. CPU kullanımı bir ceza ile önceliği geçici düşürür; bekleyenler yükselir. Böylece yüksek öncelikli bir thread bile tüm CPU\'yu tutamaz, açlık önlenir.', no: 'İpucu: açlığı (starvation) önlemek için CPU kullananın ne olması gerekir?' },
       { q: 'Real-time bandındaki (pri 96+) bir ses thread\'i hazır olunca ne olur?', opts: ['Sırasını bekler', 'Normal thread\'lerin hepsinin önüne geçer', 'Düşük önceliğe iner'], answer: 'Normal thread\'lerin hepsinin önüne geçer',
-        ok: 'Doğru. Real-time bandı mutlak önceliklidir ve CPU-kullanım cezasına tabi değildir; çalışan normal thread hemen önalınır. Ses/video kesintisizliği için.', no: 'İpucu: ses neden hiç takılmaz? Real-time bandının ayrıcalığı ne?' }
+        ok: 'Doğru. Real-time bandı mutlak önceliklidir ve CPU-kullanım cezasına tabi değildir; çalışan normal thread hemen önalınır. Ses/video kesintisizliği için.', no: 'İpucu: ses neden hiç takılmaz? Real-time bandının ayrıcalığı ne?' },
+      { q: 'Apple Silicon\'da background (düşük QoS) bir iş tipik olarak hangi çekirdeğe yönlendirilir?', opts: ['P-core (performance)', 'E-core (efficiency)', 'Rastgele bir çekirdek'], answer: 'E-core (efficiency)',
+        ok: 'Doğru. Zamanlayıcı QoS niyetini çekirdek seçimine çevirir: background/utility iş tasarruflu E-cluster\'a, kullanıcının beklediği (userInteractive) iş hızlı P-cluster\'a gider. Böylece pil ve tepkisellik birlikte korunur.', no: 'İpucu: arka plan işi için hız mı, enerji tasarrufu mu önemli? Hangi cluster tasarruflu?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 12', title: 'Mach sanal bellek', desc: 'VM object, pmap, zone allocator ve pager: XNU belleği nasıl yönetir?', href: 'macos-memory.html' },
   sources: [
-    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — OS Internals Cilt II', note: 'Bölüm 11: Mach Scheduling' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk/kern/sched_prim.c' },
-    { href: 'https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/PrioritizeWorkWithQoS.html', text: 'Apple — QoS sınıfları' }
+    { href: 'https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/KernelProgramming/scheduler/scheduler.html', text: 'Apple — Mach Scheduling and Thread Interfaces', note: 'priority band / soft real-time (birincil)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/sched_prim.c', text: 'osfmk/kern/sched_prim.c', note: 'thread_select, run_queue, csw_check' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/sched.h', text: 'osfmk/kern/sched.h', note: 'BASEPRI_* / MINPRI / MAXPRI çapaları' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/priority.c', text: 'osfmk/kern/priority.c', note: 'update_priority — timeshare sönümü' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/sched_clutch.c', text: 'osfmk/kern/sched_clutch.c', note: 'clutch / Edge (AMP) zamanlayıcı' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/turnstile.c', text: 'osfmk/kern/turnstile.c', note: 'öncelik devralma / priority inversion' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/thread_policy.c', text: 'osfmk/kern/thread_policy.c', note: 'QoS → öncelik, time-constraint' },
+    { href: 'https://developer.apple.com/library/archive/documentation/Performance/Conceptual/EnergyGuide-iOS/PrioritizeWorkWithQoS.html', text: 'Apple — QoS sınıfları', note: 'resmi' },
+    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — *OS Internals', note: 'Mach scheduling / clutch (paraphrase)' }
   ],
   pageTitle: 'Mach Zamanlayıcı'
 };

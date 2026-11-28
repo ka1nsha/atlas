@@ -23,8 +23,19 @@
 .ptr64.authed .pac-seg { background: var(--ok-soft); } .ptr64.authed .pac-seg .val { color: var(--ok); }
 .ptr64.tampered .pac-seg { background: var(--bad-soft); } .ptr64.tampered .pac-seg .val { color: var(--bad); }
 .ptr64.tampered .addr-seg .val { color: var(--bad); text-decoration: line-through; }
+/* derinlemesine: bit/alan şeridi (linux-vm .bitstrip'ten) — VA bölünmesi ve descriptor anatomisi */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -32,8 +43,8 @@ var MODULE = {
   crumbs: 'macos › arm64 temelleri › modül 19',
   eyebrow: 'Modül 19 · macOS / iOS · Apple Silicon güvenliği',
   titleHTML: 'ARM64 temelleri: <code>PAC</code>, PAN ve MTE',
-  lede: 'Apple Silicon\'un çekirdek güvenliği büyük ölçüde donanıma gömülüdür. Bu modülde istisna seviyelerini (exception levels) ve işaretçi kimlik doğrulamanın (pointer authentication, PAC) bir dönüş adresini nasıl koruduğunu adım adım izleyeceksin. Bu, ofansif korumalar modülünün donanım tarafıdır.',
-  meta: ['~18 dk', 'ön koşul: işaretçiler, ROP kavramı', 'bağlam: ARMv8.3+'],
+  lede: 'Apple Silicon\'un çekirdek güvenliği büyük ölçüde donanıma — AArch64 mimarisinin kendisine — gömülüdür. Bu modül, iOS/macOS sömürü ve savunmasının altındaki mimari temeli açar: istisna seviyeleri (exception levels), bir istisnada hangi register\'ların değiştiği, TTBR0/TTBR1 ikili sayfa tablosu bölünmesi ve 16K granül üstünde descriptor yürüyüşü, PAN/PXN/UXN izin bitleri, pointer authentication (PAC), memory tagging (MTE) ve branch target identification (BTI). Lab\'da PAC\'ın bir dönüş adresini nasıl koruduğunu adım adım izler, sonra çeviri ile istisnayı Arm ARM ve XNU kaynağı seviyesinde inceleriz.',
+  meta: ['~35 dk', 'ön koşul: işaretçiler, sanal bellek, ROP kavramı', 'mimari: AArch64 (ARMv8/9-A)', 'derinlik: Arm ARM + Apple + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'ARM64\'te ayrıcalık, <strong>istisna seviyeleriyle (exception levels, EL)</strong> katmanlanır: uygulamalar EL0\'da, çekirdek EL1\'de, hypervisor EL2\'de, güvenli monitör EL3\'te çalışır. x86\'daki ring 3 / ring 0 ayrımının ARM karşılığıdır.',
@@ -103,75 +114,136 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: EL, PAC, PAN ve MTE donanımda nasıl çalışır?",
-    html: `<p class="lead">Apple Silicon'un güvenliği büyük ölçüde ARM64 mimarisinin kendisine gömülüdür: ayrıcalık exception level'larla katmanlanır, işaretçiler pointer authentication ile imzalanır, kernel ile user bellek sınırı PAN ile donanımda zorlanır ve bellek hataları memory tagging ile daha oluşurken yakalanır. Bu bölüm Apple'ın pointer authentication belgesine ve ARM mimari referansına dayanır; alıntılar İngilizce verildiği gibi bırakılmıştır.</p>
+    heading: "Derinlemesine: EL, çeviri, PAN, PAC, MTE ve BTI donanımda",
+    html: `<p class="lead">Lab'daki PAC hikâyesi iskelet; asıl ayrıntı ARM64 mimarisinin kendisinde: ayrıcalık exception level'larla katmanlanır, bir istisnada belli register'lar değişir, çeviri TTBR0/TTBR1 bölünmesiyle ve descriptor yürüyüşüyle yapılır, izin bitleri (AP/UXN/PXN) ve PAN kernel/user sınırını zorlar, PAC işaretçileri imzalar, MTE belleği etiketler, BTI dallanmayı sınırlar. Bu bölüm o katmanı <strong>Arm Architecture Reference Manual</strong>'ı (burada otorite odur), Apple'ın pointer authentication belgesini ve XNU <code>osfmk/arm64</code> kaynağını referans alarak açar; İngilizce alıntılar verildiği gibi bırakılmıştır. x86 tarafının sayfa tablosu resmi için [[linux-vm]]; XNU'nun user/kernel adres uzayı için [[macos-vm]].</p>
 
-<h3>1. Exception level'lar: ayrıcalığın katmanları</h3>
-<p>ARM64'te çalışma, dört <strong>exception level</strong>'a (EL) bölünür. Her seviye bir altındakinden daha ayrıcalıklıdır ve kendi stack pointer'ına, sistem register'larına ve adres çevirisine sahiptir:</p>
+<h3>1. Exception level'lar: EL0'dan EL3'e ayrıcalık merdiveni</h3>
+<p>AArch64'te çalışma, dört <strong>exception level</strong>'a (EL) bölünür. Her seviye bir altındakinden daha ayrıcalıklıdır; kendi stack pointer'ı (<code>SP_ELx</code>), kendi sistem register'ları ve kendi adres çevirisi vardır. x86'daki iki katlı ring 0 / ring 3 ayrımının ARM karşılığıdır — ama dört katlı:</p>
 <div class="deflist">
-<div><dt>EL0</dt><dd>User mode. Uygulama kodu burada çalışır; doğrudan donanıma veya kernel belleğine erişemez. x86'daki ring 3 karşılığı.</dd></div>
-<div><dt>EL1</dt><dd>Kernel mode. XNU kernel'i burada çalışır. Bir system call, EL0'dan EL1'e kontrollü bir geçiştir (<code>svc</code> komutu).</dd></div>
-<div><dt>EL2</dt><dd>Hypervisor. Apple Silicon'da kernel'in bütünlüğünü korumak için kullanılır: kernel (EL1) bile kendi sayfa tablosu izinlerini keyfî değiştiremez, çünkü daha ayrıcalıklı bir katman onu kısıtlar.</dd></div>
-<div><dt>EL3</dt><dd>Secure monitor. En ayrıcalıklı katman; secure/non-secure dünya geçişlerini yönetir. Apple'ın güven kökü (boot ROM, SEP ile birlikte) bu seviyenin altında konumlanır.</dd></div>
+<div><dt>EL0 — user</dt><dd>Uygulama kodu. Doğrudan donanıma veya kernel belleğine erişemez; ayrıcalıklı register'lara (<code>MSR</code>/<code>MRS</code>) yazamaz. x86 ring 3.</dd></div>
+<div><dt>EL1 — kernel</dt><dd>XNU burada çalışır. Bir system call, EL0'dan EL1'e <code>svc</code> ile kontrollü bir geçiştir (ayrıntı: [[macos-kernel-arch]]). x86 ring 0.</dd></div>
+<div><dt>EL2 — hypervisor</dt><dd>Apple Silicon'da kernel'in bütünlüğünü korumak için kullanılır: EL1 (kernel) bile belli sayfa izinlerini keyfî gevşetemez, çünkü daha ayrıcalıklı bir katman (ve PPL gibi mekanizmalar) onu kısıtlar.</dd></div>
+<div><dt>EL3 — secure monitor</dt><dd>En ayrıcalıklı katman; secure/non-secure dünya geçişlerini yönetir. Apple'ın güven kökü (boot ROM, SEP ile birlikte: [[macos-sep]]) bu çerçevenin altında konumlanır.</dd></div>
 </div>
-<p>Bu katmanlı yapı ofansif açıdan kritiktir: bir EL0 exploit'i ancak bir sonraki sınırı (EL0→EL1) aşabilirse kernel'i ele geçirir; EL1 ele geçse bile EL2/EL3 bazı garantileri (örn. sayfa izinleri, PPL) ayakta tutmaya devam eder. Savunma, her sınırı ayrı bir çitle donanımda zorlar.</p>
+<p>Bu katmanlı yapı ofansif açıdan kritiktir: bir EL0 exploit'i ancak bir sonraki sınırı (EL0→EL1) aşabilirse kernel'i ele geçirir; EL1 ele geçse bile EL2/EL3 bazı garantileri ayakta tutmaya devam eder. Savunma her sınırı ayrı bir çitle donanımda zorlar ([[macos-mitigations]]).</p>
 
-<h3>2. İstisna işleme: vector table ve bağlam register'ları</h3>
-<p>Bir system call, interrupt ya da hata (fault) olduğunda CPU bir <strong>exception</strong> alır ve çalışmayı o anki EL'den (ya da bir üst EL'e geçerek) <strong>exception vector table</strong>'daki ilgili girişe dallandırır. Vektör tablosunun adresi <code>VBAR_ELn</code> register'ında durur. Exception alındığında donanım üç register doldurur:</p>
+<h3>2. İstisna girişi: hangi register'lar değişir?</h3>
+<p>Bir system call, interrupt ya da fault olduğunda CPU bir <strong>exception</strong> alır ve <code>VBAR_ELx</code>'teki <strong>vector table</strong>'ın ilgili girişine dallanır. Bu tablo 16 giriş taşır (dört kaynak × dört tür: synchronous / IRQ / FIQ / SError) ve her giriş 0x80 bayt yer kaplar. İstisna <em>alınan</em> EL'in register'ları otomatik olarak doldurulur — bu küme ARM64 istisna modelinin kalbidir:</p>
 <div class="deflist">
-<div><dt>ESR_ELn</dt><dd>Exception Syndrome Register. İstisnanın <em>nedenini</em> kodlar: hangi sınıf (system call, data abort, instruction abort, PAC failure…) ve ayrıntıları.</dd></div>
-<div><dt>ELR_ELn</dt><dd>Exception Link Register. İstisnadan dönülecek adres — yani kesilen komutun konumu. <code>eret</code> buraya döner.</dd></div>
-<div><dt>SPSR_ELn</dt><dd>Saved Program Status Register. İstisna anındaki işlemci durumu (bayraklar, önceki EL, interrupt maskeleri) burada saklanır ve dönüşte geri yüklenir.</dd></div>
+<div><dt>ELR_ELx — Exception Link Register</dt><dd>Dönülecek adres (kesilen komutun / tercih edilen dönüş noktasının konumu). <code>eret</code> buraya döner. x86'daki yığına itilen dönüş adresinin karşılığı, ama bir register'da.</dd></div>
+<div><dt>SPSR_ELx — Saved Program Status Register</dt><dd>İstisna anındaki PSTATE: koşul bayrakları, önceki EL, interrupt maskeleri, ve <strong>PAN/BTYPE</strong> gibi durum bitleri. <code>eret</code>'te geri yüklenir.</dd></div>
+<div><dt>ESR_ELx — Exception Syndrome Register</dt><dd>İstisnanın <em>nedeni</em>. Üstteki <strong>EC</strong> (exception class) türü söyler (SVC, data abort, instruction abort, PAC failure…), alttaki <strong>ISS</strong> ayrıntıyı taşır. Handler önce buraya bakıp dallanır.</dd></div>
+<div><dt>FAR_ELx — Fault Address Register</dt><dd>Bir translation/permission fault'ta <em>hatalı sanal adres</em> buraya yazılır. x86'daki <code>CR2</code>'nin birebir karşılığıdır — "neye erişilmeye çalışıldı" sorusunu yanıtlar.</dd></div>
+<div><dt>VBAR_ELx — Vector Base Address Register</dt><dd>İstisnada <em>değişmez</em>; CPU'nun vektör tablosunu bulmak için okuduğu tabandır. Kernel önyüklemede bunu kendi tablosuna kurar.</dd></div>
 </div>
-<p>Bir translation fault — örneğin geçersiz bir işaretçiye erişim — tam olarak bu yolla bir data abort'a dönüşür; ESR nedeni taşır, kernel handler'ı devreye girer ve çoğu durumda süreç öldürülür. PAC'ın bir saldırıyı çökerttiği an da budur: bozuk işaretçiye erişim bir fault üretir.</p>
+<p>Böylece bir geçersiz işaretçiye erişim şu zinciri doğurur: çeviri başarısız → data abort (synchronous exception) → <code>FAR_EL1</code> hatalı adresi, <code>ESR_EL1</code> nedeni taşır → <code>VBAR_EL1</code> vektöründen kernel handler'ı çalışır → çoğu durumda süreç <code>SIGSEGV</code>/<code>SIGBUS</code> ile öldürülür. <strong>PAC'ın bir saldırıyı çökerttiği an tam da budur</strong>: doğrulanmamış işaretçi bozulur, ona erişim bir abort'a döner.</p>
+<div class="manpage src-code"><div class="ref">osfmk/arm64 · sleh.c — sleh_synchronous()</div><p>Düşük seviye vektör (<code>ExceptionVectorsBase</code>) kullanıcı durumunu saklar ve C diliyle yazılı ikinci-seviye işleyici <code>sleh_synchronous</code>'a dallanır; bu fonksiyon <code>ESR_EL1</code>'in EC alanına bakar — <code>ESR_EC_DABORT_*</code> ise sayfa hatası yoluna (<code>vm_fault</code>), <code>ESR_EC_SVC_64</code> ise sistem çağrısına gider. Fonksiyon/sabit adları XNU sürümüne göre değişir; mantık sabittir.</p></div>
 
-<h3>3. Donanım page table ve bellek izinleri</h3>
-<p>Her EL'in kendi adres çevirisi vardır; sanal adresten fiziksele çeviri çok seviyeli page table'larla yapılır ve çeviri register'ları (<code>TTBR0_EL1</code> user alanı, <code>TTBR1_EL1</code> kernel alanı) tabanları tutar. Her page table girişi yalnızca eşlemeyi değil, <strong>izinleri</strong> de taşır: okunabilir mi, yazılabilir mi, çalıştırılabilir mi (XN — execute-never), hangi EL'den erişilebilir. W^X (bir sayfa aynı anda hem yazılabilir hem çalıştırılabilir olamaz) bu izin bitleriyle donanımda zorlanır. Apple Silicon'da bu izinleri kernel'in bile keyfî gevşetememesi, PPL ve EL2 gibi katmanların işidir (ileri modüllerin konusu).</p>
-
-<h3>4. PAN — Privileged Access Never</h3>
-<p>Klasik bir kernel exploit kalıbı, kernel'i (EL1) saldırganın kontrol ettiği user (EL0) belleğine yönlendirmektir (x86 dünyasındaki ret2usr'ın akrabası). <strong>PAN</strong> bunu donanımda keser: PAN biti etkinken, EL1 kodu EL0'a ait sayfalara doğrudan erişmeye kalkarsa bir fault alır. Kernel'in user belleğiyle alışverişi, ancak izinin açıkça verildiği kontrollü kopyalama yollarından (örn. <code>copyin</code>/<code>copyout</code>) geçmek zorunda kalır. Böylece "kernel yanlışlıkla saldırgan verisini çalıştırır/okur" sınıfı büyük ölçüde kapanır. PAN, ARMv8.1 ile gelir ve x86'daki SMAP'in karşılığıdır.</p>
-
-<h3>5. PAC — Pointer Authentication Code</h3>
-<p>Pointer authentication, bir işaretçiye kriptografik bir imza ekler ve kullanılmadan önce bu imzayı doğrular. İmza, işaretçinin sanal adres için kullanılmayan üst bitlerine sığar — yani ayrı bir yer gerekmez.</p>
-<div class="manpage src-apple"><div class="ref">pointer authentication</div><p class="orig">Pointer authentication works by offering a special CPU instruction to add a cryptographic signature — or PAC — to unused high-order bits of a pointer before storing the pointer. Another instruction removes and authenticates the signature after reading the pointer back from memory.</p><p>İmza, işaretçi belleğe yazılmadan önce <code>pacia</code> gibi bir komutla eklenir; geri okunduğunda <code>autia</code> gibi bir komutla doğrulanıp sökülür. Yazma ile okuma arasında işaretçi değiştirilmişse imza artık tutmaz.</p></div>
-<p>Doğrulama başarısız olduğunda CPU işaretçiyi sessizce "düzeltmez"; bilinçli olarak geçersiz kılar:</p>
-<div class="manpage src-apple"><div class="ref">pointer authentication</div><p class="orig">Any change to the stored value between the write and the read invalidates the signature. The CPU interprets authentication failure as memory corruption and sets a high-order bit in the pointer, making the pointer invalid and causing the app to crash.</p><p>Saldırgan dönüş adresini değiştirse bile geçerli imzayı üretemediği için doğrulama tutmaz; işaretçi geçersizleşir ve kullanıldığında süreç çöker. ROP/JOP zincirleri tam burada kırılır.</p></div>
-
-<h3>6. PAC anahtarları ve bağlam (diversification)</h3>
-<p>İmza yalnızca adresin değil; bir <strong>key</strong>'in ve isteğe bağlı bir <em>salt</em>/bağlam değerinin de fonksiyonudur. Anahtar CPU'da tutulur ve user alanına açılmaz; bu yüzden saldırgan, anahtarı bilmeden geçerli bir imza <em>hesaplayamaz</em>. Apple, bağlamı işaretçi türüne göre çeşitlendirir (diversification) — böylece bir bağlamda geçerli bir imzalı işaretçi başka bir bağlama kopyalanamaz:</p>
-<div class="manpage src-apple"><div class="ref">pointer authentication</div><p class="orig">Return addresses are signed with a key that’s unique per process, using a salt derived from the stack pointer.
-Function pointers are signed with a key that’s fixed across all processes, allowing sharing of library code between processes.
-Virtual method table entries are signed with a key that’s shared across all apps, using a salt derived from the method signature.</p><p>Return address'ler sürece özel bir anahtar ve stack pointer'dan türetilmiş bir salt ile; function pointer'lar paylaşılabilir kütüphane kodu için süreçler arası sabit bir anahtarla; C++ vtable girişleri ise method signature'dan türetilmiş bir salt ile imzalanır. Böylece bir slot'tan çalınan imzalı işaretçi başka bir slot'ta işe yaramaz.</p></div>
-<p>Apple bu şemayı donanımda daha da sertleştirmeye devam eder; yeni nesillerde return address korumasını güçlendiren bir eklenti (PAuth_LR) <em>"closes off additional classes of return-oriented programming (ROP) attacks that reuse existing stack frames"</em> — yani var olan stack frame'leri yeniden kullanan ROP sınıflarını da kapatır.</p>
-
-<h3>7. MTE ve BTI: hatayı ve dallanmayı hedefleyen katmanlar</h3>
-<p>PAC kontrol akışını, PAN kernel/user sınırını korur; son iki donanım katmanı farklı aşamaları hedefler:</p>
+<h3>3. Çeviri: TTBR0/TTBR1 bölünmesi, TCR_EL1 ve granül</h3>
+<p>Her EL'in kendi adres çevirisi vardır. ARM64'ün x86'dan en belirgin farkı, kullanıcı ve kernel alanının <strong>iki ayrı taban register'ına</strong> bölünmesidir:</p>
 <div class="deflist">
-<div><dt>MTE</dt><dd>Memory Tagging Extension (ARMv8.5). Bellek küçük granüllere bölünür ve her allocation'a 4-bitlik bir <em>tag</em> verilir; işaretçinin üst bitlerinde de aynı tag taşınır. Her erişimde donanım işaretçinin tag'i ile belleğin tag'ini karşılaştırır. Uyuşmazsa bir tag check fault doğar. <strong>use-after-free</strong> (bellek free'de yeniden etiketlenir) ve <strong>buffer overflow</strong> (komşu allocation farklı tag taşır) gibi hatalar böylece daha oluşurken yakalanır — merdivenin ilk basamağı hedeflenir.</dd></div>
-<div><dt>BTI</dt><dd>Branch Target Identification (ARMv8.5). Dolaylı dallar (indirect branch) yalnızca açıkça işaretlenmiş hedeflere (<code>bti</code> landing pad) atlayabilir. Rastgele bir komut ortasına sıçrayarak gadget zinciri kurmayı (özellikle JOP) zorlaştırır — PAC'ı tamamlayan bir control-flow integrity katmanıdır.</dd></div>
+<div><dt>TTBR0_EL1</dt><dd>Düşük adresleri çevirir — tipik olarak <strong>user</strong> alanı (<code>0x0…</code>). Context switch'te süreçten sürece değişir (süreç yalıtımının kalbi).</dd></div>
+<div><dt>TTBR1_EL1</dt><dd>Yüksek adresleri çevirir — <strong>kernel</strong> alanı (<code>0xffff…</code>). Genelde süreçler arası paylaşılır ve nadiren değişir.</dd></div>
+<div><dt>TCR_EL1</dt><dd>Translation Control Register. Her iki bölgenin boyutunu (<code>T0SZ</code>/<code>T1SZ</code>), granül boyutunu (<code>TG0</code>/<code>TG1</code>) ve top-byte davranışını (<code>TBI0</code>/<code>TBI1</code>) belirler. Bir VA'nın TTBR0'a mı TTBR1'e mi gideceğini, adresin üst bitlerinin 0 mı 1 mi olduğu seçer.</dd></div>
 </div>
-<p class="prose"><em>Not:</em> MTE/BTI'nin verbatim mimari tanımları ARM Architecture Reference Manual'da yer alır; burada mekanizma Apple Platform Security ve ARM belgelerinden <strong>özetlenmiştir</strong>, birebir alıntı verilmemiştir.</p>
+<p>Bu, x86-64'ün tek <code>CR3</code> + "canonical" üst-bit kuralının yerine geçen, daha temiz bir ayrımdır: iki uç, iki ayrı register. [[linux-vm]]'deki x86 PML4 yürüyüşüyle aynı fikir (çok seviyeli ağaç + ofset), farklı iskelet.</p>
+<p><strong>Granül</strong> sayfa boyutunu ve her tablonun indeks genişliğini belirler. ARM üç granül tanımlar: <strong>4K</strong> (9-bit indeks/seviye, 12-bit ofset), <strong>16K</strong> (11-bit indeks, 14-bit ofset) ve <strong>64K</strong> (13-bit indeks, 16-bit ofset). <strong>Apple Silicon ve iOS 16K granül kullanır</strong> — yani sayfa 16384 bayttır, x86/Linux'un 4096'sı değil. 16K + 47-bit anlamlı VA ile çeviri <strong>üç seviyeye</strong> iner (L1→L2→L3), x86'nın dört seviyesi yerine. Bir 47-bit kullanıcı VA'sı şöyle bölünür:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">63:48</span><span class="nm">TTBR seçimi / üst</span></div>
+  <div class="bitcell k"><span class="r">46:36 · L1</span><span class="nm">11-bit indeks</span></div>
+  <div class="bitcell k"><span class="r">35:25 · L2</span><span class="nm">11-bit indeks</span></div>
+  <div class="bitcell k"><span class="r">24:14 · L3</span><span class="nm">11-bit indeks</span></div>
+  <div class="bitcell wide"><span class="r">13:0 · ofset</span><span class="nm">16K sayfa içinde konum</span></div>
+  <span class="legend">Apple 16K granül, 47-bit VA: üç tablo (her biri 2048 giriş). 4K granülde indeksler 9-bit olur ve bir seviye daha (toplam dört) eklenir.</span>
+</div>
 
-<h3>8. Ofansif korumalar modülüyle bağ</h3>
-<p>Ofansif izlekteki <strong>korumalar</strong> modülü (Modül 4) bu katmanları sömürü boru hattının üstüne yerleştirir: NX/ASLR/canary/RELRO büyük ölçüde yazılım korumalarıydı; burada gördüğün PAC, PAN, MTE ve BTI ise aynı basamakları <em>silikonun içinde</em> savunur. Donanımda zorlanan bir koruma, bir yazılım kontrolünden çok daha zor aşılır — ama hiçbiri mutlak değildir: bir signing gadget PAC'ı, olasılıksal bir tag çarpışması MTE'yi aşındırabilir. Katmanlar bu yüzden birlikte durur.</p>`
+<h3>4. Descriptor anatomisi: block/table ve izin bitleri</h3>
+<p>Yürüyüşün her adımı bir <strong>descriptor</strong> (tanımlayıcı) okur. L1/L2'de bir descriptor ya bir sonraki tabloya işaret eder (<strong>table descriptor</strong>) ya da doğrudan büyük bir fiziksel bloğa (<strong>block descriptor</strong> — x86'daki huge page'in karşılığı); L3'te ise bir <strong>page descriptor</strong>'dır. Bit 0 geçerlilik, bit 1 ise "block mı table/page mi" ayrımıdır. Son descriptor yalnızca fiziksel adresi değil, <strong>izinleri</strong> de taşır:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">54</span><span class="nm">UXN</span></div>
+  <div class="bitcell sec"><span class="r">53</span><span class="nm">PXN</span></div>
+  <div class="bitcell"><span class="r">52</span><span class="nm">Contig</span></div>
+  <div class="bitcell"><span class="r">50</span><span class="nm">GP (BTI)</span></div>
+  <div class="bitcell wide k"><span class="r">47:14</span><span class="nm">Çıkış adresi (fiziksel çerçeve)</span></div>
+  <div class="bitcell"><span class="r">11</span><span class="nm">nG</span></div>
+  <div class="bitcell ok"><span class="r">10</span><span class="nm">AF</span></div>
+  <div class="bitcell"><span class="r">9:8</span><span class="nm">SH</span></div>
+  <div class="bitcell sec"><span class="r">7:6</span><span class="nm">AP[2:1]</span></div>
+  <div class="bitcell"><span class="r">4:2</span><span class="nm">AttrIndx</span></div>
+  <div class="bitcell k"><span class="r">1</span><span class="nm">T/P</span></div>
+  <div class="bitcell k"><span class="r">0</span><span class="nm">V</span></div>
+  <span class="legend">AArch64 stage-1 page descriptor (temsilî düzen; tam bit yerleşimi granül ve Arm ARM sürümüne göre değişir). Kırmızı: güvenlik-kritik izin bitleri.</span>
+</div>
+<div class="deflist">
+<div><dt>AP[2:1] — access permission</dt><dd>İki bit, hem yazılabilirliği hem EL0 erişimini kodlar: <code>AP[2]</code>=1 salt-okunur, <code>AP[1]</code>=1 EL0'dan erişilebilir. Yani 00=yalnız EL1 RW, 01=EL0+EL1 RW, 10=yalnız EL1 RO, 11=EL0+EL1 RO. x86 PTE'deki R/W + U/S ikilisinin ARM karşılığı.</dd></div>
+<div><dt>UXN / PXN — execute-never</dt><dd><strong>UXN</strong> (Unprivileged XN): EL0 bu sayfadan komut getiremez. <strong>PXN</strong> (Privileged XN): EL1 (kernel) getiremez. x86'nın tek <code>NX</code> bitinin iki ayrıcalık seviyesine ayrılmış hâli. W^X (bir sayfa aynı anda yazılabilir+çalıştırılabilir olamaz) bu bitlerle donanımda zorlanır.</dd></div>
+<div><dt>AF — access flag</dt><dd>Donanım/çekirdek sayfaya ilk erişimde işaretler; reclaim/LRU kararlarının girdisidir (x86 Accessed bitinin karşılığı).</dd></div>
+<div><dt>AttrIndx, SH, nG</dt><dd>AttrIndx bellek tipini (<code>MAIR_EL1</code> üstünden: normal / device / uncacheable) seçer; SH shareability; nG "not global" TLB etiketleme. MMIO ve DMA sayfaları için AttrIndx kritiktir.</dd></div>
+</div>
+<div class="manpage src-spec"><div class="ref">Arm ARM · VMSAv8-64 — Translation table descriptor formats</div><p>Arm mimarisi, stage-1 çeviride son seviye descriptor\'ının alt özniteliklerinde <code>AP[2:1]</code> erişim izinlerini (yazılabilirlik + unprivileged erişim) ve <code>AttrIndx</code>/<code>SH</code> bellek tipini, üst özniteliklerinde ise <code>UXN</code>/<code>PXN</code> execute-never bitlerini taşıdığını tanımlar. İzin denetimi her erişimde donanımca uygulanır; tam bit yerleşimi seçilen granüle ve mimari sürümüne göre değişir — birincil kaynak Arm ARM\'dır (burada Türkçe özet verilmiştir).</p></div>
+
+<h3>5. PAN ve PXN/UXN: kernel/user sınırını zorlamak</h3>
+<p>Klasik bir kernel exploit kalıbı, kernel'i (EL1) saldırganın kontrol ettiği user (EL0) belleğine yönlendirmektir — x86'daki <em>ret2usr</em>'ın akrabası. İki donanım katmanı bunu keser:</p>
+<p><strong>PXN/UXN</strong> (yukarıdaki descriptor bitleri) kernel'in user sayfasından <em>kod çalıştırmasını</em> engeller — x86'daki <strong>SMEP</strong>'in karşılığı. <strong>PAN</strong> (Privileged Access Never) ise kernel'in user belleğine <em>veri olarak</em> dokunmasını engeller: <code>PSTATE.PAN</code> biti etkinken, EL1 kodu EL0 sayfalarına doğrudan okuma/yazma yaparsa fault alır. Bu x86'daki <strong>SMAP</strong>'in karşılığıdır ve <strong>ARMv8.1</strong> ile gelir. Kernel'in user belleğiyle alışverişi bu yüzden yalnızca denetimli kopyalama yollarından (<code>copyin</code>/<code>copyout</code>) geçmek zorundadır; bu rutinler PAN'ı yalnızca o kopyalama anında kontrollü kapatıp hemen geri açar. Böylece "kernel yanlışlıkla saldırgan verisini okur/çalıştırır" sınıfı büyük ölçüde kapanır (savunma çerçevesi: [[offensive-mitigations]]).</p>
+
+<h3>6. PAC — pointer authentication (ARMv8.3)</h3>
+<p><strong>PAC</strong>, bir işaretçiye kriptografik bir imza ekler ve kullanılmadan önce doğrular. İmza, işaretçinin sanal adres için <em>kullanılmayan üst bitlerine</em> sığar; ayrı bir yer gerekmez.</p>
+<div class="manpage src-apple"><div class="ref">pointer authentication</div><p class="orig">Pointer authentication works by offering a special CPU instruction to add a cryptographic signature — or PAC — to unused high-order bits of a pointer before storing the pointer. Another instruction removes and authenticates the signature after reading the pointer back from memory.</p><p>İmza, işaretçi belleğe yazılmadan önce <code>pac*</code> komutuyla eklenir; geri okunduğunda <code>aut*</code> komutuyla doğrulanıp sökülür. Yazma ile okuma arasında işaretçi değiştirilmişse imza artık tutmaz.</p></div>
+<p>Donanım beş <strong>anahtar</strong> tutar, hepsi CPU içinde, user alanına açılmaz: komut işaretçileri için <code>APIAKey</code>/<code>APIBKey</code> (I = instruction), veri işaretçileri için <code>APDAKey</code>/<code>APDBKey</code> (D = data) ve genel amaçlı <code>APGAKey</code> (keyfi veri üstünde MAC için <code>pacga</code>). İmza her zaman adres + anahtar + bir <strong>modifier</strong> (salt/bağlam) fonksiyonudur. Komut aileleri:</p>
+<div class="deflist">
+<div><dt><code>paci*</code> / <code>pacd*</code> — imzala</dt><dd><code>pacia x30, sp</code> dönüş adresini IA anahtarı ve modifier=SP ile imzalar. Kısayollar: <code>paciasp</code>/<code>pacibsp</code> (modifier otomatik SP). Apple'ın arm64e derleyicisi dönüş adresleri için geleneksel olarak <strong>B anahtarını</strong> kullanır — otool çıktısındaki <code>pacibsp</code> ve <code>retab</code> bunun izidir.</dd></div>
+<div><dt><code>auti*</code> / <code>autd*</code> — doğrula</dt><dd><code>autia</code>/<code>autibsp</code> imzayı yeniden hesaplayıp karşılaştırır; tutarsa üst bitleri temizler, tutmazsa işaretçiyi bozar.</dd></div>
+<div><dt>Birleşik komutlar</dt><dd><code>retab</code> (doğrula + <code>ret</code>), <code>braa</code>/<code>blraa</code> (doğrula + dolaylı dal/çağrı), <code>xpaci</code>/<code>xpacd</code> (imzayı yalnızca sök). Tek komutta doğrulama + kullanım, bir "doğrula sonra değiştir" yarışını kapatır.</dd></div>
+</div>
+<p>Doğrulama başarısız olduğunda CPU işaretçiyi sessizce düzeltmez; bilinçli olarak geçersiz kılar:</p>
+<div class="manpage src-apple"><div class="ref">pointer authentication</div><p class="orig">Any change to the stored value between the write and the read invalidates the signature. The CPU interprets authentication failure as memory corruption and sets a high-order bit in the pointer, making the pointer invalid and causing the app to crash.</p><p>Klasik ARMv8.3'te bozuk işaretçi ancak <em>kullanıldığında</em> bir translation fault üretir; <strong>FPAC</strong> eklentisiyle (ve Apple'ın varyantıyla) doğrulama anında doğrudan bir istisna doğar. İkisi de aynı sonuca varır: ROP/JOP zincirleri kırılır. Anahtar ayrımı, modifier mantığı ve atlatma yüzeyinin tam detayı ayrı modülde: [[macos-pac]].</p></div>
+
+<h3>7. MTE — memory tagging (ARMv8.5)</h3>
+<p>PAC kontrol akışını korur ama bir bellek bozulmasının <em>kaynağını</em> (use-after-free, overflow) değil, sonucunu (ele geçirilen işaretçi) hedefler. <strong>MTE</strong> ise hatayı daha oluşurken yakalamayı amaçlar — merdivenin ilk basamağını. Fikir ikilidir: her 16-baytlık bellek granülüne 4-bitlik bir <strong>allocation tag</strong> saklanır (bellekte, adreslenemez bir yan-dizide), ve her işaretçinin üst byte'ında (bit [59:56], top-byte-ignore sayesinde adreslemeye karışmadan) bir <strong>logical tag</strong> taşınır.</p>
+<div class="deflist">
+<div><dt>Etiketleme komutları</dt><dd><code>IRG</code> (işaretçiye rastgele tag ekle), <code>STG</code>/<code>ST2G</code> (belleğin tag'ini yaz), <code>LDG</code> (tag oku), <code>ADDG</code>/<code>SUBG</code> (tag koruyarak aritmetik). Allocator her <code>malloc</code>'ta yeni bir tag seçer, <code>free</code>'de granülü <em>yeniden etiketler</em>.</dd></div>
+<div><dt>Tag check</dt><dd>Her yükleme/saklamada donanım işaretçinin tag'i ile belleğin tag'ini karşılaştırır. Uyuşmazsa bir <strong>tag check fault</strong> doğar. <code>SCTLR_EL1.TCF</code> ile senkron (hata anında dur) veya asenkron (biriktir) mod seçilir.</dd></div>
+</div>
+<p>Böylece <strong>use-after-free</strong> (serbest bırakılan bölge yeniden etiketlenir; eski işaretçinin tag'i artık tutmaz) ve <strong>linear overflow</strong> (komşu allocation farklı tag taşır) olasılıksal olarak yakalanır — tag 4-bit olduğu için yakalama şansı ~15/16'dır, mutlak değil. Apple bunu, kernel ve kullanıcı alanında daima-açık ve senkron çalışan sertleştirilmiş bir biçimde (Enhanced MTE / Memory Integrity Enforcement) "Enhanced Security"nin temeli olarak konumlandırır. UAF sömürüsünün bu katmanla nasıl zorlaştığı ofansif izlektedir: [[offensive-uaf]].</p>
+<p class="prose"><em>Not:</em> MTE/BTI'nin birebir mimari tanımları Arm ARM'dadır; buradaki mekanizma Arm ARM, ARM MTE belgeleri ve Apple Platform Security'den <strong>özetlenmiştir</strong>, verbatim alıntı değildir. Apple'ın belirli ürün/nesil ayrıntıları hızla değiştiği için kavramsal düzeyde bırakılmıştır.</p>
+
+<h3>8. BTI — branch target identification (ARMv8.5)</h3>
+<p>PAC dönüş adreslerini ve imzalı işaretçileri korur; <strong>BTI</strong> dolaylı dalların (indirect branch) <em>hedefini</em> kısıtlar. "Guarded" olarak işaretlenmiş sayfalarda (descriptor'daki <code>GP</code> biti, bit 50), bir dolaylı dal yalnızca açıkça bir <code>bti</code> landing pad ile başlayan bir hedefe atlayabilir; başka bir komutun ortasına sıçramak <code>PSTATE.BTYPE</code> üzerinden bir Branch Target istisnası doğurur. <code>bti c</code> (çağrı hedefi), <code>bti j</code> (atlama hedefi), <code>bti jc</code> çeşitleri vardır. Bu, rastgele gadget'lara sıçrayarak zincir kurmayı — özellikle JOP'u — zorlaştıran, PAC'ı tamamlayan bir control-flow integrity katmanıdır.</p>
+
+<h3>9. commpage ve CNTVCT: zaman, hızlı-yol ve zamanlama yüzeyi</h3>
+<p>Her system call bir EL0→EL1 geçişi demektir ve ucuz değildir. Bazı veriler ise o kadar sık ve zararsızdır ki çekirdek onları bir <strong>commpage</strong>'de (her sürecin adres uzayına sabit adrese salt-okunur eşlenen paylaşılan sayfa) sunar: zaman damgaları, CPU yetenek bitleri ve hızlı-yol sabitleri. <code>gettimeofday</code>/<code>mach_absolute_time</code>'ın hızlı yolu buradan ve kullanıcıdan okunabilen sanal sayaç register'ı <code>CNTVCT_EL0</code>'dan (frekansı <code>CNTFRQ_EL0</code>) okur — trap'e hiç girmeden. Güvenlik açısından ilginç yanı şudur: yüksek çözünürlüklü, user-alanından erişilebilir bir zaman kaynağı, zamanlama yan-kanallarının (Spectre türevleri, hatta PAC/MTE tag'lerini olasılıksal zorlamaya yönelik denemeler) ölçüm aracıdır. Bu yüzden zamanlayıcı çözünürlüğü ve commpage içeriği bir saldırı yüzeyi değerlendirmesinin parçasıdır.</p>
+
+<h3>10. Neden arm64e Apple güvenliğinin merkezinde?</h3>
+<p>Apple Silicon (A12 ve sonrası, M serisi) <strong>arm64e</strong> ABI'siyle gelir: PAC'ı yalnızca dönüş adreslerinde değil, fonksiyon işaretçilerinde, C++ vtable girişlerinde ve kernel veri yapılarındaki kritik işaretçilerde de kullanan sertleştirilmiş bir ARM64.</p>
+<div class="manpage src-book"><div class="ref">Levin · *OS Internals</div><p>Levin, Apple'ın arm64e'yi yalnızca bir ABI etiketi olarak değil, pointer authentication'ı çekirdeğin içine derin işleyen bir güvenlik çerçevesi olarak ele aldığını vurgular: dönüş adresleri, kritik fonksiyon işaretçileri ve bazı çekirdek yapıları imzalanır, ve bu koruma PPL/EL2 gibi daha ayrıcalıklı katmanlarla birlikte bir derinlik-savunması oluşturur. (Türkçe özet; kitabın metni birebir aktarılmamıştır.)</p></div>
+<p> Buraya PAN/PXN/UXN ile donanımda zorlanan user/kernel sınırı, W^X, ve yeni nesillerde MTE/BTI eklenir. Bütün bu katmanlar <em>silikonun içinde</em> durduğu için bir yazılım kontrolünden çok daha zor aşılır — ama hiçbiri mutlak değildir: bir signing gadget ya da imzalı-işaretçi yeniden kullanımı PAC'ı, 4-bitlik bir tag çarpışması MTE'yi aşındırabilir, bir EL2 hatası PPL garantisini çökertebilir. Katmanlar bu yüzden birlikte durur. Ofansif izlekte bu donanım korumalarının sömürü boru hattının her basamağına nasıl oturduğu anlatılır: [[offensive-mitigations]], [[offensive-primitives]]; yazılım koruma tarafı ise [[macos-mitigations]].</p>`
   },
   underHood: {
-    heading: 'Üç donanım koruması',
-    html: '<p class="prose">Bu korumalar yazılım değil, CPU’nun kendisi tarafından uygulanır; bu yüzden aşılması bir yazılım hatasından çok daha zordur. Her biri sömürü boru hattının (exploitation pipeline) farklı bir aşamasını hedefler.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Koruma</th><th>Ne yapar</th><th>Neyi zorlaştırır</th></tr></thead><tbody>' +
-      '<tr><td><b>PAC</b><br><span class="mono">ARMv8.3</span></td><td>İşaretçilere anahtarla kriptografik imza ekler; kullanımdan önce doğrular</td><td>Kontrol akışı ele geçirme (control-flow hijack), ROP/JOP</td></tr>' +
-      '<tr><td><b>PAN</b><br><span class="mono">ARMv8.1</span></td><td>Çekirdeğin (EL1) kullanıcı belleğine (EL0) doğrudan erişimini engeller</td><td>Çekirdeğin saldırgan verisine yönlendirilmesi (ret2usr benzeri)</td></tr>' +
-      '<tr><td><b>MTE</b><br><span class="mono">ARMv8.5</span></td><td>Her ayırmaya ve işaretçiye bir etiket (tag) verir; uyuşmazsa hata üretir</td><td>Use-after-free, tampon taşması (buffer overflow)</td></tr>' +
-      '<tr><td><b>BTI</b><br><span class="mono">ARMv8.5</span></td><td>Dolaylı dalların yalnızca işaretli hedeflere (landing pad) atlamasına izin verir</td><td>JOP gadget zincirleri</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Apple, PAC’ı yalnızca dönüş adreslerinde değil; fonksiyon işaretçilerinde, C++ vtable girişlerinde ve çekirdek veri yapılarındaki kritik işaretçilerde de kullanır. Bu, ofansif izlekteki korumalar modülünün (Modül 4) donanım tarafıdır: orada ASLR/NX/CFI yazılım korumalarıydı; burada imza ve etiket silikonun içinde.</p>'
+    heading: 'ARM64 çeviri yürüyüşü ve bir çeviri hatası',
+    html: '<p class="prose">Bir sanal adrese (ör. <code>0x0001_8a3c_d040</code>) erişimde yürüyüşü donanım (MMU) yapar; çekirdek yalnızca descriptor\'ları kurar ve bir giriş eksik/korumalı olduğunda devreye girer. Aşağıda Apple 16K granül, 47-bit VA üstünde üç seviyeli yürüyüş ve ardından bir izin ihlalinin istisnaya dönüşü (osfmk/arm64; adlar XNU sürümüne göre değişebilir):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">TTBR seçimi</span><span class="where">donanım · MMU</span><p>Adresin üst bitleri 0 → <code>TTBR0_EL1</code> (user kök tablosu); 1 → <code>TTBR1_EL1</code> (kernel). <code>TCR_EL1</code> boyut/granülü verir. Seçilen register L1 tablosunun fiziksel tabanıdır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">L1 descriptor</span><span class="where">bit [46:36]</span><p>Üst 11 bit L1 tablosunda bir giriş seçer. Table descriptor ise L2 tablosunun adresini verir; block descriptor olsaydı doğrudan büyük bir bloğa işaret ederdi.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">L2 descriptor</span><span class="where">bit [35:25]</span><p>Sonraki 11 bit L2\'de bir giriş seçer; o da L3 tablosuna (page table) işaret eder.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">L3 page descriptor</span><span class="where">bit [24:14]</span><p>Son 11 bit L3\'te page descriptor\'ı seçer: çıkış adresi (fiziksel çerçeve) + izin bitleri (AP[2:1], UXN, PXN, AF, AttrIndx). Ofset [13:0] çerçeveye eklenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">izin denetimi</span><span class="where">donanım</span><p>Erişim türü izinlerle karşılaştırılır: EL0\'dan AP uygun mu, yazma ise AP[2]=0 mı, komut getirme ise UXN/PXN izin veriyor mu, PAN etkinse EL1\'den EL0 sayfasına mı erişiliyor? Uygunsa çeviri tamam, TLB\'ye yazılır.</p></div></li>' +
+      '<li class="boundary"><div>izin ihlali / geçersiz descriptor · istisna sınırı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">data abort → FAR/ESR</span><span class="where">donanım</span><p>Çeviri yoksa (V=0) veya izin tutmazsa MMU senkron bir <strong>data abort</strong> üretir: hatalı adres <code>FAR_EL1</code>\'e, neden (EC + ISS: translation fault mı, permission fault mı) <code>ESR_EL1</code>\'e yazılır; <code>ELR_EL1</code>/<code>SPSR_EL1</code> kaydedilir. <em>Bozuk bir PAC işaretçisine erişim de tam burada bu yola girer.</em></p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">VBAR_EL1 → sleh_synchronous()</a><span class="where">osfmk/arm64/sleh.c</span><p>CPU <code>VBAR_EL1</code> vektöründen handler\'a dallanır. <code>ESR_EL1</code>\'in EC alanı data/instruction abort → sayfa hatası yolu.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">vm_fault()</a><span class="where">osfmk/vm</span><p>Hatalı adres geçerli bir VM bölgesine (ve izinlere) düşüyor mu? Düşüyorsa sayfa bağlanır/ CoW kopyalanır; düşmüyorsa süreç <code>SIGSEGV</code>/<code>SIGBUS</code> ile öldürülür. PAC/izin ihlalleri pratikte bu "geçersiz" dalda sonlanır.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Özet: TTBR0/TTBR1 ikiliği süreç ↔ kernel yalıtımını, descriptor izin bitleri (AP/UXN/PXN) + PAN ise erişim güvenliğini donanımda zorlar; bir ihlal her zaman aynı istisna makinesinden (FAR/ESR → VBAR → sleh → vm_fault) geçer. Bu yüzden PAC\'ın bozduğu işaretçi, PAN\'ın yakaladığı kernel erişimi ve klasik bir null-deref aynı yolda buluşur. İlgili resimler: x86 sayfa yürüyüşü [[linux-vm]], XNU adres uzayı [[macos-vm]], istisna/syscall girişi [[macos-kernel-arch]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Bir ikilide PAC komutlarını ara', p: 'Apple Silicon için derlenmiş bir ikilide pacia/autia gibi komutları görebilirsin. (Bu konteynerde macOS araçları yok; çıktı temsilîdir.)',
-        shells: [{ label: 'terminal (macOS) · temsilî', copy: 'otool -tv ./program | grep -E "pac|aut|bti"', pre: '<span class="c">$</span> otool -tv ./program | grep -E "pac|aut"\n<span class="c"># temsilî</span>\n0000000100003f40  <span class="y">pacibsp</span>\n0000000100003f80  <span class="y">retab</span>' }] },
-      { h3: '2. PAC fikrini kavramsal doğrula', p: 'İmza, "adres + bağlam + gizli anahtar"ın bir fonksiyonudur. Anahtar çekirdekte; saldırgan onu bilmeden geçerli imza üretemez. Bu yüzden rastgele bir adres yazmak işe yaramaz — imza alanı tutmaz.',
-        shells: [{ label: 'kavram', copy: 'imza = PAC(adres, bağlam, anahtar)', pre: '<span class="c"># doğrulama:</span>\nautia:  PAC(adres, sp, anahtar) == işaretçideki_imza ?\n        <span class="g">evet</span> → adres kullanılır\n        <span class="hi">hayır</span> → bozuk işaretçi → çöküş' }] }
+      { h3: '1. Mimari ve sayfa boyutu: 16K granül (yalnızca macOS)', p: 'Apple Silicon arm64e çalıştırır ve 16K granül kullanır. Sayfa boyutunun 16384 olması, çeviride ofsetin neden 14 bit olduğunu doğrudan gösterir (2¹⁴ = 16384). Intel Mac\'te arm64e görünmez ve sayfa 4096\'dır.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'uname -m; machine; arch; sysctl hw.pagesize', pre: '<span class="c">$</span> uname -m\narm64\n<span class="c">$</span> machine\n<span class="hi">arm64e</span>                   <span class="c"># Apple Silicon ABI (PAC\'lı); Intel\'de \'x86_64h\'</span>\n<span class="c">$</span> arch\narm64\n<span class="c">$</span> sysctl hw.pagesize\nhw.pagesize: <span class="hi">16384</span>          <span class="c"># 16K granül → ofset 14-bit · Intel Mac\'te 4096</span>' }] },
+      { h3: '2. Donanım güvenlik yeteneklerini oku (yalnızca macOS)', p: 'macOS, ARM mimari özelliklerini hw.optional.arm.FEAT_* sysctl anahtarlarıyla sunar: PAC için FEAT_PAuth, fault-on-auth için FEAT_FPAC, BTI için FEAT_BTI. 1 = var. Not: bazı özellikler (ör. PAN) her zaman açık olduğundan ayrı anahtar olarak görünmeyebilir; MTE anahtarının değeri nesle göre değişir.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (nesle/sürüme göre değişir)', copy: 'sysctl hw.optional.arm | grep -E "FEAT_PAuth|FEAT_FPAC|FEAT_BTI|FEAT_PAN|FEAT_MTE"', pre: '<span class="c">$</span> sysctl hw.optional.arm | grep -E "FEAT_PAuth|FEAT_FPAC|FEAT_BTI|FEAT_PAN|FEAT_MTE"\nhw.optional.arm.FEAT_PAuth: <span class="hi">1</span>      <span class="c"># pointer authentication var</span>\nhw.optional.arm.FEAT_FPAC: <span class="hi">1</span>       <span class="c"># auth hatasında doğrudan fault</span>\nhw.optional.arm.FEAT_BTI: <span class="hi">1</span>        <span class="c"># branch target identification</span>\nhw.optional.arm.FEAT_PAN: 1         <span class="c"># bu anahtar her sürümde listelenmeyebilir</span>\n<span class="c"># FEAT_MTE: cihaz/nesle göre 0, yok, ya da Enhanced biçimde olabilir</span>' }] },
+      { h3: '3. Bir ikilide PAC komutlarını gör (yalnızca macOS)', p: 'arm64e için derlenmiş bir ikiliyi otool -v ile sökersen fonksiyon girişinde pacibsp (dönüş adresini B anahtarıyla imzala) ve çıkışında retab (doğrula + dön) görürsün — Apple\'ın return-address imzalama izi. (Bu konteynerde macOS araçları yok; çıktı temsilîdir.)',
+        shells: [{ label: 'terminal · macOS/arm64e · temsilî çıktı', copy: 'otool -tv ./program | grep -E "pacibsp|retab|autib|bti"', pre: '<span class="c">$</span> otool -tv ./program | grep -nE "pacibsp|retab|bti"\n<span class="c"># temsilî (gerçek adresler ve sıklık ikiliye göre değişir)</span>\n_f:\n0000000100003f40  <span class="y">pacibsp</span>            <span class="c">; giriş: LR\'yi IB anahtarı + SP ile imzala</span>\n0000000100003f44  <span class="y">bti</span>  c              <span class="c">; çağrı hedefi landing pad</span>\n...\n0000000100003f80  <span class="y">retab</span>              <span class="c">; çıkış: doğrula (IB) + ret</span>' }] },
+      { h3: '4. PAC doğrulamasını kavramsal izle', p: 'İmza, "adres + modifier (ör. SP) + gizli anahtar"ın bir fonksiyonudur. Anahtar CPU\'da; saldırgan onu bilmeden geçerli imza üretemez. Rastgele bir adres yazmak işe yaramaz — autib imza alanını yeniden hesaplar ve tutmaz.',
+        shells: [{ label: 'kavram (mimari-bağımsız)', copy: 'PAC = f(adres, modifier, anahtar)', pre: '<span class="c"># imzalama (giriş):</span>\npacibsp:  x30 = adres | PAC(adres, sp, IB_key)\n\n<span class="c"># doğrulama (çıkış):</span>\nretab:    PAC(adres, sp, IB_key) == x30\'daki_imza ?\n          <span class="g">evet</span> → üst bitler temizlenir → ret adres\n          <span class="hi">hayır</span> → işaretçi bozulur → data abort → çöküş' }] }
     ]
   },
   quiz: {
@@ -180,16 +252,21 @@ Virtual method table entries are signed with a key that’s shared across all ap
         ok: 'Doğru. Sanal adresler 64 bitin tamamını kullanmaz; PAC imzayı bu boş üst bitlere yazar, böylece ayrı yer gerekmez.', no: 'İpucu: işaretçi 64 bit ama sanal adres tüm bitleri kullanmaz. Boşluk nerede?' },
       { q: 'Saldırgan bir dönüş adresini değiştirirse autia ne yapar?', opts: ['Adresi düzeltir', 'Bozuk bir işaretçi üretir, kullanınca çöker', 'İmzayı yeniden hesaplar ve kabul eder'], answer: 'Bozuk bir işaretçi üretir, kullanınca çöker',
         ok: 'Doğru. Geçerli imza anahtarsız üretilemez; autia doğrulamayı geçemez ve kasıtlı bozuk işaretçi döndürür, bu da çeviri hatasına yol açar.', no: 'İpucu: saldırgan gizli anahtarı bilmiyor; imza tutmazsa autia ne üretir?' },
-      { q: 'PAN (Privileged Access Never) neyi engeller?', opts: ['Kullanıcının çekirdek belleğine erişimini', 'Çekirdeğin kullanıcı belleğine doğrudan erişimini', 'İki uygulamanın birbirinin belleğine erişimini'], answer: 'Çekirdeğin kullanıcı belleğine doğrudan erişimini',
-        ok: 'Doğru. PAN, EL1 çekirdeğinin EL0 kullanıcı belleğine izinsiz dalmasını engeller; bu, saldırganın çekirdeği kendi verisine yönlendirme yolunu kapatır.', no: 'İpucu: adı "Privileged Access Never" — ayrıcalıklı olan (çekirdek) neye erişemez?' }
+      { q: 'ARM64\'te kullanıcı ve çekirdek adres çevirisi nasıl ayrılır?', opts: ['Tek bir TTBR register\'ı ve canonical bit ile', 'İki ayrı taban register\'ı: TTBR0_EL1 (user) ve TTBR1_EL1 (kernel)', 'ESR_EL1\'in EC alanı ile'], answer: 'İki ayrı taban register\'ı: TTBR0_EL1 (user) ve TTBR1_EL1 (kernel)',
+        ok: 'Doğru. Adresin üst biti 0 ise TTBR0 (düşük/user), 1 ise TTBR1 (yüksek/kernel) kök tablosu kullanılır. x86\'nın tek CR3\'üne karşı daha temiz bir bölünme.', no: 'İpucu: ARM, düşük ve yüksek adresler için ayrı kök tablo register\'ları kullanır.' },
+      { q: 'PAN (Privileged Access Never) ile PXN arasındaki fark nedir?', opts: ['İkisi aynı şeydir', 'PAN çekirdeğin user belleğini okumasını/yazmasını, PXN ise oradan kod çalıştırmasını engeller', 'PAN kullanıcıyı, PXN çekirdeği imzalar'], answer: 'PAN çekirdeğin user belleğini okumasını/yazmasını, PXN ise oradan kod çalıştırmasını engeller',
+        ok: 'Doğru. PAN = veri erişimi engeli (x86 SMAP karşılığı); PXN = ayrıcalıklı execute-never (x86 SMEP karşılığı). İkisi birlikte "kernel\'i user verisine yönlendir" sınıfını kapatır.', no: 'İpucu: biri veri erişimini (SMAP), diğeri komut getirmeyi (SMEP) hedefler.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 20', title: 'Kernel heap ve kalloc', desc: 'Çekirdek bellek ayırıcısı (kalloc zone\'ları) nasıl çalışır ve hangi bug sınıfları burada doğar?' },
   sources: [
-    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'PAC/PAN/MTE, PPL' },
-    { href: 'https://developer.apple.com/documentation/security/preparing-your-app-to-work-with-pointer-authentication', text: 'Apple — Pointer Authentication' },
-    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security' },
-    { href: 'https://developer.arm.com/documentation/', text: 'ARM Architecture Reference Manual', note: 'ARMv8-A' }
+    { href: 'https://developer.arm.com/documentation/ddi0487/latest', text: 'Arm Architecture Reference Manual (DDI0487)', note: 'EL, çeviri, descriptor, PAN/PAC/MTE/BTI (birincil otorite)' },
+    { href: 'https://developer.apple.com/documentation/security/preparing-your-app-to-work-with-pointer-authentication', text: 'Apple — Pointer Authentication', note: 'imza, anahtar, diversification' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'bellek güvenliği, MIE/Enhanced' },
+    { href: 'https://security.apple.com/blog/', text: 'Apple Security Research — blog', note: 'Memory Integrity Enforcement / EMTE' },
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı (osfmk/arm64)', note: 'sleh, vm_fault, pmap' },
+    { href: 'https://newosxbook.com/', text: 'Levin — *OS Internals', note: 'arm64e, PAC/PPL (paraphrase)' },
+    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'PAC/PAN/MTE, PPL' }
   ],
   pageTitle: 'ARM64 Temelleri'
 };

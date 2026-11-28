@@ -31,8 +31,29 @@
 .elig { font-family: var(--f-mono); font-size: 11px; }
 .elig.yes { color: var(--ok); } .elig.no { color: var(--warn); }
 .avgline { font-family: var(--f-mono); font-size: 12px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 8px; margin-top: 2px; }
+/* derin bölüm: scheduling class merdiveni */
+.classladder { display: grid; gap: 7px; margin: 16px 0; }
+.clrow { display: grid; grid-template-columns: 118px minmax(0,1fr); gap: 14px; align-items: baseline; border: 1.5px solid var(--line); border-left-width: 4px; border-radius: 0 9px 9px 0; padding: 9px 13px; background: var(--surface); }
+.clrow .cnm { font-family: var(--f-mono); font-size: 13.5px; font-weight: 700; color: var(--fg); }
+.clrow .cpol { font-family: var(--f-mono); font-size: 10px; color: var(--muted); display: block; margin-top: 2px; letter-spacing: .02em; }
+.clrow .cds { font-size: 14px; color: var(--muted); }
+.clrow.top { border-left-color: var(--bad); } .clrow.top .cnm { color: var(--bad); }
+.clrow.mid { border-left-color: var(--warn); }
+.clrow.fairrow { border-left-color: var(--track); } .clrow.fairrow .cnm { color: var(--track); }
+.clrow.low { border-left-color: var(--line); }
+@media (max-width: 560px) { .clrow { grid-template-columns: 1fr; gap: 3px; } }
+/* derin bölüm: struct alan şeridi (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 // Gerçek değerler: bu konteynerde /proc/self/sched + nice ile ölçüldü (çekirdek 6.18).
@@ -50,7 +71,7 @@ var MODULE = {
   eyebrow: 'Modül 6 · Linux · Zamanlayıcı',
   titleHTML: 'CPU\'yu kim alır? <code>EEVDF</code> zamanlayıcı',
   lede: 'Onlarca süreç aynı anda çalışmak isterken bir çekirdek (core) tek seferde yalnızca birini çalıştırır. Zamanlayıcı (scheduler) sırayı kime vereceğine karar verir. Bu modülde birkaç görevin CPU\'yu adil biçimde paylaşmasını, EEVDF\'in sanal çalışma zamanı (vruntime) ve sanal son tarih (virtual deadline) ile kararını adım adım izleyeceksin.',
-  meta: ['~18 dk', 'ön koşul: süreçler', 'çekirdek: Linux 6.6+ (EEVDF)'],
+  meta: ['~30 dk', 'ön koşul: süreçler, thread', 'çekirdek: Linux 6.6+ (EEVDF)', 'derinlik: man + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'Bir CPU çekirdeği aynı anda tek bir görev (task) çalıştırır. Çalıştırılabilir (runnable) durumdaki görevler bir <strong>çalıştırılabilir kuyrukta (run queue)</strong> bekler; zamanlayıcı her an birini seçip çalıştırır, bir süre sonra durdurup (önalım / preemption) bir başkasını seçer. Göz açıp kapayana dek binlerce kez.',
@@ -149,59 +170,126 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: scheduler nasıl karar verir?",
-    html: `<p class="lead">Scheduler, çalışmaya hazır onlarca thread arasından her an birini seçmek zorundadır. Bu seçim hem adalet (fairness), hem düşük gecikme (latency), hem de verim (throughput) arasında bir dengedir. Linux bunu farklı scheduling class'lar ve 2024'te CFS'in yerini alan EEVDF algoritmasıyla çözer. Bu bölüm man sayfalarına dayanır.</p>
+    html: `<p class="lead">Lab'daki üç görev CFS/EEVDF'in adalet mantığını gösterir; ama scheduler'ın tamamı bundan katmanlıdır: önce <strong>hangi scheduling class</strong> söz sahibi, sonra o sınıfın içinde hangi görev, sonra <strong>hangi CPU</strong>. Bu bölüm o üç soruyu çekirdek kaynağı ve struct seviyesinde açar.</p>
 
-<h3>1. Scheduling class'lar: her thread aynı kurala tabi değil</h3>
-<p>Her thread bir scheduling policy'ye bağlıdır. Real-time policy'ler (FIFO, RR) her zaman normal policy'lerin önüne geçer; yani tek bir SCHED_FIFO thread'i, ne kadar nice olursa olsun tüm normal thread'leri aç bırakabilir.</p>
-<div class="manpage"><div class="ref">7 sched · DESCRIPTION</div><p class="orig">The scheduler is the kernel component that decides which runnable thread will be executed by the CPU next.</p><p>Scheduler, bir sonraki CPU'yu hangi runnable thread'in alacağına karar veren çekirdek bileşenidir. Hangi thread'in "hazır" olduğu, hangi policy'de olduğu ve önceliği bu kararı belirler.</p></div>
-<div class="deflist">
-<div><dt>SCHED_OTHER</dt><dd>Varsayılan zaman paylaşımlı (time-sharing) policy; kaynakta adı SCHED_NORMAL. Tüm sıradan uygulamalar burada. nice değeriyle ayarlanır, EEVDF yönetir.</dd></div>
-<div><dt>SCHED_FIFO</dt><dd>Static priority'li, time slice'sız real-time policy. Bir kez CPU'yu alınca kendi bırakana veya daha yüksek priority'li biri gelene kadar koşar.</dd></div>
-<div><dt>SCHED_RR</dt><dd>FIFO'nun round-robin hâli: aynı priority'deki thread'ler sırayla bir time quantum kadar koşar.</dd></div>
-<div><dt>SCHED_BATCH</dt><dd>CPU-yoğun toplu işler için; scheduler thread'i hep CPU-intensive sayar, interaktif olmadığını varsayar.</dd></div>
-<div><dt>SCHED_IDLE</dt><dd>Son derece düşük öncelik; yalnızca sistem tamamen boştayken koşacak işler için.</dd></div>
-<div><dt>SCHED_DEADLINE</dt><dd>EDF tabanlı; her işe (runtime, deadline, period) verilir. Diğer hepsinden yüksek önceliklidir, gerçek zamanlı garantiler içindir.</dd></div>
+<h3>1. Scheduling class'lar ve mutlak öncelik sırası</h3>
+<p>Linux tek bir algoritma değil, uç uca dizilmiş beş <strong>scheduling class</strong> kullanır. <code>__schedule()</code> bir sonraki görevi seçerken sınıfları <em>en yüksekten en düşüğe</em> dener: üstteki sınıfta çalıştırılabilir (runnable) bir görev varsa alttakilere hiç bakılmaz. Sıra mutlaktır:</p>
+<div class="classladder">
+  <div class="clrow top"><div><span class="cnm">stop</span><span class="cpol">stop_sched_class</span></div><div class="cds">Her şeyin üstünde. Gerçek bir policy değil; CPU'yu anında kesip görev taşıma (migration) ve <code>stop_machine()</code> gibi çekirdek içi işleri yürüten özel per-CPU thread. Kullanıcı buraya görev koyamaz.</div></div>
+  <div class="clrow mid"><div><span class="cnm">deadline</span><span class="cpol">SCHED_DEADLINE · dl_sched_class</span></div><div class="cds">EDF tabanlı gerçek-zaman. Çalıştırılabilir bir deadline görevi varsa rt ve fair'in tümünü önler. (runtime, deadline, period) ile tanımlanır.</div></div>
+  <div class="clrow mid"><div><span class="cnm">rt</span><span class="cpol">SCHED_FIFO / SCHED_RR · rt_sched_class</span></div><div class="cds">Statik öncelikli (1–99) gerçek-zaman. Tek bir yüksek öncelikli FIFO görevi, tüm normal görevleri süresiz aç bırakabilir.</div></div>
+  <div class="clrow fairrow"><div><span class="cnm">fair</span><span class="cpol">SCHED_OTHER/BATCH/IDLE · fair_sched_class</span></div><div class="cds">Sıradan her şey burada. Eskiden CFS, 6.6'dan beri EEVDF. nice/weight ile paylaşır. Lab'daki üç görev tam buraya düşer.</div></div>
+  <div class="clrow low"><div><span class="cnm">idle</span><span class="cpol">idle_sched_class</span></div><div class="cds">En altta: başka hiçbir görev çalıştırılabilir değilken koşan per-CPU idle (swapper) thread; CPU'yu düşük güç durumuna sokar. Dikkat — bu, kullanıcının <code>SCHED_IDLE</code> policy'si <em>değildir</em>; o policy fair class içinde çok düşük ağırlıkla yönetilir.</div></div>
 </div>
-<div class="manpage"><div class="ref">7 sched · SCHED_FIFO</div><p class="orig">SCHED_FIFO is a simple scheduling algorithm without time slicing.</p><p>SCHED_FIFO time slice kullanmaz: thread CPU'yu bırakana, uyumaya geçene veya daha yüksek priority'li bir thread hazır olana kadar koşar. Bu yüzden yanlış kullanılan bir real-time thread sistemi kilitleyebilir.</p></div>
+<p>Bu sıralama bir <code>if/else</code> zinciriyle değil, <strong>linker</strong> ile kurulur: her sınıf <code>DEFINE_SCHED_CLASS</code> makrosuyla kendi ELF bölümüne yerleştirilir ve <code>vmlinux.lds.h</code> bu bölümleri öncelik sırasına göre dizer. Böylece <code>pick_next_task()</code> sınıf dizisini adres sırasıyla gezebilir; eski <code>.next</code> işaretçisine gerek kalmadı. Yaygın hızlı yol da buna dayanır: tüm runnable görevler fair ise (en sık durum) <code>__schedule</code> doğrudan fair class'ı çağırır, diziyi gezmez.</p>
+<div class="manpage src-code"><div class="ref">kernel/sched/sched.h — struct sched_class</div><p>Her sınıf <code>stop_sched_class</code>, <code>dl_sched_class</code>, <code>rt_sched_class</code>, <code>fair_sched_class</code>, <code>idle_sched_class</code> adıyla bir <code>struct sched_class</code>'tır; <code>.pick_next_task</code>, <code>.enqueue_task</code>, <code>.task_tick</code> gibi işlev işaretçileri taşır. <code>sched_class_highest</code> ve <code>for_class_range()</code> bu diziyi yüksekten alçağa gezer.</p></div>
 
-<h3>2. nice ve weight: adaletin ağırlığı</h3>
-<p>Normal thread'lerde öncelik, nice değeriyle ifade edilir. nice doğrudan bir pay değil, bir <em>weight</em>'e çevrilir; CPU payı thread'in weight'inin toplam weight'e oranıdır. Her nice adımı payı yaklaşık %10 oynatır.</p>
-<div class="manpage"><div class="ref">2 nice · DESCRIPTION</div><p class="orig">nice() adds inc to the nice value for the calling thread. The range of the nice value is +19 (low priority) to -20 (high priority).</p><p>nice() çağıran thread'in nice değerine <code>inc</code> ekler. Aralık +19 (düşük öncelik) ile -20 (yüksek öncelik) arasındadır. Negatif değer vermek (daha yüksek öncelik) ayrıcalık ister (CAP_SYS_NICE).</p></div>
+<h3>2. task_struct, sched_entity ve per-CPU runqueue</h3>
+<p>Her görev (thread) bir <code>task_struct</code>'tır. Zamanlama alanları ayrıdır: hangi sınıfta olduğu <code>sched_class</code>, hangi policy'de olduğu <code>policy</code>, fair için gömülü <code>struct sched_entity se</code>, rt için <code>sched_rt_entity rt</code>, deadline için <code>sched_dl_entity dl</code>. Aynı görev, bulunduğu sınıfa göre farklı bir "muhasebe nesnesi" taşır. Bir görevin oluşumu [[linux-fork]], thread'e dönüşü [[linux-threads]] modüllerinde.</p>
+<p>EEVDF'in bütün durumu <code>sched_entity</code> içindedir. 6.6'da bu struct'a yeni alanlar eklendi (<code>deadline</code>, <code>slice</code>, <code>vlag</code>); işte anatomisi:</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">struct load_weight</span><span class="nm">load</span></div>
+  <div class="bitcell"><span class="r">u64</span><span class="nm">vruntime</span></div>
+  <div class="bitcell k"><span class="r">u64</span><span class="nm">deadline</span></div>
+  <div class="bitcell k"><span class="r">u64</span><span class="nm">slice</span></div>
+  <div class="bitcell k"><span class="r">s64</span><span class="nm">vlag</span></div>
+  <div class="bitcell"><span class="r">u64</span><span class="nm">min_vruntime</span></div>
+  <div class="bitcell"><span class="r">struct rb_node</span><span class="nm">run_node</span></div>
+  <div class="bitcell"><span class="r">unsigned char</span><span class="nm">on_rq</span></div>
+  <div class="bitcell"><span class="r">u64</span><span class="nm">sum_exec_runtime</span></div>
+  <div class="bitcell"><span class="r">u64</span><span class="nm">exec_start</span></div>
+  <span class="legend">Vurgulu alanlar (load, deadline, slice, vlag) EEVDF'in kalbidir. run_node, görevi runqueue'nun kırmızı-siyah ağacına bağlar.</span>
+</div>
+<p>Görevler CPU başına bir <strong>runqueue</strong>'da (<code>struct rq</code>) tutulur — global tek kuyruk değil, her çekirdeğe bir tane (kilit çekişmesini azaltmak için). Her <code>rq</code>, her sınıf için ayrı bir alt-kuyruk taşır: <code>cfs</code> (<code>struct cfs_rq</code>), <code>rt</code> (<code>rt_rq</code>), <code>dl</code> (<code>dl_rq</code>). Fair görevler <code>cfs_rq.tasks_timeline</code> adlı bir <strong>kırmızı-siyah ağaçta</strong> sıralı durur; EEVDF, uygunluk (eligibility) için ağırlıklı ortalama vruntime'ı <code>cfs_rq.avg_vruntime</code> ve <code>avg_load</code> ile O(1)'de tutar.</p>
+<div class="manpage src-code"><div class="ref">kernel/sched/sched.h — struct rq</div><p><code>struct rq</code> alanları: <code>nr_running</code> (çalıştırılabilir görev sayısı), <code>curr</code> (o an koşan görev), <code>idle</code> / <code>stop</code> (özel thread'ler), <code>cfs</code>/<code>rt</code>/<code>dl</code> (sınıf kuyrukları), <code>clock</code> (rq saati) ve <code>cpu</code>. Her CPU'nun <code>rq</code>'suna <code>cpu_rq(cpu)</code> ile erişilir.</p></div>
 
-<h3>3. CFS'ten EEVDF'e: vruntime, lag ve virtual deadline</h3>
-<p>Yıllarca normal thread'leri CFS yönetti: her thread'in bir <strong>vruntime</strong>'ı (weight'e göre ölçeklenmiş, "ne kadar koştu") vardı ve scheduler hep en düşük vruntime'lı thread'i seçerdi — böylece herkes adil pay alırdı. Linux 6.6 (2023–2024) bunu <strong>EEVDF</strong> (Earliest Eligible Virtual Deadline First) ile değiştirdi.</p>
-<p>EEVDF iki kavram ekler: <strong>lag</strong> (bir thread hak ettiği paydan ne kadar geride/ileride) ve her thread'e bir <strong>virtual deadline</strong>. Scheduler, lag'i pozitif olan (yani hak ettiğinden az almış, "eligible") thread'ler arasından virtual deadline'ı en erken olanı seçer. Bu, gecikmeye duyarlı (latency-sensitive) kısa işlerin uzun CPU-yoğun işlerin önüne daha öngörülebilir biçimde geçmesini sağlar.</p>
+<h3>3. nice → weight: sched_prio_to_weight tablosu</h3>
+<p>Normal görevlerde öncelik tek bir sayıyla, <strong>nice</strong> ile ifade edilir: −20 (en yüksek) … 0 … +19 (en düşük). Ama scheduler nice'ı doğrudan kullanmaz; onu bir <strong>weight</strong>'e çevirir. CPU payı basitçe görevin weight'inin, kuyruktaki toplam weight'e oranıdır. Çeviri sabit bir tablodandır:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">nice −20</span><span class="nm">88761</span></div>
+  <div class="bitcell"><span class="r">nice −10</span><span class="nm">9548</span></div>
+  <div class="bitcell k"><span class="r">nice 0</span><span class="nm">1024</span></div>
+  <div class="bitcell"><span class="r">nice +10</span><span class="nm">110</span></div>
+  <div class="bitcell"><span class="r">nice +19</span><span class="nm">15</span></div>
+  <span class="legend">sched_prio_to_weight[] tablosundaki ham değerler. Ardışık iki nice adımının oranı ≈ 1.25 → eşit koşan iki görevde ~%10 CPU payı farkı.</span>
+</div>
+<p>İki ayrıntı önemli. Birincisi, her nice adımı weight'i ~1.25 kat değiştirir; bu, eşit koşan iki görevde bir nice farkının ~%10 CPU payı farkına denk gelmesi için seçilmiştir. İkincisi, 64-bit çekirdekte görülen weight değerleri tablonun 1024 (<code>2¹⁰</code>) ile ölçeklenmiş hâlidir: <code>scale_load()</code> makrosu nice 0'ın 1024'ünü <code>1024 &lt;&lt; 10 = 1048576</code> yapar. Lab'da ve "Kendin dene"de gördüğün <code>se.load.weight = 1048576</code> (nice 0), <code>112640</code> (nice 10 → 110×1024), <code>15360</code> (nice 19 → 15×1024) tam olarak bu ölçeklemedir.</p>
+<div class="manpage src-code"><div class="ref">kernel/sched/core.c — sched_prio_to_weight[]</div><p>40 elemanlı bir <code>const int</code> dizisi; indeks <code>nice + 20</code>. nice 0 → 1024 (<code>NICE_0_LOAD</code>). Yanındaki <code>sched_prio_to_wmult[]</code>, vruntime bölmesini çarpmaya çevirmek için önceden hesaplanmış <code>2³²/weight</code> değerlerini tutar.</p></div>
 
-<h3>4. Preemption: thread'in CPU'su ne zaman elinden alınır?</h3>
-<p>Bir thread CPU'yu iki şekilde bırakır. <strong>Voluntary</strong>: kendisi bloklanır (I/O bekler, uyur, kilit bekler). <strong>Involuntary (preemption)</strong>: scheduler onu zorla durdurur — ya time slice'ı bitmiştir, ya daha uygun bir thread hazır olmuştur. Her scheduler tick'inde (<code>CONFIG_HZ</code>, tipik 250/1000 Hz) çekirdek yeniden değerlendirme yapar.</p>
-<p>Modern çekirdek "fully preemptible" olabilir: yalnızca user space değil, çekirdek kodunun kendisi de (bazı kritik bölümler hariç) preempt edilebilir — bu düşük gecikme için önemlidir.</p>
+<h3>4. CFS'ten EEVDF'e: vruntime, lag, eligibility, deadline</h3>
+<p>Yıllarca fair görevleri <strong>CFS</strong> (Completely Fair Scheduler) yönetti: her görevin weight'e göre ölçeklenmiş bir <strong>vruntime</strong>'ı ("ne kadar koştu") vardı ve scheduler hep en düşük vruntime'lıyı seçerdi. Adil, ama tek eksiği vardı: bir görevin ne kadar <em>sık</em> (latency) değil, yalnızca ne kadar <em>çok</em> çalıştığını kontrol edebiliyordu. Linux 6.6 (2023) bunu <strong>EEVDF</strong> (Earliest Eligible Virtual Deadline First) ile değiştirdi — 1995 tarihli bir makaleye dayanır.</p>
+<p>EEVDF iki yeni kavram getirir:</p>
+<div class="deflist">
+<div><dt>lag (se.vlag)</dt><dd>Bir görevin hak ettiği paydan <em>ne kadar geride/ileride</em> olduğu. Pozitif lag = hakkını alamamış; negatif lag = fazla almış. Scheduler yalnızca lag ≥ 0 olanı <strong>uygun (eligible)</strong> sayar — lab'daki "○ şimdilik uygun değil (lag&lt;0)" satırı tam budur. Bir görev kısa uykuyla negatif lag'ini sıfırlayamaz: uyuyan görev kuyrukta "deferred dequeue" ile tutulur, lag'i sanal zaman geçtikçe sönümlenir.</dd></div>
+<div><dt>virtual deadline (se.deadline)</dt><dd>Her uygun göreve bir sanal son tarih atanır: istenen dilim (request/slice) weight'e göre ölçeklenip vruntime'a eklenir. Scheduler uygun görevler içinden <strong>en erken deadline</strong>'lıyı seçer. Kısa slice isteyen (etkileşimli) bir görevin deadline'ı daha yakın olur, böylece CPU-yoğun işlerin önüne öngörülebilir biçimde geçer.</dd></div>
+</div>
+<p>Dilim (slice) artık tunable bir taban değerdir: <code>sysctl_sched_base_slice</code> EEVDF ile 0,75 ms iken, 2025'teki bir yamada 0,70 ms'ye indirildi (görevin fazladan bir tick kapmasını önlemek için). Yeni olan şu: bir görev <code>sched_setattr()</code> ile <code>sched_runtime</code> alanı üzerinden <strong>kendi dilimini</strong> isteyebilir — kısa dilim = düşük gecikme, uzun dilim = az bağlam değişimi. CFS'te bu mümkün değildi.</p>
+<div class="manpage src-docs"><div class="ref">scheduler/sched-eevdf · docs.kernel.org</div><p>EEVDF, uygun (lag ≥ 0) görevler arasından sanal son tarihi en erken olanı seçer; bir görev kendi dilimini <code>sched_setattr()</code> ile talep edebilir ve bu, gecikmeye duyarlı uygulamalara öngörülebilirlik verir. Uyuyan görev "deferred dequeue" ile tutulur, böylece lag'ini sıfırlayamaz.</p></div>
 
-<h3>5. Real-time ve priority tersliği</h3>
-<p>Real-time policy'lerde static priority 1–99 arasıdır ve mutlaktır: yüksek priority düşüğü tamamen aç bırakabilir.</p>
-<div class="manpage"><div class="ref">7 sched · SCHED_DEADLINE</div><p class="orig">SCHED_DEADLINE threads are the highest priority (user controllable) threads in the system; if any SCHED_DEADLINE thread is runnable, it will preempt any thread scheduled under one of the other policies.</p><p>SCHED_DEADLINE thread'leri sistemdeki en yüksek öncelikli (kullanıcı denetimli) thread'lerdir; biri hazırsa diğer tüm policy'lerin önüne geçer. Bu güç, yanlış kullanımda sistemin geri kalanını aç bırakma riski taşır — bu yüzden çekirdek bir "RT throttling" sınırı uygular.</p></div>
-<p>Buradaki klasik tuzak <em>priority inversion</em>: düşük priority'li bir thread bir kilidi tutarken, yüksek priority'li bir thread o kilidi bekler ve orta priority'li thread'ler ikisini de geçer. Çözüm priority inheritance'tır (kilidi tutan geçici olarak yükseltilir).</p>
+<h3>5. SCHED_DEADLINE: EDF ve bant genişliği garantisi</h3>
+<p>Fair "adil pay" verir ama <em>zaman garantisi</em> vermez. Gerçek-zaman işler (ses, robotik, endüstriyel kontrol) "her 10 ms'de 2 ms CPU" gibi kesin söz ister. <code>SCHED_DEADLINE</code> bunu <strong>EDF</strong> (Earliest Deadline First) + <strong>CBS</strong> (Constant Bandwidth Server) ile sağlar. Görev üç parametreyle tanımlanır: <code>sched_runtime</code> (her periyotta gereken CPU), <code>sched_deadline</code> (bitmesi gereken an), <code>sched_period</code> (tekrar aralığı); <code>sched_setattr()</code> ile atanır. Scheduler en erken mutlak deadline'lıyı seçer.</p>
+<p>CBS, bir görevin söz verdiğinden fazla CPU çalmasını engeller: runtime tükenince görev periyot başına kadar <em>throttle</em> edilir. Bu yüzden çekirdek, görevi kabul etmeden önce bir <strong>admission control</strong> testi yapar — toplam bant genişliği (Σ runtime/period) CPU kapasitesini aşıyorsa <code>sched_setattr()</code> <code>EBUSY</code> döner. Kullanılmayan bant genişliğini geri kazanmak için <strong>GRUB</strong> algoritması vardır.</p>
+<div class="manpage"><div class="ref">7 sched · SCHED_DEADLINE</div><p class="orig">SCHED_DEADLINE threads are the highest priority (user controllable) threads in the system; if any SCHED_DEADLINE thread is runnable, it will preempt any thread scheduled under one of the other policies.</p><p>SCHED_DEADLINE görevleri sistemdeki en yüksek öncelikli (kullanıcı denetimli) görevlerdir; biri çalıştırılabilirse diğer tüm policy'lerin önüne geçer. (Yalnızca stop class daha üsttedir.)</p></div>
 
-<h3>6. Çok çekirdek: per-CPU run queue ve load balancing</h3>
-<p>Her CPU'nun kendi run queue'su vardır (kilit çekişmesini azaltmak için). Bu yüzden ikinci bir sorun doğar: bir CPU dolarken diğeri boş kalabilir. <strong>Load balancing</strong>, çekirdeğin thread'leri periyodik olarak CPU'lar arasında taşıyarak yükü dengelemesidir. Taşıma ucuz değildir (cache sıcaklığı kaybolur), bu yüzden çekirdek <em>CPU affinity</em>'ye (<code>taskset</code>, <code>sched_setaffinity</code>) ve NUMA yerelliğine saygı gösterir.</p>`
+<h3>6. Real-time sınıfı ve priority inversion</h3>
+<p><code>SCHED_FIFO</code> ve <code>SCHED_RR</code> statik öncelik (1–99) kullanır ve mutlaktır: yüksek öncelikli bir görev, düşüğü süresiz aç bırakabilir. FIFO'da görev kendi bırakana / bloklanana / daha yüksek öncelikli biri gelene kadar koşar; RR ise aynı öncelikteki görevlere sırayla bir <strong>time quantum</strong> verir (round-robin).</p>
+<div class="manpage"><div class="ref">7 sched · SCHED_FIFO</div><p class="orig">A SCHED_FIFO thread runs until either it is blocked by an I/O request, it is preempted by a higher priority thread, or it calls sched_yield(2).</p><p>Bir SCHED_FIFO görevi; bir I/O isteğiyle bloklanana, daha yüksek öncelikli bir görevce önlenene veya <code>sched_yield()</code> çağırana kadar koşar. Time slice yoktur — bu yüzden yanlış yazılmış bir RT görevi tek çekirdeği kilitleyebilir.</p></div>
+<p>Çekirdek bu kilitlenmeyi sınırlamak için <strong>RT throttling</strong> uygular: varsayılan olarak RT sınıfları her 1 s'de (<code>sched_rt_period_us</code> = 1000000) en çok 0,95 s (<code>sched_rt_runtime_us</code> = 950000) koşabilir; kalan %5 normal görevlere bırakılır ki sistem tümden donmasın.</p>
+<p>Klasik tuzak <strong>priority inversion</strong>: düşük öncelikli bir görev bir kilidi tutarken, yüksek öncelikli bir görev o kilidi bekler; araya giren orta öncelikli görevler ikisini de geciktirir. Çözüm <strong>priority inheritance</strong>: kilidi tutan görev, bekleyenin önceliğine geçici olarak yükseltilir (PI-futex). Ayrıntı: [[linux-sync]].</p>
+
+<h3>7. Preemption: CPU ne zaman zorla alınır?</h3>
+<p>Bir görev CPU'yu iki yolla bırakır. <strong>Voluntary</strong>: kendisi bloklanır (I/O, uyku, kilit). <strong>Involuntary (preemption)</strong>: scheduler onu zorla durdurur — dilimi bitmiştir ya da daha uygun (daha erken deadline'lı) bir görev hazır olmuştur. Mekanizma bir bayraktır: çekirdek görevi anında durdurmaz, önce <code>task_struct</code>'ta <code>TIF_NEED_RESCHED</code> bitini set eder (<code>resched_curr()</code>). Bir sonraki güvenli <strong>scheduling point</strong>'te bu bit görülür ve <code>__schedule()</code> çağrılır.</p>
+<p>Scheduling point'ler: syscall / kesme dönüşünde kullanıcı alanına çıkış, <code>cond_resched()</code> çağrıları, bir kilidin bırakılması (<code>preempt_enable()</code>), ve her zamanlayıcı tick'i (<code>CONFIG_HZ</code>, tipik 250/1000 Hz). Tick'ler görevi takip eden periyodik kesmelerdir; ayrıntı: [[linux-time]] ve [[linux-interrupts]].</p>
+<p>Çekirdeğin ne kadar "preempt edilebilir" olduğu bir derleme (ve artık çalışma-anı) seçimidir:</p>
+<div class="deflist">
+<div><dt>PREEMPT_NONE</dt><dd>Sunucu: çekirdek kodu yalnızca açık noktalarda preempt edilir. En yüksek throughput, en kötü gecikme.</dd></div>
+<div><dt>PREEMPT_VOLUNTARY</dt><dd>Masaüstü: fazladan açık <code>cond_resched()</code> noktaları eklenir.</dd></div>
+<div><dt>PREEMPT (full)</dt><dd>Düşük gecikme: çekirdek kodu da (kritik bölümler hariç) her an preempt edilebilir.</dd></div>
+<div><dt>PREEMPT_RT</dt><dd>Gerçek-zaman: neredeyse her şey preempt edilebilir; spinlock'lar bile uyuyabilen kilitlere dönüşür.</dd></div>
+</div>
+<p>Modern çekirdeklerde bu seçim <code>preempt=</code> boot parametresiyle çalışma anında da ayarlanabilir (dynamic preemption); ayrıca "lazy preemption" ile throughput/gecikme dengesi daha ince kurulur.</p>
+
+<h3>8. context_switch(): görevi değiştirmenin maliyeti</h3>
+<p><code>__schedule()</code> yeni görevi seçtikten sonra iş <code>context_switch()</code>'e geçer. İki şey değişir: (1) <strong>adres uzayı</strong> — yeni görev farklı bir sürece aitse <code>switch_mm_irqs_off()</code> ile <code>mm_struct</code> ve sayfa tablosu tabanı değişir; bu TLB'yi etkiler (bkz. [[linux-vm]]). (2) <strong>yazmaç/yığın durumu</strong> — <code>switch_to()</code> eski görevin register'larını ve kernel stack'ini kaydedip yeninin kilerine geçer. Aynı sürecin iki thread'i arasındaki geçişte <code>mm</code> aynıdır, sayfa tablosu değişmez — bu yüzden thread değişimi süreç değişiminden ucuzdur (bkz. [[linux-threads]]).</p>
+<p>Görünmeyen maliyet cache ve TLB'dir: yeni görevin verisi cache'te "soğuk" olabilir. <code>rq</code>'daki <code>nr_switches</code> sayacı her bağlam değişiminde artar; bir sürecin kaçının gönüllü, kaçının zorla olduğunu <code>/proc/pid/sched</code>'de <code>nr_voluntary_switches</code> / <code>nr_involuntary_switches</code> ile görebilirsin.</p>
+<div class="manpage src-code"><div class="ref">kernel/sched/core.c — __schedule()</div><p><code>__schedule()</code> scheduler'ın kalbidir: o anki görevin durumunu değerlendirir, <code>pick_next_task()</code> ile yeni görevi seçer ve farklıysa <code>context_switch()</code>'i çağırır. <code>schedule()</code>, <code>preempt_schedule()</code> (kernel preemption) ve <code>preempt_schedule_irq()</code> (kesme dönüşü) hepsi buraya iner.</p></div>
+
+<h3>9. Çok çekirdek: scheduling domain'ler ve load balancing</h3>
+<p>Her CPU'nun kendi <code>rq</code>'su olunca yeni bir sorun doğar: bir çekirdek dolu, komşusu boş kalabilir. <strong>Load balancing</strong> görevleri CPU'lar arasında taşıyarak yükü dengeler — ama rastgele değil, donanımın topolojisini bir <strong>scheduling domain</strong> hiyerarşisiyle modelleyerek: SMT (hyperthread kardeşleri) → MC (ortak L3/LLC paylaşan çekirdekler) → NUMA (ayrı bellek düğümleri). Alt domain'de taşıma ucuz (cache sıcak kalır), üst domain'de pahalıdır.</p>
+<p>Dengeleme tetikleri: her tick'te <code>sched_tick()</code> gerekirse dengelemeyi uyandırır; bir CPU boşalınca <code>newidle_balance()</code> hemen iş arar; <code>nohz</code> idle balancing boştaki CPU'ları gereksiz uyandırmadan dengeyi korur. Yük anlık değil, <strong>PELT</strong> (Per-Entity Load Tracking) ile zaman içinde ölçülen ortalamayla (<code>util_avg</code>, <code>load_avg</code>) hesaplanır; ani sıçramalarla gereksiz taşıma yapılmasın diye.</p>
+<p>Taşıma cache yerelliğini bozduğundan, kullanıcı görevi bir CPU kümesine sabitleyebilir: <strong>CPU affinity</strong>. <code>task_struct.cpus_ptr</code> maskesi hangi CPU'ların izinli olduğunu tutar; <code>sched_setaffinity()</code> / <code>taskset</code> bunu değiştirir. NUMA yerelliği de önemlidir: görevi, belleğinin bulunduğu düğüme yakın tutmak erişimi hızlandırır.</p>
+<div class="manpage"><div class="ref">2 sched_setaffinity · DESCRIPTION</div><p class="orig">sched_setaffinity() sets the CPU affinity mask of the thread whose ID is pid to the value specified by mask.</p><p><code>sched_setaffinity()</code>, ID'si <code>pid</code> olan görevin CPU affinity maskesini <code>mask</code>'e ayarlar; görev yalnızca bu maskedeki CPU'larda koşar. <code>taskset -pc</code> bunun komut satırı aracıdır.</p></div>`
   },
   underHood: {
-    html: '<p class="prose">Zamanlayıcı her zamanlayıcı tikinde (tick) ve her uyku/uyanmada çalışır. Görev seçimi ve bağlam değişimi (context switch) çekirdekte <code>kernel/sched/</code> altında yapılır; EEVDF mantığı <code>fair.c</code> içindedir.</p>' +
+    html: '<p class="prose">Scheduler her zamanlayıcı tikinde (tick) ve her uyku/uyanmada çalışır. Önce bir bayrak set edilir, sonra güvenli bir noktada asıl seçim ve bağlam değişimi yapılır. Kod <code>kernel/sched/</code> altındadır; EEVDF mantığı <code>fair.c</code>\'de. Bir tick\'ten preemption\'a izlediği yol:</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/scheduler_tick" target="_blank" rel="noopener">sched_tick()</a><span class="where">kernel/sched/core.c</span><p>Zamanlayıcı saat tiki; o an çalışan görevin hesabını işler, gerekirse yeniden zamanlama (reschedule) işaretler.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/task_tick_fair" target="_blank" rel="noopener">task_tick_fair()</a><span class="where">kernel/sched/fair.c</span><p>Çalışan görevin vruntime ve lag hesabını günceller; dilimi (slice) bitti mi bakar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pick_eevdf" target="_blank" rel="noopener">pick_eevdf()</a><span class="where">kernel/sched/fair.c</span><p>Uygun (eligible) görevler içinden sanal son tarihi en erken olanı seçer. EEVDF\'in kalbi.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/sched_tick" target="_blank" rel="noopener">sched_tick()</a><span class="where">kernel/sched/core.c</span><p>Zamanlayıcı saat tiki (eski adı <code>scheduler_tick</code>). O an çalışan görevin sınıfına ait <code>task_tick</code> işleyicisini çağırır — fair için <a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/task_tick_fair" target="_blank" rel="noopener">task_tick_fair()</a>, görevin vruntime/lag hesabını günceller, dilimi (slice) bittiyse önalım gerektiğini saptar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/resched_curr" target="_blank" rel="noopener">resched_curr()</a><span class="where">kernel/sched/core.c</span><p>Görevi hemen durdurmaz; <code>task_struct</code>\'ta <code>TIF_NEED_RESCHED</code> bayrağını set eder. Önalım talebi artık "beklemededir".</p></div></li>' +
+      '<li class="boundary"><div>scheduling point · bayrak burada görülür (syscall/kesme dönüşü, cond_resched, preempt_enable)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__schedule" target="_blank" rel="noopener">__schedule()</a><span class="where">kernel/sched/core.c</span><p>Scheduler\'ın kalbi. O anki görevi gerekirse kuyruktan çıkarır, sonra yeni görevi seçmek için <code>pick_next_task()</code>\'i çağırır. <code>schedule()</code>, <code>preempt_schedule()</code>, <code>preempt_schedule_irq()</code> hepsi buraya iner.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pick_next_task" target="_blank" rel="noopener">pick_next_task()</a><span class="where">kernel/sched/core.c</span><p>Scheduling class\'ları en yüksekten (stop) en düşüğe (idle) dener; ilk çalıştırılabilir görevi olan sınıf kazanır. Hepsi fair ise doğrudan fair\'e kısa yol yapılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/pick_eevdf" target="_blank" rel="noopener">pick_eevdf()</a><span class="where">kernel/sched/fair.c</span><p>fair sınıfının seçimi: uygun (eligible, lag ≥ 0) görevler içinden sanal son tarihi (virtual deadline) en erken olanı kırmızı-siyah ağaçtan seçer. EEVDF\'in özü.</p></div></li>' +
       '<li class="boundary"><div>seçim yapıldı · görevi CPU\'ya al</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/context_switch" target="_blank" rel="noopener">context_switch()</a><span class="where">kernel/sched/core.c</span><p>Eski görevin yazmaç/yığın durumunu kaydeder, yeninin adres uzayına (mm) ve yazmaçlarına geçer. nr_switches burada artar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/context_switch" target="_blank" rel="noopener">context_switch()</a><span class="where">kernel/sched/core.c</span><p>Eski görevin adres uzayından (<code>switch_mm_irqs_off</code>) ve yazmaç/yığın durumundan (<code>switch_to</code>) yeninin kine geçer. <code>nr_switches</code> burada artar.</p></div></li>' +
       '</ol>'
   },
   tryIt: {
     items: [
-      { h3: '1. Kendi vruntime ve ağırlığına bak', p: 'Bir sürecin zamanlayıcı durumu /proc altında. se.vruntime, se.slice ve se.load.weight satırlarına dikkat et.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'cat /proc/self/sched | grep -E "vruntime|slice|load.weight"', pre: '<span class="c">$</span> cat /proc/self/sched | grep -E "vruntime|slice|load.weight"\nse.vruntime        : 138.827085\nse.slice           : <span class="y">1400000</span>      <span class="c"># 1.4 ms (ns)</span>\nse.load.weight     : <span class="y">1048576</span>     <span class="c"># nice 0</span>' }] },
-      { h3: '2. nice ağırlığı nasıl değiştirir?', p: 'nice değerini artır (önceliği düşür) ve load.weight\'in düştüğünü gör. Ağırlık düştükçe görev daha az CPU payı alır.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'for n in 0 10 19; do printf "nice %-2s " $n; nice -n $n cat /proc/self/sched | awk "/load.weight/{print \\$3}"; done', pre: '<span class="c">$</span> for n in 0 10 19; do nice -n $n cat /proc/self/sched | awk \'/load.weight/{print}\'; done\nnice 0  se.load.weight : <span class="y">1048576</span>\nnice 10 se.load.weight : <span class="y">112640</span>\nnice 19 se.load.weight : <span class="y">15360</span>' }] },
-      { h3: '3. Zamanlama politikalarını (policy) listele', p: 'SCHED_OTHER (varsayılan, EEVDF) dışında gerçek zamanlı (real-time) politikalar da var: FIFO ve RR 1–99 önceliğiyle her zaman öne geçer.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'chrt -m', pre: '<span class="c">$</span> chrt -m\nSCHED_OTHER min/max priority : 0/0\nSCHED_FIFO  min/max priority : 1/99\nSCHED_RR    min/max priority : 1/99\nSCHED_BATCH min/max priority : 0/0\nSCHED_IDLE  min/max priority : 0/0' }] }
+      { h3: '1. Kendi policy ve önceliğini gör', p: 'chrt bir sürecin scheduling policy ve önceliğini gösterir. $$ o anki shell\'in PID\'idir. Sıradan bir shell SCHED_OTHER (fair sınıfı, EEVDF) ve öncelik 0\'dadır.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'chrt -p $$', pre: '<span class="c">$</span> chrt -p $$\npid 4123\'s current scheduling policy: <span class="y">SCHED_OTHER</span>\npid 4123\'s current scheduling priority: <span class="y">0</span>' }] },
+      { h3: '2. Kendi vruntime, slice ve ağırlığına bak', p: 'Bir sürecin zamanlayıcı durumu /proc/&lt;pid&gt;/sched altında. se.vruntime, se.slice (ns) ve se.load.weight satırları EEVDF muhasebesinin tam o anki değerleridir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'grep -E "vruntime|se.slice|load.weight" /proc/self/sched', pre: '<span class="c">$</span> grep -E "vruntime|se.slice|load.weight" /proc/self/sched\nse.vruntime        : 138.827085\nse.slice           : <span class="y">1400000</span>      <span class="c"># dilim, ns cinsinden</span>\nse.load.weight     : <span class="y">1048576</span>     <span class="c"># nice 0 → 1024 &lt;&lt; 10</span>' }] },
+      { h3: '3. nice ağırlığı nasıl değiştirir?', p: 'nice değerini artır (önceliği düşür) ve se.load.weight\'in düştüğünü gör. Değerler tam olarak sched_prio_to_weight tablosunun 1024 ile ölçeklenmiş hâli: 1024·1024, 110·1024, 15·1024.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'for n in 0 10 19; do printf "nice %-3s " $n; nice -n $n grep load.weight /proc/self/sched; done', pre: '<span class="c">$</span> for n in 0 10 19; do printf "nice %-3s " $n; nice -n $n grep load.weight /proc/self/sched; done\nnice 0   se.load.weight : <span class="y">1048576</span>\nnice 10  se.load.weight : <span class="y">112640</span>\nnice 19  se.load.weight : <span class="y">15360</span>' }] },
+      { h3: '4. Policy listesi ve gerçek-zaman çalıştır', p: 'chrt -m tüm policy\'lerin öncelik aralığını listeler. Bir komutu SCHED_FIFO 50 ile çalıştırmak ayrıcalık ister (CAP_SYS_NICE), bu yüzden sudo gerekir — fair sınıfının tamamını önler.',
+        shells: [
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'chrt -m', pre: '<span class="c">$</span> chrt -m\nSCHED_OTHER min/max priority : 0/0\nSCHED_FIFO  min/max priority : <span class="y">1/99</span>\nSCHED_RR    min/max priority : <span class="y">1/99</span>\nSCHED_BATCH min/max priority : 0/0\nSCHED_IDLE  min/max priority : 0/0\nSCHED_DEADLINE min/max priority : 0/0' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo chrt -f 50 bash -c \'chrt -p $$\'', pre: '<span class="c">$</span> sudo chrt -f 50 bash -c \'chrt -p $$\'\npid 4555\'s current scheduling policy: <span class="hi">SCHED_FIFO</span>\npid 4555\'s current scheduling priority: <span class="hi">50</span>' }
+        ] },
+      { h3: '5. CPU affinity: görevi çekirdeklere sabitle', p: 'taskset bir sürecin hangi CPU\'larda koşabileceğini gösterir ve değiştirir. Affinity\'yi daraltmak load balancing\'in görevi başka çekirdeğe taşımasını engeller — cache yerelliği için.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'taskset -pc $$ && taskset -pc 0,2 $$', pre: '<span class="c">$</span> taskset -pc $$\npid 4123\'s current affinity list: <span class="y">0-7</span>\n<span class="c">$</span> taskset -pc 0,2 $$\npid 4123\'s current affinity list: 0-7\npid 4123\'s new affinity list: <span class="hi">0,2</span>' }] },
+      { h3: '6. Bağlam değişimlerini say', p: 'context_switch() her çağrıldığında sayaçlar artar. nr_voluntary_switches (kendi bloklandı) ile nr_involuntary_switches (önalındı) ayrımı, bir sürecin CPU\'ya mı yoksa I/O\'ya mı bağlı olduğunu ele verir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'grep switches /proc/self/sched', pre: '<span class="c">$</span> grep switches /proc/self/sched\nnr_switches                  : 47\nnr_voluntary_switches        : <span class="y">31</span>      <span class="c"># kendi bloklandı (I/O, uyku)</span>\nnr_involuntary_switches      : <span class="y">16</span>      <span class="c"># zorla önalındı (preemption)</span>' }] }
     ]
   },
   quiz: {
@@ -211,14 +299,21 @@ var MODULE = {
       { q: 'nice değerini artırmak (ör. 0→10) bir görevin CPU payını ne yapar?', opts: ['Artırır', 'Azaltır', 'Değiştirmez'], answer: 'Azaltır',
         ok: 'Doğru. Yüksek nice → düşük ağırlık (1048576 → 112640) → vruntime daha hızlı artar → daha seyrek seçilir. "nice" olmak az pay almaktır.', no: 'İpucu: ölçtüğümüz ağırlık nice 10\'da düşmüştü. Düşük ağırlık ne demek?' },
       { q: 'EEVDF\'te "sanal son tarih (virtual deadline)" neye yarar?', opts: ['Görevi öldürmeye', 'Gecikmeye duyarlı işleri öne almaya', 'Belleği boşaltmaya'], answer: 'Gecikmeye duyarlı işleri öne almaya',
-        ok: 'Doğru. Kısa dilim isteyen etkileşimli görevin son tarihi daha yakın olur; EEVDF onu öne alır. CFS\'e göre temel yeniliği budur.', no: 'İpucu: "deadline" bir işin ne kadar acil olduğunu kodlar.' }
+        ok: 'Doğru. Kısa dilim isteyen etkileşimli görevin son tarihi daha yakın olur; EEVDF onu öne alır. CFS\'e göre temel yeniliği budur.', no: 'İpucu: "deadline" bir işin ne kadar acil olduğunu kodlar.' },
+      { q: 'Çalıştırılabilir bir SCHED_FIFO görevi ile sıradan (SCHED_OTHER) bir görev aynı anda hazır. Hangisi çalışır?', opts: ['SCHED_OTHER (daha adil)', 'SCHED_FIFO (rt sınıfı fair\'in üstünde)', 'Sırayla ikisi de'], answer: 'SCHED_FIFO (rt sınıfı fair\'in üstünde)',
+        ok: 'Doğru. Scheduling class sırası mutlaktır: rt_sched_class, fair_sched_class\'ın üstündedir. rt görev çalıştırılabilir olduğu sürece fair hiç seçilmez (RT throttling sınırı dışında).', no: 'İpucu: sınıf merdivenini hatırla — stop → deadline → rt → fair → idle.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 7', title: 'Sinyaller', desc: 'Çekirdek bir sürece asenkron olarak nasıl haber yollar? Sinyal teslimi ve handler\'a atlama.', href: 'linux-signals.html' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man7/sched.7.html', text: 'man 7 sched', note: 'politikalar ve nice' },
-    { href: 'https://lwn.net/Articles/925371/', text: 'LWN: An EEVDF CPU scheduler for Linux', note: 'EEVDF tasarımı' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/sched/fair.c', text: 'kernel/sched/fair.c', note: 'pick_eevdf, Elixir' },
+    { href: 'https://man7.org/linux/man-pages/man7/sched.7.html', text: 'man 7 sched', note: 'policy, nice, RT (birincil)' },
+    { href: 'https://man7.org/linux/man-pages/man2/sched_setscheduler.2.html', text: 'man 2 sched_setscheduler', note: 'policy/öncelik API' },
+    { href: 'https://docs.kernel.org/scheduler/sched-eevdf.html', text: 'Kernel docs: EEVDF', note: 'eligibility, lag, deadline (birincil)' },
+    { href: 'https://docs.kernel.org/scheduler/sched-design-CFS.html', text: 'Kernel docs: CFS tasarımı', note: 'vruntime, weight temeli' },
+    { href: 'https://docs.kernel.org/scheduler/sched-deadline.html', text: 'Kernel docs: SCHED_DEADLINE', note: 'EDF + CBS + GRUB' },
+    { href: 'https://lwn.net/Articles/925371/', text: 'LWN: An EEVDF CPU scheduler for Linux', note: 'EEVDF tasarım yazısı' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/sched/fair.c', text: 'kernel/sched/fair.c', note: 'pick_eevdf, task_tick_fair' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/sched/core.c', text: 'kernel/sched/core.c', note: '__schedule, sched_prio_to_weight' },
     { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-sched.pdf', text: 'OSTEP: Scheduling', note: 'ücretsiz temel' }
   ],
   pageTitle: 'Zamanlayıcı ve EEVDF'

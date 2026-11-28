@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Güvenlik: LSM-BPF ve runtime tespit</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* interaktif lab: gözlemden savunmaya akış */
+.flow3 { display: grid; gap: 7px; }
+.flow3 .n { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 12px; opacity: .45; transition: opacity .15s, border-color .15s, background .15s; }
+.flow3 .n.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.flow3 .n.deny.on { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.flow3 .n b { font-family: var(--f-mono); font-size: 11.5px; color: var(--track); }
+.flow3 .n p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); } .flow3 .n.on p { color: var(--ink); }
+.cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; font-size: 12px; }
+@media (max-width:560px){ .cmp { grid-template-columns: 1fr; } }
+.cmp .c { border: 1.5px solid var(--line); border-radius: 10px; padding: 9px 11px; background: var(--surface); }
+.cmp .c h4 { margin: 0 0 6px; font-size: 11px; font-family: var(--f-mono); color: var(--track); }
+.cmp .c ul { margin: 0; padding-left: 15px; color: var(--muted); }
+/* deepDive görseli: LSM yığını / dönüş bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'ebpf',
+  crumbs: 'eBPF › güvenlik › modül 6',
+  eyebrow: 'Modül 6 · eBPF · Güvenlik',
+  titleHTML: 'LSM-BPF ve çalışma-zamanı tespit: gözlemden savunmaya',
+  lede: 'Önceki modüllerde eBPF\'in olayları nasıl gördüğünü öğrendik. Peki aynı güçle güvenlik kararı verilebilir mi? Evet: BPF LSM ile eBPF, çekirdeğin güvenlik kancalarına bağlanıp bir eylemi senkron olarak engelleyebilir (return -EPERM); tracing ile de şüpheli davranışı canlı tespit edebilir. Bu modül eBPF\'in gözlemden savunmaya geçişini — dönüş değerinin anlamından, TOCTOU farkına, Falco/Tetragon/Tracee projelerine ve eBPF\'in kendi saldırı yüzeyine kadar — çekirdek kaynağı ve resmi dokümantasyon seviyesinde açar.',
+  meta: ['~30 dk', 'ön koşul: eBPF tracing, LSM/SELinux', 'çekirdek: BPF LSM + runtime security', 'derinlik: docs + çekirdek kaynağı + deney'],
+  ethic: 'Bu modül savunma amaçlıdır: davranışsal tespit ve zorlama (enforcement). eBPF\'in güçlü bir çekirdek-içi mekanizma olması, aynı zamanda yetkili ellerde kötüye kullanılabileceği anlamına gelir; bu risk de savunmayı tasarlamak için açıkça ele alınır. Tüm deney kendi sistemlerinde.',
+  intuition: {
+    paras: [
+      'Bu atlasın Android ve Linux modüllerinde <b>LSM</b>\'i (Linux Security Module) gördük: SELinux ve AppArmor gibi zorunlu erişim kontrolü (MAC) sistemleri, çekirdekteki güvenlik kancalarına bağlanarak "bu süreç bu dosyayı açabilir mi?" gibi kararlara katılır (bkz. [[linux-lsm]]). <b>BPF LSM</b> (<code>BPF_PROG_TYPE_LSM</code>), bu kancalara artık bir eBPF programıyla bağlanmayı mümkün kılar: güvenlik politikanı bir yapılandırma dili yerine, verifier-güvenli bir programla, çalışan sisteme — çekirdek modülü yazmadan ve yeniden başlatmadan — canlı yükleyebilirsin.',
+      'İki farklı güvenlik modeli ortaya çıkar. <b>Tespit (gözlem):</b> tracing kancalarıyla (tracepoint/kprobe) syscall ve olay akışını izleyip şüpheli desenleri yakalamak — ama olay <em>olduktan sonra</em> haber vermek (Falco deseni). <b>Zorlama (enforcement):</b> LSM kancalarıyla kararın önüne geçip eylemi <em>engellemek</em> — olay <em>olmadan</em> durdurmak. İkisi birlikte, konteyner ve bulut dünyasının çalışma-zamanı güvenliğinin (runtime security) temelini oluşturur.'
+    ],
+    ideas: [
+      { b: 'Gözlem → karar', span: 'Aynı izleme altyapısı, bir kurala bağlanınca tespit motoru olur; bir LSM kancasına bağlanınca engelleyici olur.' },
+      { b: 'Tespit vs zorlama', span: 'Tespit olaydan sonra uyarır (düşük risk, görünürlük); zorlama olayı senkron engeller (yüksek güç, dikkatli kullanım).' },
+      { b: 'eBPF çift kenarlı', span: 'Güvenlik için güçlü bir araç; ama yetkili bir eBPF programı çok şey görebildiği/yapabildiği için yükleme yetkisi hassastır (bkz. [[ebpf-verifier]]).' }
+    ]
+  },
+  lab: {
+    heading: 'Şüpheli bir davranış: tespit mi, engelleme mi?',
+    intro: 'Bir süreç hassas bir dosyayı (<code>/etc/shadow</code>) okumaya çalışıyor. Aynı olayı önce tracing ile tespit edelim, sonra LSM-BPF ile engelleyelim. Farkı izle.',
+    codeLabel: 'güvenlik kancası',
+    cmd: '(olay → karar)',
+    foot: 'Kavramsal. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// A) tespit: tracepoint ile gözlem</span>' },
+      { t: 'tracepoint/sys_enter_openat {' },
+      { t: '  if (dosya == "/etc/shadow") uyar();  // sonra' },
+      { t: '}' },
+      { t: '<span class="c">// B) zorlama: LSM kancası ile karar</span>' },
+      { t: 'SEC("lsm/file_open")' },
+      { t: 'int BPF_PROG(kontrol, struct file *f) {' },
+      { t: '  if (hassas(f) && !yetkili()) return -EPERM; // önce' },
+      { t: '}' }
+    ],
+    steps: [
+      { pc: [1,2,3,4], title: 'Tespit: olay olur, sonra uyarı', node: 0, deny: false,
+        text: 'Tracing yaklaşımında eBPF programı <code>openat</code> tracepoint\'ine bağlıdır. Süreç <code>/etc/shadow</code>\'u açtığında program tetiklenir ve bir uyarı üretir — ama <b>dosya zaten açılmıştır</b>. Bu görünürlük sağlar (ne oldu?), engelleme değil. Falco/Tetragon\'un temel tespit modeli budur.',
+        term: ['openat("/etc/shadow") gerçekleşti', 'eBPF: UYARI üretildi (olaydan sonra)', 'erişim engellenmedi'] },
+      { pc: [5,6,7,8], title: 'Zorlama: LSM karara katılır', node: 1, deny: false,
+        text: 'LSM-BPF yaklaşımında program <code>lsm/file_open</code> güvenlik kancasına bağlıdır. Bu kanca, erişim <b>verilmeden önce</b> çağrılır. Program dosyanın hassas olup olmadığına ve sürecin yetkisine bakar.',
+        term: ['lsm/file_open çağrıldı (karar öncesi)', 'hassas(f)? yetkili()?'] },
+      { pc: [8], title: 'Engelle: -EPERM döndür', node: 2, deny: true,
+        text: 'Süreç yetkisizse program <code>-EPERM</code> döndürür ve çekirdek erişimi <b>reddeder</b>. Dosya hiç açılmaz — olay engellenmiştir, sadece raporlanmamıştır. Bu, SELinux\'un yaptığı türden zorlama kararına eBPF\'in esnekliğiyle katılmaktır.',
+        term: ['yetkisiz → return -EPERM', 'çekirdek: openat REDDEDİLDİ', 'dosya açılmadı'] },
+      { pc: [], title: 'İkisi birlikte: derinlik', node: 3, deny: false,
+        text: 'Pratikte ikisi birleşir: LSM-BPF kritik eylemleri <b>engeller</b>, tracing geniş bir <b>görünürlük</b> ağı kurar. Falco kural eşleştirmesiyle anomali bulur; Tetragon hem gözlem hem zorlama yapar. Bu, bulut-doğumlu (cloud-native) çalışma-zamanı güvenliğinin modelidir — ve bu atlasın Android SELinux, Linux LSM modülleriyle aynı MAC fikrinin eBPF\'teki esnek yüzüdür.',
+        term: ['LSM-BPF: engelle (kritik)', 'tracing: gözlemle (geniş)', 'birlikte: derinlemesine savunma'] }
+    ],
+    render: function (s, el, u) {
+      var nodes = [
+        { b: 'TESPİT (tracing)', p: 'olaydan SONRA uyarır — görünürlük, engelleme yok' },
+        { b: 'LSM KANCASI', p: 'erişim verilmeden ÖNCE karara katılır' },
+        { b: 'ENGELLE (-EPERM)', p: 'eylem gerçekleşmeden reddedilir', deny: true },
+        { b: 'İKİSİ BİRLİKTE', p: 'engelle (kritik) + gözlemle (geniş) = derinlik' }
+      ];
+      var flow = '<p class="lab-label">Gözlemden savunmaya</p><div class="flow3">' +
+        nodes.map(function (n, i) {
+          return '<div class="n' + (n.deny ? ' deny' : '') + (i === s.node ? ' on' : '') + '"><b>' + n.b + '</b><p>' + n.p + '</p></div>';
+        }).join('') + '</div>';
+      var cmp = '<div class="cmp"><div class="c"><h4>Tespit (gözlem)</h4><ul>' +
+        '<li>olaydan sonra uyarır</li><li>düşük risk, geniş kapsam</li><li>Falco kural eşleştirme</li></ul></div>' +
+        '<div class="c"><h4>Zorlama (LSM-BPF)</h4><ul>' +
+        '<li>olayı engelleyebilir</li><li>yüksek güç, dikkatli kullanım</li><li>Tetragon, güvenlik politikası</li></ul></div></div>';
+      el.innerHTML = flow + cmp;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: programlanabilir MAC ve çalışma-zamanı tespit',
+    html: `<p class="lead">İnteraktif lab hikâyenin iskeleti: bir olayı ya sonradan görürsün (tespit) ya da önceden kesersin (zorlama). Asıl ayrıntı, BPF LSM kancasının dönüş değerini çekirdeğin nasıl yorumladığında, bu kancanın hangi koşullarda etkinleştiğinde, gözlemin neden TOCTOU'ya açık olduğunda, telemetrinin neden kaybolabildiğinde ve eBPF'in kendisinin bir saldırı yüzeyi oluşunda saklı. Bu bölüm o katmanı resmi dokümantasyon ve çekirdek kaynağı seviyesinde açar. Kitaptan alınan yerler yalnızca özetlenmiştir.</p>
+
+<h3>1. BPF LSM nedir: kancaya program bağlamak</h3>
+<p>Klasik LSM'ler (SELinux, AppArmor, Smack) çekirdeğe derlenmiş modüllerdir; politikaları bir etiket/profil dili ile tanımlanır. <strong>BPF LSM</strong> aynı güvenlik kancalarına — <code>file_open</code>, <code>bprm_check_security</code> (exec), <code>socket_connect</code>, <code>task_alloc</code> gibi yüzlerce kanca — çalışma anında bir eBPF programı takmanı sağlar. Yani <em>programlanabilir MAC</em>: bir çekirdek modülü yazıp derlemeden, yeniden başlatmadan, verifier'ın güvenlik güvencesiyle, canlı sisteme bir karar fonksiyonu yüklersin. libbpf tarafında program <code>SEC("lsm/file_open")</code> ile işaretlenir ve <code>BPF_PROG_TYPE_LSM</code> türünde yüklenir.</p>
+<p>Bu, önceki eBPF modüllerindeki aynı makinedir ([[ebpf-arch]], [[ebpf-tracing]]): fark, bağlanılan noktanın bir izleme noktası değil bir <em>güvenlik karar noktası</em> olması ve programın dönüş değerinin çekirdeğin "izin ver / reddet" kararına doğrudan katılmasıdır.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/bpf/prog_lsm — BPF LSM Programs</div><p>Resmi dokümantasyon, <code>BPF_PROG_TYPE_LSM</code> programlarının mevcut LSM kancalarına takıldığını ve kancanın semantiğine göre erişimi reddedebildiğini anlatır. BPF LSM'in etkin olması için çekirdeğin <code>CONFIG_BPF_LSM=y</code> ile derlenmiş ve <code>bpf</code>'in aktif LSM listesine (<code>CONFIG_LSM</code> veya <code>lsm=</code> önyükleme parametresi) eklenmiş olması gerekir.</p></div>
+
+<h3>2. Dönüş değeri: kanca "izin ver / reddet"i nasıl okur?</h3>
+<p>LSM mimarisi bir kancayı <strong>call_int_hook</strong> ile çalıştırır: o kancaya kayıtlı tüm LSM geri çağrılarını sırayla dener ve <em>ilk sıfır-olmayan dönüşte durur</em> (bail-on-first-error). Bir LSM kancası <code>0</code> döndürürse "benden geçti, sıradakine bak"; negatif bir errno (<code>-EPERM</code>, <code>-EACCES</code>) döndürürse "reddet" demektir ve kalan kancalar çalışmaz. BPF LSM programları bu zincire dahil edilir ve genellikle <strong>sonda</strong> çalışır.</p>
+<p>Kritik incelik: BPF LSM <em>kısıtlayıcıdır</em> (restrictive). Bir programın <code>0</code> döndürmesi erişimi "açmaz" — yalnızca kendi itirazını geri çeker; daha önce başka bir LSM (ör. SELinux) zaten reddettiyse o karar değişmez (çünkü zincir orada çoktan durmuştu). Yani BPF LSM ile <strong>yeni yasaklar ekleyebilirsin, ama mevcut bir reddi izne çeviremezsin</strong>. Bu, güvenliği "daha gevşek" yapmanın yanlışlıkla bile mümkün olmamasını sağlar.</p>
+<p>Aktif LSM'ler ve çalışma sırası <code>/sys/kernel/security/lsm</code>'de görünür; tipik bir dizilim:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">1</span><span class="nm">capability</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">lockdown</span></div>
+  <div class="bitcell"><span class="r">3</span><span class="nm">yama</span></div>
+  <div class="bitcell k"><span class="r">4</span><span class="nm">bpf</span></div>
+  <div class="bitcell sec"><span class="r">5</span><span class="nm">selinux</span></div>
+  <span class="legend">Her kancada bu LSM'ler sırayla sorulur; ilk negatif dönüş zinciri durdurur. "bpf" burada tam bir LSM gibi davranır — kancaya takılı eBPF programın bu sırada çalışır.</span>
+</div>
+<div class="manpage src-code"><div class="ref">security/security.c — call_int_hook / security_file_open()</div><p>Çekirdek her LSM kancası için bir <code>security_*</code> sarmalayıcı tanımlar; <code>security_file_open()</code> dosya açılırken bu kancayı tetikler. Dağıtım makrosu kayıtlı geri çağrıları sırayla çağırır ve ilk sıfır-olmayan sonucu döndürür. BPF LSM, kendi geri çağrısını bu listeye ekleyerek programın dönüşünü bu karara dahil eder.</p></div>
+
+<h3>3. BPF LSM'i çalıştırmanın koşulları</h3>
+<p>BPF LSM her çekirdekte hazır değildir; önkoşulları net bilmek deney için şarttır:</p>
+<div class="deflist">
+<div><dt>CONFIG_BPF_LSM=y</dt><dd>Çekirdek bu seçenekle derlenmiş olmalı. Çoğu modern dağıtım (Ubuntu, Fedora) açar.</dd></div>
+<div><dt>Aktif LSM listesinde <code>bpf</code></dt><dd><code>CONFIG_LSM</code> derleme değeri veya <code>lsm=</code> önyükleme parametresi <code>bpf</code>'i içermeli. <code>/sys/kernel/security/lsm</code> çıktısında görünmüyorsa hook'a takılamazsın.</dd></div>
+<div><dt>BTF (<code>CONFIG_DEBUG_INFO_BTF=y</code>)</dt><dd><code>BPF_PROG</code> makrosu ve CO-RE, kanca argümanlarının tiplerini BTF'den çözer. BTF yoksa program doğrulanamaz. <code>/sys/kernel/btf/vmlinux</code> dosyasının varlığı iyi bir göstergedir.</dd></div>
+<div><dt>Yükleme ayrıcalığı</dt><dd>LSM programı yüklemek ayrıcalıklı bir eylemdir — pratikte <code>CAP_BPF</code> ve LSM/MAC yönetimi için <code>CAP_MAC_ADMIN</code> gerekir (kök de yeterlidir). Güvenlik politikasını değiştiren bir programı herkesin yükleyememesi tasarım gereğidir.</dd></div>
+</div>
+
+<h3>4. Gözlem vs zorlama ve TOCTOU</h3>
+<p>Tespit ile zorlama arasındaki fark sadece "önce/sonra" değil; bir güvenlik garantisi farkıdır. Tracing yaklaşımı bir syscall girişine (<code>sys_enter_openat</code>) takılır ve argüman olarak bir <strong>kullanıcı-alanı işaretçisi</strong> görür — ör. dosya yolunun adresi. Program bu yolu <code>bpf_probe_read_user</code> ile okur. Ama çekirdek yolu kendi tamponuna kopyalayana kadar, başka bir iş parçacığı o kullanıcı belleğini <em>değiştirebilir</em>: program "güvenli.txt" görür, çekirdek "/etc/shadow" açar. Bu klasik <strong>TOCTOU</strong>'dur (time-of-check to time-of-use) ve ham syscall argümanına bakarak <em>zorlama</em> yapmayı güvenilmez kılar — tespit için (geniş görünürlük) kabul edilebilir, ama karar için değil.</p>
+<p>LSM kancaları bu tuzağı kapatır: <code>file_open</code> kancası çekirdek nesnesi olan <code>struct file *</code> üzerinde, yol çözümü <em>tamamlandıktan sonra</em> ama erişim verilmeden önce, senkron olarak çağrılır. Program artık değişebilir bir kullanıcı işaretçisine değil, çekirdeğin kesinleşmiş nesnesine bakar. Bu yüzden <strong>güvenilir zorlama LSM kancasına, geniş tespit ise tracing'e</strong> dayanır. Tetragon'un "SIGKILL ile öldürme" gibi senkron yaptırımları da bu senkron-nokta mantığına yaslanır.</p>
+
+<h3>5. Neden eBPF userspace hook'lamadan iyi? (EDR telemetri çapası)</h3>
+<p>Uç nokta tespitinin (EDR) klasik yolu kullanıcı-alanı API hook'lamadır: kütüphane çağrılarının önüne atlamak (ör. <code>LD_PRELOAD</code>, inline hook). Sorun şu: bu hook'lar <strong>izlenen sürecin kendi adres uzayındadır</strong> — kötü amaçlı kod kendi belleğindeki hook'u tespit edip sökebilir (unhooking), atlayabilir ya da doğrudan syscall yaparak kütüphaneyi tümden baypas edebilir. eBPF telemetrisi ise <strong>çekirdek tarafındadır</strong>: izlenen süreç oraya erişemez, sökemez; olaylar syscall/LSM sınırında, sürecin göremediği bir katmanda toplanır. Üstüne JIT'li ve düşük maliyetlidir, <code>ptrace</code> gibi süreci yavaşlatmaz. Bu "sökülemezlik + çekirdek-taraflılık + düşük maliyet" üçlüsü, eBPF'i modern Linux EDR/telemetri için doğal çapa yapar (bkz. [[malware-edr]], [[malware-dynamic]]).</p>
+<div class="manpage src-book"><div class="ref">Liz Rice — Learning eBPF · Güvenlik bölümü (paraphrase)</div><p>Kitabın özetlediği tema: güvenlik araçları için çekirdek-içi görünürlük, kullanıcı-alanı araçlarının aksine izlenen uygulama tarafından kurcalanamaz. eBPF, konteyner çağının gözlem katmanıdır — konteynerler kısa ömürlü ve çoktur, her birine ajan kurmak zordur, ama eBPF çekirdekten tüm konteynerleri aynı anda, içlerine girmeden görebilir. Bu metin kavramsal olarak özetlenmiştir; birincil referans kod ve resmi dokümantasyondur.</p></div>
+
+<h3>6. Projeler: Falco, Tetragon, Tracee</h3>
+<p>Üç büyük açık-kaynak proje bu fikirleri üretime taşır; farkları "gözlem mi, zorlama mı" ekseninde netleşir:</p>
+<div class="deflist">
+<div><dt>Falco (CNCF)</dt><dd>Syscall akışını <strong>kural tabanlı</strong> değerlendiren bir tespit motoru. Başlangıçta bir çekirdek modülü sürücüsü kullanıyordu; bugün modern bir eBPF probe'u (CO-RE tabanlı) var. "Hassas dosya okundu", "konteynerde shell açıldı", "beklenmedik dışarı bağlantı" gibi kuralları olaylara eşler ve uyarı üretir — çekirdeği esas olarak <em>gözler</em>, engellemez.</dd></div>
+<div><dt>Cilium Tetragon (Isovalent)</dt><dd>kprobe/tracepoint ve isteğe bağlı LSM kancalarıyla süreç, dosya ve ağ olaylarını gözler; ayrıca <strong>senkron zorlama</strong> yapabilir — bir politika ihlalinde çekirdek-içinde eylemi durdurabilir veya süreci öldürebilir (SIGKILL). Yani gözlem + yaptırımı tek araçta birleştirir.</dd></div>
+<div><dt>Tracee (Aqua)</dt><dd>eBPF tabanlı çalışma-zamanı güvenlik ve adli analiz (forensics) aracı; olayları ve davranış imzalarını toplayıp tehdit tespitine odaklanır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">falco.org/docs · tetragon.io/docs — driver &amp; enforcement</div><p>Falco dokümantasyonu modern eBPF probe'u ile eski çekirdek-modülü sürücüsünü ayrı sürücüler olarak belgeler. Tetragon dokümantasyonu gözlem (TracingPolicy) ile zorlama (enforcement action: Sigkill/Override) ayrımını açıkça tanımlar. İkisinin ortak noktası, telemetriyi çekirdekten, konteynerlerin içine ajan koymadan toplamalarıdır.</p></div>
+
+<h3>7. Telemetrinin sınırları: ring buffer kaybı ve işaretçi takibi</h3>
+<p>Çekirdek-taraflı olmak her şeyi çözmez; telemetrinin fiziksel sınırları vardır. eBPF programı topladığı olayları kullanıcı-alanındaki ajana bir halka tamponuyla (<code>BPF_MAP_TYPE_RINGBUF</code>, 5.8 öncesi perf buffer) aktarır. Ajan olayları yeterince hızlı tüketemezse tampon dolar ve <strong>olaylar düşer (drop)</strong> — tam da yük altındaki (belki saldırı anındaki) bir sistemde kör noktalar oluşur. İyi araçlar düşen olay sayacını izler.</p>
+<p>İkinci sınır <strong>işaretçi takibi</strong>dir (pointer chasing): bir olayın tam bağlamı (ör. tam süreç soyağacı, uzun bir yol) çekirdek yapılarında zincirlenmiş işaretçilerin ardından gitmeyi gerektirir, ama verifier sınırlı döngü ve sınırlı bellek erişimine izin verir ([[ebpf-verifier]]). Bu yüzden derin veri yapıları tek seferde tam gezilemez; araçlar sıklıkla olayları kullanıcı-alanında birleştirir. Bu iki sınır, "eBPF gördü" ile "eBPF her şeyi gördü" arasındaki farkı açıklar.</p>
+
+<h3>8. eBPF'in kendi saldırı yüzeyi ve sıkılaştırma</h3>
+<p>Dürüst bir güvenlik anlatısı bunu atlayamaz: eBPF çok güçlü olduğu için, <strong>eBPF yükleme yetkisi hassas bir ayrıcalıktır</strong>. Yetkili bir program trafiği, dosya erişimini ve süreç olaylarını görebilir — yanlış ellerde bu bir gözetleme ya da gizlenme (rootkit) aracına dönüşebilir. Ayrıca verifier'ın kendisindeki bir hata, çekirdek-içinde keyfi okuma/yazmaya ve yerel yetki yükseltmeye (LPE) yol açabilir — bu yüzden verifier, eBPF'in güvenlik sınırının kalbidir ([[ebpf-verifier]]). Savunma pratikleri:</p>
+<div class="deflist">
+<div><dt><code>kernel.unprivileged_bpf_disabled</code></dt><dd>Yetkisiz kullanıcıların <code>bpf()</code> çağrısını kapatır. <code>0</code> = yetkisiz BPF açık; <code>1</code> = kapalı ve bu ayar <em>tek yönlü kilitlidir</em> (yeniden açılamaz, ancak reboot ile sıfırlanır); <code>2</code> = kapalı. Modern çekirdekler <code>CONFIG_BPF_UNPRIV_DEFAULT_OFF</code> ile varsayılanı kapalı getirme eğilimindedir.</dd></div>
+<div><dt><code>CAP_BPF</code> (5.8+)</dt><dd>Eskiden BPF için <code>CAP_SYS_ADMIN</code> (neredeyse "kök") gerekiyordu; 5.8 ile BPF yetkileri <code>CAP_BPF</code>'e ayrıldı. Yine de program türüne göre ek yetki gerekir (tracing için <code>CAP_PERFMON</code>, ağ için <code>CAP_NET_ADMIN</code>). Bu yeteneği olabildiğince az özneye vermek saldırı yüzeyini daraltır.</dd></div>
+<div><dt>Yüklü programları denetlemek</dt><dd><code>bpftool prog show</code> ile sistemde hangi eBPF programlarının yüklü olduğunu görür, beklenmeyenleri fark edersin — çünkü bir saldırganın yüklediği gizli bir program da burada görünür.</dd></div>
+<div><dt>Çekirdeği güncel tutmak</dt><dd>Verifier ve JIT hataları yamalanır; eBPF saldırı yüzeyini yönetmenin en temel adımı güncel çekirdektir ([[linux-hardening]]).</dd></div>
+</div>
+<p>eBPF'i savunmada kullanmak, aynı zamanda eBPF'in kendisini bir saldırı yüzeyi olarak yönetmeyi gerektirir — bu, atlasın "saldırıyı anlamadan savunma olmaz" ilkesinin tam bir örneğidir.</p>
+
+<h3>9. Katmanlar: seccomp, SELinux ve LSM-BPF nerede durur?</h3>
+<p>Bu mekanizmalar birbirinin yerine değil, üst üste konur. <strong>seccomp-bpf</strong> bir sürecin çağırabileceği syscall <em>kümesini</em> daraltır — basit, hızlı, erken; ama argüman bağlamını (hangi dosya, hangi kullanıcı) görmez, syscall'ı kabaca keser. <strong>SELinux/AppArmor</strong> etiket/profil tabanlı kapsamlı MAC'tir — güçlü ama statik ve yapılandırması katı ([[linux-lsm]], [[linux-syscalls]]). <strong>LSM-BPF</strong> ise aynı LSM kancalarına <em>bağlam-zengini</em> (hangi binary, kullanıcı, konteyner/namespace, ebeveyn zinciri), canlı güncellenebilir, programlanabilir bir politika getirir. Derinlemesine savunmada: seccomp yüzeyi daraltır, SELinux geniş politikayı uygular, LSM-BPF özel ve dinamik kuralları ekler. eBPF'in kattığı şey, kararın <em>çözünürlüğü</em>dür: seccomp "openat yasak" derken, LSM-BPF "bu konteynerdeki bu binary <code>/etc/shadow</code>'u açamaz, ama audit dışında serbest" diyebilir.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Bir süreç bir dosyayı açmak istediğinde çağrı userspace\'ten çekirdeğe iner, VFS yolu çözer ve erişim <em>verilmeden hemen önce</em> LSM kancasına uğrar. Bir BPF LSM programı takılıysa o noktada çalışır ve dönüşü kararı belirler. <code>openat()</code> için yolun kabası (x86-64, güncel çekirdek):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">openat(2)</span><span class="where">userspace</span><p>Süreç bir dosyayı açmak için syscall yapar; yol ve bayraklar kullanıcı belleğindedir.</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · userspace → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_sys_openat2" target="_blank" rel="noopener">do_sys_openat2()</a><span class="where">fs/open.c</span><p>openat syscall\'ının çekirdek içi giriş noktası; bayrakları çözer ve dosya açma akışını başlatır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_filp_open" target="_blank" rel="noopener">do_filp_open()</a><span class="where">fs/namei.c</span><p>Yol çözümünü (path walk) yapar ve çekirdek nesnesi <code>struct file</code>\'ı kurar. Kullanıcı işaretçisi artık kesinleşmiş bir çekirdek nesnesine dönüşmüştür — TOCTOU penceresi burada kapanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/security_file_open" target="_blank" rel="noopener">security_file_open()</a><span class="where">security/security.c</span><p>LSM kanca dağıtıcısı: <code>file_open</code> kancasına kayıtlı tüm LSM geri çağrılarını sırayla çağırır, ilk sıfır-olmayan dönüşte durur. SELinux vb. bu listede; BPF LSM de kendi geri çağrısını buraya ekler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bpf_lsm_file_open · BPF trampoline</span><span class="where">kernel/bpf/bpf_lsm.c</span><p>BPF LSM geri çağrısı, <code>SEC("lsm/file_open")</code> ile takılı programını çalıştırır. Program <code>struct file *</code>\'a bakar, zengin bağlamı (süreç, konteyner, ebeveyn) okur ve bir int döndürür. Doğrulama tarafı: <a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_lsm_verify_prog" target="_blank" rel="noopener">bpf_lsm_verify_prog()</a> programın geçerli bir kancaya takıldığını yükleme anında doğrular.</p></div></li>' +
+      '<li class="boundary"><div>karar · dönüş değeri</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">0 → izin · -EPERM → reddet</span><span class="where">fs/open.c</span><p>Program <code>-EPERM</code> döndürürse <code>security_file_open()</code> hatayı yukarı taşır, açma iptal olur ve <code>openat()</code> kullanıcıya <code>-EPERM</code> döner — dosya hiç açılmaz. <code>0</code> döndürürse akış normal devam eder. BPF LSM kısıtlayıcıdır: yalnızca reddedebilir, mevcut bir reddi izne çeviremez.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. BPF LSM etkin mi?', p: 'Çekirdeğin BPF LSM\'i aktif listede mi ve derlemede açık mı? Çıktıda <code>bpf</code> yoksa hook\'a takamazsın.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'cat /sys/kernel/security/lsm; grep -w CONFIG_BPF_LSM /boot/config-$(uname -r)',
+          pre: '<span class="c">$</span> cat /sys/kernel/security/lsm\ncapability,landlock,yama,apparmor,tomoyo,<span class="hi">bpf</span>\n<span class="c">$</span> grep -w CONFIG_BPF_LSM /boot/config-$(uname -r)\nCONFIG_BPF_LSM=y\n<span class="c"># bpf listede + =y → LSM-BPF kullanılabilir (Kali)</span>' }] },
+      { h3: '2. BTF var mı? (BPF LSM / CO-RE önkoşulu)', p: 'BPF_PROG makrosu kanca argüman tiplerini BTF\'den çözer. Bu dosya yoksa LSM programın doğrulanamaz.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ls -l /sys/kernel/btf/vmlinux',
+          pre: '<span class="c">$</span> ls -l /sys/kernel/btf/vmlinux\n-r--r--r-- 1 root root 5242880 Nov 27 10:12 /sys/kernel/btf/vmlinux\n<span class="c"># dosya var → çekirdek BTF ile derlenmiş (CONFIG_DEBUG_INFO_BTF=y)</span>' }] },
+      { h3: '3. Saldırı yüzeyi düğmeleri', p: 'eBPF\'in kendisini bir saldırı yüzeyi olarak yönet: yetkisiz BPF kapalı mı? Çekirdek-içi BPF özelliklerini de probe edebilirsin.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sysctl kernel.unprivileged_bpf_disabled',
+          pre: '<span class="c">$</span> sysctl kernel.unprivileged_bpf_disabled\nkernel.unprivileged_bpf_disabled = <span class="hi">2</span>\n<span class="c"># 0=açık  1=kapalı+tek-yön-kilit  2=kapalı</span>\n<span class="c"># CAP_BPF taşıyanları ve yüklü programları da denetle (aşağıda)</span>' }] },
+      { h3: '4. Yüklü BPF/LSM programlarını denetle (root)', p: 'Sistemde hangi eBPF programları yüklü? Beklenmeyen bir program (gizli telemetri / rootkit) burada görünür. bpftool ve kök gerekir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool prog show | head; sudo bpftool prog show type lsm',
+          pre: '<span class="c">$</span> sudo bpftool prog show | head\n12: tracepoint  name handle_openat  tag a1b2c3...  gpl\n        loaded_at 2026-11-27T10:14:03+0300  uid 0\n        xlated 120B  jited 98B  memlock 4096B\n14: <span class="hi">lsm</span>  name check_file_open  tag d4e5f6...  gpl\n        loaded_at 2026-11-27T10:14:05+0300  uid 0\n<span class="c">$</span> sudo bpftool prog show type lsm\n14: lsm  name check_file_open  tag d4e5f6...  gpl\n<span class="c"># type lsm → yalnızca LSM kancasına takılı programlar</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Tracing tabanlı tespit ile LSM-BPF zorlama arasındaki temel fark nedir?', opts: ['Hız', 'Tespit olaydan SONRA uyarır (görünürlük); LSM-BPF erişim verilmeden ÖNCE, çekirdek nesnesi üzerinde senkron karara katılıp eylemi engelleyebilir', 'Tespit daha güvenlidir'], answer: 'Tespit olaydan SONRA uyarır (görünürlük); LSM-BPF erişim verilmeden ÖNCE, çekirdek nesnesi üzerinde senkron karara katılıp eylemi engelleyebilir',
+        ok: 'Doğru. Tespit "ne oldu"yu raporlar; zorlama "olmasını engeller". Ayrıca ham syscall argümanı TOCTOU\'ya açıktır; LSM kancası kesinleşmiş çekirdek nesnesine baktığı için güvenilir zorlama oradan yapılır.', no: 'İpucu: biri olaydan sonra görünürlük, diğeri olaydan önce senkron karar; ayrıca TOCTOU\'yu düşün.' },
+      { q: 'Bir BPF LSM programı erişimi engellemek için ne yapar ve sınırı nedir?', opts: ['0 döndürerek açar', 'Negatif errno (ör. -EPERM) döndürerek reddeder; ama kısıtlayıcıdır — mevcut bir reddi izne çeviremez, yalnızca yeni yasak ekler', 'Programı sonlandırır'], answer: 'Negatif errno (ör. -EPERM) döndürerek reddeder; ama kısıtlayıcıdır — mevcut bir reddi izne çeviremez, yalnızca yeni yasak ekler',
+        ok: 'Doğru. LSM zinciri ilk sıfır-olmayan dönüşte durur; 0 "yoluna devam", -EPERM "reddet"tir. BPF LSM yalnızca kısıtlar, güvenliği gevşetemez.', no: 'İpucu: 0 mı, negatif errno mu reddeder? Ve bir programın 0 döndürmesi önceki bir reddi geri alabilir mi?' },
+      { q: 'eBPF, EDR/telemetri için userspace API hook\'lamaya göre neden üstündür?', opts: ['Daha az kod gerektirir', 'Çekirdek tarafındadır: izlenen süreç hook\'u göremez/sökemez (unhook edilemez), olaylar syscall/LSM sınırında toplanır ve maliyeti düşüktür', 'Yalnızca ağı izler'], answer: 'Çekirdek tarafındadır: izlenen süreç hook\'u göremez/sökemez (unhook edilemez), olaylar syscall/LSM sınırında toplanır ve maliyeti düşüktür',
+        ok: 'Doğru. Userspace hook\'lar izlenen sürecin adres uzayındadır ve sökülebilir/baypas edilebilir; eBPF çekirdekten, sürecin erişemediği katmanda gözler.', no: 'İpucu: userspace hook nerede yaşar, kim onu kurcalayabilir?' },
+      { q: 'eBPF\'in güvenlikte "çift kenarlı" olması ne demektir ve ilk savunma düğmesi nedir?', opts: ['Yavaş olması; önbellek', 'Güçlü bir savunma aracı olmasının yanında yetkili bir eBPF programının çok şey görüp yapabilmesi onu bir saldırı yüzeyi yapar; yetkisiz BPF kapatılır (kernel.unprivileged_bpf_disabled), CAP_BPF sıkı dağıtılır', 'Yalnızca ağda çalışması; VLAN'], answer: 'Güçlü bir savunma aracı olmasının yanında yetkili bir eBPF programının çok şey görüp yapabilmesi onu bir saldırı yüzeyi yapar; yetkisiz BPF kapatılır (kernel.unprivileged_bpf_disabled), CAP_BPF sıkı dağıtılır',
+        ok: 'Doğru. Aynı güç hem savunmaya hem kötüye kullanıma yarar; ayrıca verifier hatası LPE\'ye yol açabilir. Bu yüzden yetkisiz BPF kapatılır, CAP_BPF kısıtlanır, programlar denetlenir ve çekirdek güncel tutulur.', no: 'İpucu: aynı güç kime yarar? Hangi sysctl yetkisiz BPF\'i kapatır?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · eBPF Modül 7', title: 'CO-RE, taşınabilirlik ve üretim', desc: 'BTF ve CO-RE ile tek bir eBPF ikilisinin farklı çekirdeklerde çalışması.' },
+  sources: [
+    { href: 'https://docs.kernel.org/bpf/prog_lsm.html', text: 'Kernel docs: BPF LSM', note: 'resmi referans (birincil)' },
+    { href: 'https://docs.kernel.org/admin-guide/sysctl/kernel.html', text: 'sysctl: unprivileged_bpf_disabled', note: 'saldırı yüzeyi düğmesi' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/security/security.c', text: 'security/security.c', note: 'LSM kanca dağıtımı' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/bpf_lsm.c', text: 'kernel/bpf/bpf_lsm.c', note: 'BPF LSM çalışma zamanı' },
+    { href: 'https://man7.org/linux/man-pages/man7/capabilities.7.html', text: 'man capabilities (CAP_BPF)', note: 'yetki ayrımı' },
+    { href: 'https://falco.org/docs/', text: 'Falco docs', note: 'eBPF tabanlı tespit' },
+    { href: 'https://tetragon.io/docs/', text: 'Tetragon docs', note: 'gözlem + zorlama' },
+    { href: 'https://aquasecurity.github.io/tracee/', text: 'Aqua Tracee', note: 'runtime security / forensics' },
+    { href: 'https://isovalent.com/books/learning-ebpf/', text: 'Liz Rice — Learning eBPF', note: 'güvenlik bölümü (paraphrase)' }
+  ],
+  pageTitle: 'Güvenlik: LSM-BPF ve runtime tespit'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

@@ -28,8 +28,19 @@
 .copymeter { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 13px; }
 .copymeter .big { font-family: var(--f-mono); font-weight: 700; font-size: 20px; }
 .copymeter .one { color: var(--track); } .copymeter .two { color: var(--muted); text-decoration: line-through; }
+/* nesne/bit şeritleri (linux-vm deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.acc { border-color: var(--accent); background: var(--accent-soft); } .bitcell.acc .nm { color: var(--accent); }
+.bitcell.sec { border-color: var(--warn); background: var(--warn-soft); } .bitcell.sec .nm { color: var(--warn); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -38,7 +49,7 @@ var MODULE = {
   eyebrow: 'Modül 14 · Android · IPC',
   titleHTML: '<code>Binder</code>: Android\'in sinir sistemi',
   lede: 'Bir uygulama saat, konum veya bildirim isteğinde bulunduğunda, bu çağrı Binder üzerinden başka bir sürece gider. Binder, Android\'in süreçler arası iletişim (IPC) omurgasıdır; tek kopyalı (one-copy) tasarımıyla klasik Unix IPC\'sinden ayrılır.',
-  meta: ['~20 dk', 'ön koşul: Linux IPC, süreçler', 'bağlam: AOSP'],
+  meta: ['~35 dk', 'ön koşul: Linux IPC, süreçler, mmap', 'bağlam: AOSP + Linux çekirdeği (drivers/android)', 'derinlik: kaynak + kitap + adb deneyi'],
   intuition: {
     paras: [
       'Android\'de uygulamalar birbirinden ve sistemden süreç sınırıyla (process boundary) ayrılmıştır. Bir uygulamanın <code>system_server</code> içindeki bir servise çağrı yapması için verinin bir süreçten diğerine geçmesi gerekir. Bunu yapan mekanizma <strong>Binder</strong>\'dır: bir çekirdek sürücüsü (<code>/dev/binder</code>) ve onun üstündeki kütüphaneler.',
@@ -114,57 +125,123 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: Binder nasıl tek kopyayla çalışır?",
-    html: `<p class="lead">Binder, Android'in merkezi sinir sistemidir: uygulamalar ile system_server, servisler ve HAL'ler arasındaki neredeyse tüm iletişim onun üzerinden akar. Yüzeyde basit bir uzak çağrı (RPC) gibi görünür, ama altında bir character device, tek-kopya (one-copy) bir bellek hilesi, bir reference counting sistemi ve kernel tarafından zorlanan bir güvenlik modeli vardır.</p>
+    heading: "Derinlemesine: Binder sürücüsünün içinde ne var?",
+    html: `<p class="lead">Binder yüzeyde basit bir uzak çağrı (RPC) gibi görünür; altında bir Linux character device sürücüsü, bir yetenek (capability) modeli olarak handle↔node çevirisi, tek-kopya (single-copy) bir bellek tasarımı, süreçler-arası bir reference counting sistemi ve çekirdek tarafından zorlanan bir kimlik garantisi vardır. Bu bölüm o katmanı sürücü kaynağı (drivers/android/binder.c), libbinder ve kitap seviyesinde açar. Binder'ın <em>üstünde</em> oturan servis modeli — Service Manager, system_server, AIDL proxy/stub — ayrı bir modülde: [[android-services]]; burada tekrarlamak yerine ona bağlanıyoruz.</p>
 
-<h3>1. Binder sürücüsü ve tek-kopya (one-copy) transfer</h3>
-<p>Binder, çekirdekte bir character device'tır: <code>/dev/binder</code>. Her process bu aygıtı açar, bir bölge <code>mmap</code> eder ve tüm iletişimi tek bir <code>ioctl(BINDER_WRITE_READ)</code> çağrısıyla yürütür — tek ioctl hem yazar hem okur. Asıl ustalık veri kopyalama sayısındadır. Klasik IPC (pipe, socket) bir transfer için en az iki kopya yapar: gönderenin buffer'ından kernel buffer'ına, oradan da alıcının buffer'ına. Binder <strong>tek kopya</strong> yapar: binder driver, veriyi doğrudan alıcı process'in önceden <code>mmap</code> ettiği buffer'a yazar. Gönderen ile alıcı o belleği paylaştığı için ikinci kopya hiç olmaz.</p>
-<div class="manpage src-aosp"><div class="ref">binder · scatter-gather</div><p class="orig">Android 8 uses scatter-gather optimization to reduce the number of copies from 3 to 1.</p><p>Modern Binder, scatter-gather optimizasyonuyla veriyi orijinal bellek düzeninde bırakıp kopya sayısını daha da düşürür — veri Parcel'a tek tek serialize edilmek yerine olduğu yerden alıcının buffer'ına taşınır.</p></div>
-<div class="manpage src-aosp"><div class="ref">binder · copies</div><p class="orig">In previous releases of Android, every piece of data in a binder call was copied three times:</p><p>Eski sürümlerde bir binder çağrısındaki her veri parçası üç kez kopyalanırdı; tek-kopya mimarisi bunu bire indirerek IPC'yi mobil cihaz için yeterince ucuz hale getirdi. Bu, Android'in "her şey bir servis çağrısı" modelini mümkün kılan şeydir.</p></div>
-
-<h3>2. Transaction ve Parcel (marshalling)</h3>
-<p>Bir Binder çağrısının temel birimi bir <strong>transaction</strong>'dır. Çağıran taraf argümanları bir <strong>Parcel</strong>'a yazar; bu işleme marshalling denir. Parcel genel amaçlı bir serialization mekanizması değildir — yalnızca IPC için, hız ve binder nesnelerini taşıyabilmek için optimize edilmiş bir container'dır. Bir Parcel ham verinin yanı sıra binder reference'ları (başka process'lerdeki nesnelere işaretçiler) ve hatta file descriptor'ları taşıyabilir; kernel bunları transfer sırasında çevirir.</p>
+<h3>1. Neden Binder? System V ve boru yerine yeni bir IPC</h3>
+<p>Linux'ta zaten bir IPC menüsü var: boru (pipe), Unix soketi, System V / POSIX paylaşımlı bellek, mesaj kuyruğu (bkz. [[linux-ipc]]). Android neden bunları kullanmayıp kendi mekanizmasını yazdı? Çünkü mobil cihazın ihtiyaçları klasik IPC'nin sunmadığı dört şeyi <em>aynı anda</em> istiyordu:</p>
 <div class="deflist">
-<div><dt>transaction</dt><dd>Tek bir çağrı birimi: hedef, metot kodu ve Parcel'lanmış argümanlar. Senkron (yanıt beklenir) veya oneway (ateşle-unut) olabilir.</dd></div>
-<div><dt>Parcel</dt><dd>Argümanların düz bir byte dizisine yazıldığı container. Yalnızca IPC için; diske yazmak veya kalıcı saklama için uygun değildir.</dd></div>
-<div><dt>marshalling</dt><dd>Yapılandırılmış nesneleri Parcel'a yazıp (writeInt, writeString, writeStrongBinder…) karşı tarafta geri okuma (unmarshalling). AIDL bu kodu otomatik üretir.</dd></div>
+<div><dt>Sahtelenemez çağıran kimliği</dt><dd>Bir servis "bu isteği kim yaptı?" sorusunu güvenle yanıtlamalı. Boru/soket üzerinde gönderen kendi UID'ini argüman olarak yazabilir — yalan söyleyebilir. (Unix soketinde <code>SO_PEERCRED</code> bunu kısmen çözer, ama yalnızca bağlantı kuran uç için.) Binder her transaksiyona kimliği <em>çekirdekte</em> damgalar.</dd></div>
+<div><dt>Nesne/yetenek taşıma</dt><dd>Bir çağrının yanıtı başka bir servise <em>referans</em> olabilmeli ("sana konuşabileceğin bir callback nesnesi veriyorum"). System V IPC yalnızca bayt taşır; nesne kimliği taşıyamaz. Binder, bir nesne referansını bir süreçten diğerine güvenle geçirir — Mach port haklarının Android karşılığı ([[macos-mach-ports]]).</dd></div>
+<div><dt>Ölüm bildirimi ve yaşam döngüsü</dt><dd>Dağıtık bir sistemde "karşı taraf öldü" durumunu bilmek gerekir. Binder, süreçler-arası reference counting ve death notification sunar; System V nesneleri ise sahibi ölse bile çekirdekte sızıntı olarak kalır (<code>ipcrm</code> ile elle silinene dek).</dd></div>
+<div><dt>Tek-kopya performans</dt><dd>Boru ve soket veriyi iki kez kopyalar (gönderen→çekirdek→alıcı). Her ekran karesi, her dokunuş olayı, her <code>getSystemService</code> çağrısı bir transaksiyonken bu maliyet toplanır. Binder bunu bir kopyaya indirir.</dd></div>
+</div>
+<p>Yani Binder "boru + kimlik + yetenek taşıma + ömür yönetimi + tek kopya"yı tek bir sürücüde birleştirir. Klasik IPC'nin hiçbir tek üyesi bunların hepsini vermez.</p>
+
+<h3>2. Binder bir character device: domain'ler ve ioctl</h3>
+<p>Binder çekirdekte bir <strong>character device</strong>'tır. Tek bir aygıt değil, üç ayrı <em>domain</em> (her biri kendi aygıt düğümü, kendi context manager'ı) vardır — bu ayrım güvenlik sınırıdır:</p>
+<div class="deflist">
+<div><dt><code>/dev/binder</code></dt><dd>Framework ↔ uygulama dünyası. system_server servisleri ve uygulamalar bu domain üzerinden konuşur; context manager'ı <code>servicemanager</code>.</dd></div>
+<div><dt><code>/dev/vndbinder</code></dt><dd>Satıcı (vendor) ↔ satıcı iletişimi. Treble sonrası vendor kodu framework servis adlarından yalıtılır; ayrı context manager'ı <code>vndservicemanager</code>.</dd></div>
+<div><dt><code>/dev/hwbinder</code></dt><dd>HIDL HAL'leri için (bkz. [[android-hal]]). Framework ↔ donanım soyutlama katmanı bu domain üzerinden konuşur; ad servisi <code>hwservicemanager</code>.</dd></div>
+</div>
+<p>Her süreç kullanacağı domain'i <code>open()</code> ile açar, bir bölge <code>mmap</code> eder ve <strong>tüm</strong> iletişimi tek bir ioctl üzerinden yürütür: <code>ioctl(fd, BINDER_WRITE_READ, &bwr)</code>. Bu tek ioctl hem yazar hem okur — gönderilecek komutlar ile alınacak komutlar aynı çağrıda taşınır. Modern cihazlarda aygıt düğümleri <strong>binderfs</strong> adlı özel bir dosya sisteminden (<code>/dev/binderfs</code>) gelir; bu, birden çok binder örneğini (ör. konteynerler için) mümkün kılar.</p>
+<div class="manpage src-aosp"><div class="ref">binder · context manager</div><p class="orig">Each binder context has its own device node and its own context (service) manager.</p><p>Her binder context'inin kendi aygıt düğümü ve kendi context (service) manager'ı vardır. Framework, vendor ve HAL süreçlerinin ayrı binder aygıtları kullanmasının sebebi budur — izolasyon ve saldırı yüzeyini daraltma.</p></div>
+
+<h3>3. Çekirdek nesneleri: proc, thread, node, ref — yetenek modeli</h3>
+<p>Sürücü, her açık aygıt ve her transaksiyon için bir avuç çekirdek nesnesi tutar. Bunları anlamak Binder'ın tamamını anlamaktır:</p>
+<div class="deflist">
+<div><dt><code>binder_proc</code> (süreç başına)</dt><dd>Aygıtı açan her süreç için bir tane. mmap'lenmiş tamponu, node'larını, ref'lerini, thread'lerini ve bekleyen iş kuyruklarını (todo list) tutar.</dd></div>
+<div><dt><code>binder_thread</code> (thread başına)</dt><dd>Aygıta ioctl yapan her thread için bir tane. O thread'in o anki transaksiyon yığınını (transaction_stack — iç içe çağrılar için) ve bekleme durumunu tutar.</dd></div>
+<div><dt><code>binder_node</code> (nesnenin çekirdekteki kimliği)</dt><dd>Bir binder nesnesinin, <em>sahibi süreçteki</em> çekirdek kimliği. Bir servis bir nesneyi ilk kez dışarı verdiğinde sürücü onun için bir node yaratır. Node, sahibin kullanıcı-alanı işaretçisini (<code>binder</code> + <code>cookie</code>) saklar ama bu işaretçi sahibin dışına asla çıkmaz.</dd></div>
+<div><dt><code>binder_ref</code> (başka süreçteki handle)</dt><dd>Bir node'a <em>başka</em> bir süreçten tutulan referans. Her ref'in o süreçe özel bir <code>desc</code> numarası (handle) vardır. Sürücü, node ile ref arasında bir çeviri tablosu tutar.</dd></div>
+</div>
+<p>Kritik tasarım: bir süreç <strong>asla</strong> başka bir sürecin işaretçisini görmez; yalnızca opak bir tamsayı — <code>handle</code> — tutar. Sürücü, bir transaksiyon sınırı geçerken node↔handle çevirisini yapar: sahipten çıkarken "işaretçi → node", hedefe girerken "node → o hedefin handle'ı". Bu tam bir <strong>yetenek (capability) modelidir</strong>: handle'a sahip olmak nesneye erişim hakkıdır, ve handle'ı ancak sürücü dağıtabilir — bir süreç rastgele bir sayı uydurup başka bir nesneye erişemez (file descriptor'ların süreç-yerelliği gibi, ama süreçler arası taşınabilir). Mach port adı/hakkı ikilisiyle birebir paraleldir ([[macos-mach-ports]]).</p>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals, Vol. II</div><p>Levin, node'u nesnenin sahibi süreçteki "gerçek kimliği", ref'i ise uzaktan tutulan "pasaport" olarak anlatır: aynı nesneye farklı süreçlerden bakan handle'lar farklı sayılardır, ama hepsi çekirdekte tek bir node'a çözülür. (Paraphrase; ayrıntı için Cilt II'nin Binder bölümüne bakın.)</p></div>
+
+<h3>4. Tek-kopya (single-copy): mmap edilmiş alıcı tamponu</h3>
+<p>Binder'ın performans sırrı burada. Alıcı süreç, aygıtı açtıktan sonra bir bölgeyi <code>mmap</code> eder; bu bölgenin <em>asıl sahibi çekirdektir</em> (alıcı onu yalnızca okur, kullanıcı-alanından yazamaz). Bir transaksiyon geldiğinde sürücü, hedefin bu tamponunda yer ayırır (<code>binder_alloc_new_buf</code>) ve göndericinin verisini <strong>tek bir <code>copy_from_user</code> ile doğrudan oraya</strong> kopyalar. Sonra alıcıya sadece tampondaki ofseti verir — alıcı veriyi olduğu yerde okur. İkinci kopya hiç olmaz.</p>
+<div class="bitstrip">
+  <div class="bitcell acc"><span class="r">gönderen</span><span class="nm">kullanıcı tamponu</span></div>
+  <div class="bitcell"><span class="r">1. kopya</span><span class="nm">copy_from_user →</span></div>
+  <div class="bitcell k wide"><span class="r">alıcı (çekirdeğin sahibi olduğu, alıcının mmap ettiği tampon)</span><span class="nm">veri burada okunur · 2. kopya YOK</span></div>
+  <span class="legend">Boru/soket: gönderen→çekirdek→alıcı = 2 kopya. Binder: gönderen→alıcının mmap tamponu = 1 kopya. Fark, her kare/dokunuş/servis çağrısında toplanır.</span>
+</div>
+<p>Tampon sabittir ve sınırlıdır (süreç başına tipik olarak ~1 MB eksi birkaç sayfa — <code>oneway</code> çağrılar bu alanın yarısıyla sınırlıdır). Bu yüzden Binder <em>büyük</em> veri taşımaz: büyük bir blok için uygulama bir <strong>ashmem/dmabuf</strong> paylaşımlı bellek bloğunu açıp onun file descriptor'ını transaksiyonda geçirir — veri Binder tamponundan değil, paylaşımlı bellekten akar. "TransactionTooLargeException" tam da bu ~1 MB sınırının (ve o an havuzda bekleyen diğer transaksiyonların) aşılmasıdır.</p>
+<div class="manpage src-aosp"><div class="ref">binder · copies</div><p class="orig">In previous releases of Android, every piece of data in a binder call was copied three times:</p><p>Eski sürümlerde bir binder çağrısındaki her veri parçası (Parcel serileştirme dahil) birden çok kez kopyalanırdı; tek-kopya tamponu artı Android 8'in scatter-gather optimizasyonu bunu pratikte bir kopyaya indirdi ve "her şey bir servis çağrısı" modelini mobilde ödenebilir kıldı.</p></div>
+
+<h3>5. BINDER_WRITE_READ, komut protokolü ve flat_binder_object</h3>
+<p>Tek ioctl'nin taşıdığı yapı <code>binder_write_read</code>'tir: bir <em>write</em> tamponu (sürücüye gönderilen <code>BC_*</code> komutları) ve bir <em>read</em> tamponu (sürücüden dönen <code>BR_*</code> komutları). Her transaksiyonun gövdesi bir <code>binder_transaction_data</code>'dır: hedef (handle veya node), metot kodu (<code>code</code>), bayraklar (<code>TF_ONE_WAY</code> gibi), ve iki işaretçi — <code>buffer</code> (düz veri) ile <code>offsets</code> (o verinin içinde nesne nerede).</p>
+<div class="deflist">
+<div><dt><code>BC_*</code> komutları (kullanıcı → sürücü)</dt><dd><code>BC_TRANSACTION</code> (çağrı başlat), <code>BC_REPLY</code> (yanıt yaz), <code>BC_FREE_BUFFER</code> (okunan tamponu geri ver), <code>BC_INCREFS</code>/<code>BC_ACQUIRE</code> (referans al)…</dd></div>
+<div><dt><code>BR_*</code> komutları (sürücü → kullanıcı)</dt><dd><code>BR_TRANSACTION</code> (sana çağrı geldi), <code>BR_REPLY</code> (yanıtın hazır), <code>BR_SPAWN_LOOPER</code> (yeni thread aç), <code>BR_DEAD_BINDER</code> (izlediğin nesne öldü)…</dd></div>
+</div>
+<p><code>offsets</code> dizisinin gösterdiği her konumda bir <strong><code>flat_binder_object</code></strong> oturur: bir Parcel'ın içine gömülmüş, "bu düz bayt değil, çevrilecek bir nesne" işaretidir. <code>type</code> alanı ne taşındığını söyler ve sürücü transaksiyon sınırında onu çevirir:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">type</span><span class="nm">BINDER</span></div>
+  <div class="bitcell k"><span class="r">type</span><span class="nm">HANDLE</span></div>
+  <div class="bitcell acc"><span class="r">type</span><span class="nm">FD</span></div>
+  <div class="bitcell acc"><span class="r">type</span><span class="nm">FDA</span></div>
+  <div class="bitcell"><span class="r">type</span><span class="nm">PTR</span></div>
+  <span class="legend">BINDER/WEAK_BINDER: sahip bir nesneyi dışarı veriyor → sürücü node yaratır. HANDLE/WEAK_HANDLE: bir handle geçiyor → sürücü hedefte doğru ref'e çevirir. FD: bir file descriptor → sürücü hedefte YENİ bir fd açar (SCM_RIGHTS gibi, bkz. [[linux-ipc]]). FDA: fd dizisi. PTR: scatter-gather büyük tampon işaretçisi.</span>
+</div>
+<p>FD çevirisi önemli bir ayrıntıdır: bir süreç bir dosya/soket/paylaşımlı-bellek fd'sini transaksiyonda geçirdiğinde sürücü hedefte <em>yeni</em> bir fd kurar (aynı açık dosya tanımına işaret eden). Numara süreçten sürece anlamsız olduğundan taşınan şey sayı değil, çekirdekteki kaynağa bir referanstır — Unix soketinin <code>SCM_RIGHTS</code> yeteneğinin Binder'daki karşılığı.</p>
+
+<h3>6. Transaction/reply akışı ve thread pool</h3>
+<p>Senkron bir çağrının tam döngüsü: gönderen <code>BC_TRANSACTION</code> yazar ve <code>BR_REPLY</code> için bloke olur. Sürücü hedef süreçte bekleyen bir thread bulur, işi onun kuyruğuna koyar ve uyandırır; o thread <code>BR_TRANSACTION</code> okur, <code>onTransact</code>'i çalıştırır, <code>BC_REPLY</code> yazar; sürücü yanıtı gönderene aynı tek-kopya yoluyla iletir ve onu blokajdan çıkarır.</p>
+<p>Her süreç gelen çağrıları işlemek için bir <strong>binder thread pool</strong> tutar. Bir thread <code>BC_REGISTER_LOOPER</code> / <code>BC_ENTER_LOOPER</code> ile kendini havuza kaydeder. Sürücü boş thread sayısını izler: iş var ama boş thread yoksa ve sınıra ulaşılmadıysa, okuyan tarafa <code>BR_SPAWN_LOOPER</code> gönderir — libbinder yeni bir thread açar (<strong>talep üzerine büyüme</strong>). Üst sınır libbinder'da ayarlanır; varsayılan süreç başına ~15'tir (ana thread hariç — yani pratikte ~16).</p>
+<p>İç içe çağrılarda (A servisi B'yi çağırır, B geri A'yı çağırır) sürücü <code>transaction_stack</code> sayesinde yanıtı <em>mümkünse aynı thread'e</em> yönlendirir; böylece A'nın bekleyen thread'i yeniden kullanılır ve gereksiz thread tüketimi (ve kilitlenme) önlenir. Normal çağrılar senkrondur — çağıran, karşı taraf <code>onTransact</code>'i bitirene kadar bloke olur; bu yüzden Binder thread'inde uzun iş yapmak tüm servisi aç bırakabilir.</p>
+
+<h3>7. Parcel ve AIDL: marshalling katmanı</h3>
+<p>Transaksiyonun kullanıcı-alanı yüzü <strong>Parcel</strong>'dır: argümanların düz bir bayt tamponuna yazıldığı (marshalling), karşı tarafta geri okunduğu (unmarshalling) container. Genel amaçlı bir serileştirme değildir — yalnızca IPC için, hız ve binder nesnesi/fd taşıma için optimizedir; diske yazmaya uygun değildir. <code>writeInt</code>, <code>writeString</code>, <code>writeStrongBinder</code> (bir nesne referansı → <code>flat_binder_object</code>), <code>writeFileDescriptor</code> gibi tiplenmiş yazıcıları vardır.</p>
+<p>Bu kodu elle yazmazsın: <strong>AIDL</strong> bir arayüz tanımından istemci tarafı <em>proxy</em> (Bp…) ve servis tarafı <em>stub</em> (Bn…) üretir; her metot, argümanları Parcel'a yazıp <code>transact()</code> çağıran birkaç satıra derlenir. Parcel'ın başına bir <em>interface token</em> yazılır ki yanlış arayüze yapılan çağrı reddedilsin. Bu proxy/stub makinesinin ve Service Manager ile ad çözümlemenin tam anlatımı servis modülündedir: [[android-services]].</p>
+
+<h3>8. Süreçler-arası reference counting ve death notification</h3>
+<p>Bir node ne zaman serbest bırakılır? Sürücü, her node'a kaç <em>uzak</em> süreçten kaç strong/weak referans olduğunu sayar. İstemci bir handle tuttuğunda sürücü node'un strong sayacını artırır (<code>BC_ACQUIRE</code>/<code>BC_INCREFS</code>), bıraktığında azaltır (<code>BC_RELEASE</code>/<code>BC_DECREFS</code>). <strong>Strong</strong> referans nesneyi canlı tutar; <strong>weak</strong> referans tutmaz ama "hâlâ yaşıyor mu?" sorusuna izin verir. Son strong referans düşünce sürücü sahibe nesneyi yıkabileceğini bildirir.</p>
+<p>Ters yön de gerekir: istemci, konuştuğu servis <em>çökerse</em> haberdar olmalı. İstemci <code>BC_REQUEST_DEATH_NOTIFICATION</code> ile bir <strong>death notification</strong> (Java'da <code>linkToDeath</code>) kaydeder; sahibi süreç ölünce sürücü kayıtlı istemcilere <code>BR_DEAD_BINDER</code> gönderir ve o handle'a yapılan sonraki çağrılar <code>DEAD_OBJECT</code> ile başarısız olur. Bu, "uygulama çöktü, ona bağlı sistem kaynaklarını temizle" gibi dağıtık yaşam döngüsünün temelidir — klasik System V IPC'nin hiç sunmadığı bir yetenek.</p>
+<div class="deflist">
+<div><dt>strong / weak ref</dt><dd>Strong nesneyi canlı tutar; weak yalnızca varlığını izler. Sürücü ikisini ayrı sayar; yanlış denge bir sızıntı ya da erken serbest bırakma (use-after-free) demektir.</dd></div>
+<div><dt>death notification</dt><dd><code>linkToDeath</code> → <code>BC_REQUEST_DEATH_NOTIFICATION</code>. Sahibi ölünce <code>BR_DEAD_BINDER</code> tetiklenir; handle artık <code>DEAD_OBJECT</code> döndürür.</dd></div>
 </div>
 
-<h3>3. Reference (handle) ve nesne ömrü</h3>
-<p>Bir process, başka bir process'teki bir binder nesnesini doğrudan tutamaz; onun yerine bir <strong>handle</strong> (sürücünün verdiği bir tamsayı) tutar. Sürücü, hangi process'in hangi nesneye kaç referansı olduğunu reference counting ile izler. Nesne hiç referansı kalmayınca serbest bırakılır. Çağıran taraf, sahibi process çökerse haberdar olmak için bir <strong>death notification</strong> (link-to-death) kaydedebilir — dağıtık sistemlerde "karşı taraf öldü" durumunu ele almanın temel yoludur.</p>
+<h3>9. Güvenlik: sürücünün damgaladığı kimlik ve SELinux</h3>
+<p>Binder'ın en güçlü güvenlik garantisi: her transaksiyona gönderenin gerçek <strong>PID ve UID</strong>'ini <em>çekirdek</em> ekler, çağıran değil. <code>binder_transaction()</code> içinde sürücü, gönderen sürecin kimliğini (euid) transaksiyona yazar; alıcı bunu <code>Binder.getCallingUid()</code> / <code>getCallingPid()</code> ile okur. İstemci bu bilgiyi <em>taklit edemez</em> çünkü onu uygulama kodu değil sürücü koyar — kimlik kernel kaynaklıdır ve TOCTOU-güvenlidir. Android'in tüm izin modeli ve sandbox sınırı (her uygulamaya ayrı UID) bu garantinin üstüne oturur: [[android-sandbox]].</p>
+<p>İkinci kat, sürücünün çağırdığı <strong>LSM/SELinux kancalarıdır</strong>. Binder, bir transaksiyonda ve bir nesne/fd transferinde çekirdek güvenlik kancalarını çağırır — <code>security_binder_transaction</code>, <code>security_binder_transfer_binder</code>, <code>security_binder_transfer_file</code>, <code>security_binder_set_context_mgr</code>. SELinux bunları <code>binder</code> sınıfı izinlerine çevirir: <code>call</code> (A, B'yi çağırabilir mi), <code>transfer</code> (bir nesne referansı geçebilir mi), <code>set_context_mgr</code> (context manager olabilir mi), <code>impersonate</code>. Yani "kim kiminle Binder üzerinden konuşabilir" kararı, uygulama kodundan bağımsız olarak MAC politikasıyla zorlanır (bkz. [[android-selinux]]). Service Manager'ın <code>service_contexts</code> ile servis adlarını etiketlemesi bu katmanın üstüne gelen üçüncü denetimdir ([[android-services]]).</p>
+<div class="manpage src-code"><div class="ref">drivers/android/binder.c — binder_transaction()</div><p>Transaksiyonu kuran fonksiyon: hedef node/ref'i çözer, <code>t->sender_euid = task_euid(proc->tsk)</code> ile gönderenin kimliğini damgalar, güvenlik kancalarını (<code>security_binder_transaction</code> vb.) çağırır, hedef tamponda yer ayırıp veriyi tek kopyayla taşır, <code>flat_binder_object</code>'leri çevirir ve hedef thread'i uyandırır. Kimlik buraya, uygulamanın erişemeyeceği yere yazılır.</p></div>
+
+<h3>10. Tarihsel güvenlik açığı sınıfları (kavramsal, savunma odaklı)</h3>
+<p>Sürücü, kullanıcı-alanından gelen boyutları, offset'leri ve referans sayımlarını işlediği için tarih boyunca belirli <em>açık sınıflarının</em> hedefi olmuştur. Bunları kavramsal olarak bilmek savunmacı için önemlidir; burada sömürü adımı değil, <em>sınıfın</em> neden var olduğu anlatılır (ayrıntılı taksonomi: [[offensive-bugclasses]]):</p>
 <div class="deflist">
-<div><dt>handle</dt><dd>Bir process'in uzak binder nesnesine yerel referansı (tamsayı). Process'e özgüdür; aynı nesne iki process'te farklı handle'lara sahip olabilir (file descriptor gibi).</dd></div>
-<div><dt>strong / weak ref</dt><dd>Strong reference nesneyi canlı tutar; weak reference tutmaz ama nesne hâlâ yaşıyor mu diye sorar. Sürücü ikisini de sayar.</dd></div>
-<div><dt>death notification</dt><dd>Sahibi process ölünce kaydedilen callback tetiklenir. Örn. bir servis çökerse, ona bağlı uygulamalar bunu öğrenir.</dd></div>
+<div><dt>Yaşam döngüsü / UAF</dt><dd>Node ve ref sayımları yanlış kilitlenirse bir nesne hâlâ kullanılırken serbest bırakılabilir (use-after-free). Tarihsel "Bad Binder" (CVE-2019-2215) sınıfı, epoll/waitqueue ile binder nesne ömrü arasındaki bir yarış durumundan doğmuştu. Savunma: sıkı reference counting ve kilit disiplini.</dd></div>
+<div><dt>Boyut/offset doğrulaması</dt><dd>Transaksiyon verisindeki offset dizisi, tampon sınırları içinde ve hizalı olmalı; sürücü her <code>flat_binder_object</code>'in gerçekten tamponun içinde durduğunu doğrulamalıdır. Doğrulama eksikse sınır-dışı okuma/yazma doğar. Savunma: sürücüdeki <code>binder_validate_object</code> türü sınır denetimleri.</dd></div>
+<div><dt>fd/nesne sızıntısı ve type confusion</dt><dd>Bir <code>flat_binder_object</code>'in <code>type</code> alanına körü körüne güvenmek, bir handle'ı node gibi (ya da tersi) işlemeye yol açabilir. Savunma: sürücünün tipi ve sahipliği her sınırda yeniden doğrulaması.</dd></div>
 </div>
-
-<h3>4. Thread pool</h3>
-<p>Her process, gelen transaction'ları işlemek için bir <strong>binder thread pool</strong> açar (varsayılan üst sınır genelde 15 thread). Gelen bir çağrı bu havuzdaki boş bir thread'de çalışır; böylece bir servis aynı anda birden çok istemciye hizmet verebilir ve uzun süren bir çağrı diğerlerini bloklamaz. İç içe çağrılarda (A → B → A) sürücü, yanıtı mümkünse aynı thread'e yönlendirerek gereksiz thread tüketimini önler.</p>
-
-<h3>5. Service Manager (context manager, handle 0)</h3>
-<p>Servisler isimle bir yere kaydolmalı ki istemciler onları bulabilsin. Bu yer <strong>Service Manager</strong>'dır ve Binder dünyasında özel bir yeri vardır: o, context manager'dır ve her zaman <code>handle 0</code> ile erişilir. Bu, bootstrap problemini çözer — bir istemci henüz hiçbir handle'ı yokken bile handle 0'a mesaj yollayıp "bana com.ornek.servis'in handle'ını ver" diyebilir.</p>
-<div class="manpage src-aosp"><div class="ref">binder · context manager</div><p class="orig">Each binder context has its own device node and its own context (service) manager.</p><p>Her binder context'inin kendi device node'u ve kendi context (service) manager'ı vardır. Framework ve vendor süreçleri bu yüzden ayrı binder aygıtları (<code>/dev/binder</code>, <code>/dev/vndbinder</code>, <code>/dev/hwbinder</code>) kullanır — izolasyon ve güvenlik için.</p></div>
-
-<h3>6. Güvenlik: caller identity</h3>
-<p>Binder'ın en güçlü güvenlik özelliği şudur: her transaction'a gönderenin <strong>UID ve PID</strong>'sini <em>kernel</em> ekler, çağıran taraf değil. Bu yüzden bir servis, <code>getCallingUid()</code> / <code>getCallingPid()</code> ile isteği kimin yaptığını güvenilir biçimde öğrenir; istemci bu bilgiyi taklit edemez (spoofing imkansız), çünkü onu uygulama değil sürücü koyar. Android'in izin modeli ve çoğu yetki kontrolü bu garantinin üstüne kuruludur. (Ofansif tarafta <em>confused deputy</em> saldırıları tam da bu caller identity'nin yanlış kullanıldığı yerleri hedefler — bkz. sandbox kaçışı modülü.)</p>`
+<p>Ortak ders: Binder'ın tüm güvenliği, sürücünün kullanıcı-alanından gelen hiçbir şeye (boyut, offset, tip, kimlik iddiası) güvenmeyip hepsini çekirdekte yeniden doğrulamasına dayanır. Kimlik damgası gibi, sınır denetimi de "güvenilen otorite çekirdektir" ilkesinin bir parçasıdır.</p>`
   },
   underHood: {
-    html: '<p class="prose">Senin yazdığın <code>transact()</code>, AOSP\'ta bir dizi katmandan geçip <code>/dev/binder</code> sürücüsüne iner. Çekirdek tarafı <code>drivers/android/binder.c</code>\'dedir; kaynak cs.android.com üzerinden okunabilir.</p>' +
+    html: '<p class="prose">Senin yazdığın <code>b.transact()</code>, bir çağrı ile onun yanıtının tam döngüsü boyunca libbinder\'dan <code>/dev/binder</code> sürücüsüne ve karşı sürecin thread havuzuna iner. Çekirdek tarafı <code>drivers/android/binder.c</code>\'dedir; Android kendi çekirdek ağacını kullandığından kaynak cs.android.com / android.googlesource.com üzerinden okunur (Elixir değil). Senkron bir transaksiyonun yolu:</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Proxy.transact()</span><span class="where">AIDL stub</span><p>AIDL\'den üretilen vekil; argümanları Parcel\'e sıralar (marshalling) ve transact çağırır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/libs/binder/IPCThreadState.cpp" target="_blank" rel="noopener">IPCThreadState::transact</a><span class="where">libbinder</span><p>Komutu (BC_TRANSACTION) yazar ve ioctl ile sürücüye verir; yanıtı bekler.</p></div></li>' +
-      '<li class="boundary"><div>ioctl sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/drivers/android/binder.c" target="_blank" rel="noopener">binder_thread_write / _read</a><span class="where">drivers/android/binder.c</span><p>ioctl(BINDER_WRITE_READ) buraya düşer; komutları ayrıştırır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">binder_transaction()</span><span class="where">drivers/android/binder.c</span><p>Asıl iş: hedef düğümü bulur, gönderenin UID/PID\'sini ekler, veriyi alıcının mmap tamponuna <strong>tek kopya</strong> taşır (binder_alloc), hedef thread\'i uyandırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Proxy.transact() → BpBinder</span><span class="where">AIDL stub + libbinder</span><p>AIDL\'den üretilen vekil argümanları Parcel\'e sıralar (marshalling), interface token yazar ve <code>mRemote.transact(code, data, reply, flags)</code> çağırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/libs/binder/IPCThreadState.cpp" target="_blank" rel="noopener">IPCThreadState::transact / writeTransactionData</a><span class="where">frameworks/native · libbinder</span><p>Write tamponuna bir <code>BC_TRANSACTION</code> + <code>binder_transaction_data</code> (hedef handle, code, buffer, offsets) koyar ve <code>talkWithDriver</code> ile ioctl eder; <code>BR_REPLY</code> için bloke olur.</p></div></li>' +
+      '<li class="boundary"><div>ioctl(BINDER_WRITE_READ) sınırı · gönderen süreç → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/drivers/android/binder.c" target="_blank" rel="noopener">binder_ioctl → binder_thread_write</a><span class="where">drivers/android/binder.c</span><p>ioctl buraya düşer; write tamponundaki <code>BC_*</code> komutlarını ayrıştırır, <code>BC_TRANSACTION</code>\'ı görünce <code>binder_transaction()</code>\'a girer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">binder_transaction() — asıl iş</span><span class="where">drivers/android/binder.c</span><p>Hedef <code>binder_ref</code> → <code>binder_node</code>\'u çözer; gönderenin UID/PID\'ini (<code>sender_euid</code>) damgalar; SELinux kancalarını çağırır; hedefin mmap tamponunda yer ayırır (<code>binder_alloc_new_buf</code>) ve veriyi <strong>tek <code>copy_from_user</code></strong> ile oraya taşır; her <code>flat_binder_object</code>\'i çevirir (node↔handle, fd translation); işi hedefin kuyruğuna (<code>todo</code>) koyar ve bir <code>binder_thread</code>\'i uyandırır.</p></div></li>' +
+      '<li class="boundary"><div>çekirdek → alıcı süreç (thread pool)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">binder_thread_read → BR_TRANSACTION → onTransact</span><span class="where">binder.c + libbinder</span><p>Uyanan havuz thread\'i read tamponunda <code>BR_TRANSACTION</code> okur; <code>IPCThreadState::executeCommand</code> → <code>BBinder::transact</code> → <code>onTransact(code, data, reply)</code> gerçek metodu çalıştırır (önce <code>getCallingUid</code> ile yetki kontrolü).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">BC_REPLY → binder_transaction(reply=1) → BR_REPLY</span><span class="where">binder.c</span><p>Servis yanıtı <code>reply</code> Parcel\'ına yazar; sürücü yanıtı aynı tek-kopya yoluyla gönderenin tamponuna taşır ve onu blokajdan çıkarır. Proxy reply\'ı çözer (unmarshalling) ve çağırana sıradan bir dönüş değeri gibi verir.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Mach port modülüyle karşılaştır: Binder\'daki handle/node, Mach\'taki port adı/hakkına; Service Manager, bootstrap/launchd\'a; tek-kopya tampon ise Mach mesaj kuyruğuna denk gelir. İki sistem aynı sorunu (güvenli, yetki-taşıyan IPC) farklı çözer.</p>'
+      '<p class="prose" style="margin-top:14px">Mach port modülüyle karşılaştır ([[macos-mach-ports]]): Binder\'daki handle/node, Mach\'taki port adı/hakkına; Service Manager, bootstrap/launchd\'a; tek-kopya tampon ise Mach mesaj taşımaya denk gelir. Linux\'un klasik IPC\'siyle karşılaştır ([[linux-ipc]]): boru iki kopya ve kimlik taşımaz; Binder tek kopya yapar, kimliği damgalar ve nesne/fd referansı taşır. Üçü de aynı sorunu — yalıtılmış süreçler arasında güvenli, yetki-taşıyan veri aktarımı — farklı dengelerle çözer.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Kayıtlı servisleri listele', p: 'Service Manager\'daki tüm Binder servislerini gör. Her satır bir isim → Binder nesnesi eşlemesidir.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell service list', pre: '<span class="c">$</span> adb shell service list\nFound 180 services:\n  0  <span class="g">activity</span>: [android.app.IActivityManager]\n  1  <span class="g">package</span>: [android.content.pm.IPackageManager]\n  2  <span class="g">power</span>: [android.os.IPowerManager]\n  <span class="c"># ... her biri bir Binder node</span>' }] },
-      { h3: '2. Binder istatistiklerini oku', p: 'Çekirdek, Binder transaksiyonlarını debugfs üzerinden sergiler: hangi süreç kaç çağrı yapmış, thread havuzu durumu.',
-        shells: [{ label: 'adb', copy: 'adb shell cat /sys/kernel/debug/binder/stats', pre: '<span class="c">$</span> adb shell cat /sys/kernel/debug/binder/stats\n<span class="c"># BC_TRANSACTION, BR_REPLY sayaçları; node/ref sayıları</span>' }] }
+      { h3: '1. Binder aygıt düğümlerini gör', p: 'Deney (cihaz/emülatör gerekir): üç binder domain\'inin character device olarak nasıl göründüğünü incele. Modern cihazlarda bunlar binderfs\'ten gelir. İzinler ve tam yol cihaza/çekirdeğe göre değişir.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell ls -l /dev/binder*', pre: '<span class="c">$</span> adb shell ls -l /dev/binder*\ncrw-rw-rw- 1 root root  10,  56 <span class="g">/dev/binder</span>     <span class="c"># framework ↔ app</span>\ncrw-rw-rw- 1 root root  10,  55 <span class="g">/dev/hwbinder</span>   <span class="c"># HIDL HAL</span>\ncrw-rw-rw- 1 root root  10,  54 <span class="g">/dev/vndbinder</span>  <span class="c"># vendor ↔ vendor</span>\n<span class="c"># "c" = character device. Yeni cihazlarda /dev/binderfs altından gelebilir.</span>' }] },
+      { h3: '2. Kayıtlı servisleri listele', p: 'Deney (cihaz/emülatör gerekir): Service Manager rehberindeki tüm Binder servislerini gör. Her satır bir isim → Binder nesnesi eşlemesidir; parantez içindeki tür AIDL arayüzüdür. Servis modelinin ayrıntısı: [[android-services]].',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell service list | head', pre: '<span class="c">$</span> adb shell service list | head\nFound 184 services:\n  0  <span class="g">activity</span>: [android.app.IActivityManager]\n  1  <span class="g">package</span>: [android.content.pm.IPackageManager]\n  2  <span class="g">power</span>: [android.os.IPowerManager]\n  <span class="c"># ... her biri çekirdekte bir binder_node; gerçek cihazda 150–200 kayıt</span>' }] },
+      { h3: '3. Binder istatistiklerini oku (root)', p: 'Deney (cihaz gerekir, root): çekirdek Binder sayaçlarını debugfs üzerinden sergiler — hangi süreç kaç transaksiyon yapmış, node/ref sayıları, thread havuzu durumu. debugfs root ister ve yol cihaza göre değişebilir (debugfs ya da binderfs altındaki binder_logs).',
+        shells: [{ label: 'adb · deney (cihaz, root) · temsilî çıktı', copy: 'adb shell su -c "cat /sys/kernel/debug/binder/stats"', pre: '<span class="c">$</span> adb shell su -c <span class="g">"cat /sys/kernel/debug/binder/stats"</span>\nbinder stats:\nBC_TRANSACTION: 52193      <span class="c"># gönderilen çağrı komutları</span>\nBC_REPLY: 51876            <span class="c"># yazılan yanıtlar</span>\nBR_TRANSACTION: 52193      <span class="c"># teslim edilen çağrılar</span>\nBR_REPLY: 51876\n<span class="c"># proc başına: nodes, refs, active transactions, thread sayısı</span>\n<span class="c"># yol yoksa: /dev/binderfs/binder_logs/stats dene</span>' }] },
+      { h3: '4. Bir sürecin açtığı binder aygıtını doğrula', p: 'Deney (cihaz gerekir): bir Android sürecinin /dev/binder\'ı gerçekten açtığını fd tablosunda gör. Her normal uygulama ve system_server bu aygıtı açıktır; bu, "her şey Binder\'a bağlı" olgusunun somut kanıtıdır. PID\'ler cihaza göre değişir.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell "ls -l /proc/$(pidof system_server)/fd | grep binder"', pre: '<span class="c">$</span> adb shell <span class="g">"ls -l /proc/$(pidof system_server)/fd | grep binder"</span>\nlrwx------ 1 system system 64 ... 7 -&gt; <span class="hi">/dev/binderfs/binder</span>\n<span class="c"># mmap\'lenmiş alıcı tamponu da bu aygıta bağlıdır (maps\'te görülebilir)</span>' }] }
     ]
   },
   quiz: {
@@ -173,16 +250,21 @@ var MODULE = {
         ok: 'Doğru. Çekirdek veriyi doğrudan alıcının mmap\'lediği tampona yazar; klasik IPC\'deki iki kopya yerine bir kopya yapılır.', no: 'İpucu: veri kaç kez kopyalanıyor? Klasik IPC iki, Binder...' },
       { q: 'Bir servis, çağrıyı yapanın gerçek kimliğini (UID/PID) nereden güvenilir biçimde öğrenir?', opts: ['Parcel\'in içinden', 'Binder sürücüsünün eklediği bilgiden', 'getuid() ile'], answer: 'Binder sürücüsünün eklediği bilgiden',
         ok: 'Doğru. Kimlik sürücü tarafından eklenir, sahtelenemez. Android izin modelinin temeli budur (Binder.getCallingUid()).', no: 'İpucu: istemci kendi UID\'sini yazsaydı yalan söyleyebilirdi. Kim güvenilir biçimde ekler?' },
-      { q: 'Service Manager\'ın Mach dünyasındaki en yakın karşılığı nedir?', opts: ['launchd/bootstrap', 'dyld', 'kext'], answer: 'launchd/bootstrap',
-        ok: 'Doğru. Her ikisi de isimli servis çözümlemesi yapar: isim → IPC nesnesi (Binder node / Mach port).', no: 'İpucu: isimle servis bulma işini macOS\'ta kim yapıyordu?' }
+      { q: 'Bir süreç başka bir süreçteki Binder nesnesine aslında ne tutar?', opts: ['Nesnenin çekirdek işaretçisini', 'Opak bir handle (tamsayı); çekirdek node\'a çevirir', 'Nesnenin bir kopyasını'], answer: 'Opak bir handle (tamsayı); çekirdek node\'a çevirir',
+        ok: 'Doğru. Süreç asla başka sürecin işaretçisini görmez; yalnızca bir handle tutar. Sürücü node↔handle çevirisini yapar — bu bir yetenek (capability) modelidir.', no: 'İpucu: file descriptor gibi düşün. Süreç gerçek işaretçiyi mi, yoksa yerel bir numarayı mı tutar?' },
+      { q: 'flat_binder_object içinde bir file descriptor (type=FD) geçtiğinde alıcı tarafta ne olur?', opts: ['Aynı fd numarası kopyalanır', 'Sürücü alıcıda yeni bir fd açar (aynı açık dosya tanımına)', 'fd yok sayılır'], answer: 'Sürücü alıcıda yeni bir fd açar (aynı açık dosya tanımına)',
+        ok: 'Doğru. fd numarası süreçten sürece anlamsızdır; sürücü hedefte yeni bir fd kurar — tıpkı Unix soketinin SCM_RIGHTS yeteneği gibi.', no: 'İpucu: fd numaraları her süreçte farklıdır. Çekirdek numarayı mı, kaynağa referansı mı taşır?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 15', title: 'Yazılım güvenliği: SELinux ve izinler', desc: 'Binder\'ın taşıdığı UID kimliğinin üstüne Android izin modeli, SELinux ve seccomp nasıl oturur?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt II, Bölüm 8' },
-    { href: 'https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/drivers/android/binder.c', text: 'drivers/android/binder.c', note: 'AOSP çekirdek kaynağı' },
-    { href: 'https://developer.android.com/develop/background-work/services/aidl', text: 'developer.android.com — AIDL' },
-    { href: 'https://source.android.com/docs/core/architecture/hidl/binder-ipc', text: 'AOSP — Binder IPC' }
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Binder bölümü (paraphrase)' },
+    { href: 'https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/drivers/android/binder.c', text: 'drivers/android/binder.c', note: 'binder_transaction, tek kopya, kimlik damgası' },
+    { href: 'https://cs.android.com/android/kernel/superproject/+/common-android-mainline:common/drivers/android/binder_alloc.c', text: 'drivers/android/binder_alloc.c', note: 'mmap tampon ayırma (binder_alloc_new_buf)' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/libs/binder/IPCThreadState.cpp', text: 'IPCThreadState.cpp', note: 'libbinder: BC_TRANSACTION, ioctl döngüsü' },
+    { href: 'https://source.android.com/docs/core/architecture/hidl/binder-ipc', text: 'AOSP — Binder IPC', note: 'domain\'ler, tek kopya, scatter-gather' },
+    { href: 'https://developer.android.com/develop/background-work/services/aidl', text: 'developer.android.com — AIDL', note: 'Parcel, proxy/stub, oneway' },
+    { href: 'https://docs.kernel.org/admin-guide/binderfs.html', text: 'Kernel docs — binderfs', note: '/dev/binderfs aygıt düğümleri' }
   ],
   pageTitle: 'Binder'
 };

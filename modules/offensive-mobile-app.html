@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="claude:viewport-fit-sides" content="cover">
-<title>Mobil Trafik ve Pinning</title>
+<title>Mobil Uygulama Güvenlik Değerlendirmesi</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
@@ -34,28 +34,38 @@
 .verdict.bad { color: var(--bad); background: var(--bad-soft); }
 .verdict.wait { color: var(--muted); background: var(--surface); border: 1px dashed var(--line); }
 .flow-col { display: grid; gap: 8px; }
+/* MASVS kategori şeridi ve APK yapı şeridi (bit/alan şeridi deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 // TLS + pinning akışı için istemci/sunucu/araya-giren durumları render'da kullanılıyor.
 var MODULE = {
   track: 'offensive',
-  crumbs: 'ofansif › mobil trafik ve pinning › modül 15',
-  eyebrow: 'Ofansif izlek · Modül 15 · Mobil uygulama katmanı',
-  titleHTML: 'Mobil trafik ve <code>certificate pinning</code>',
-  lede: 'Mobil güvenlik testinin ilk adımı uygulamanın ağ trafiğini görebilmektir. Bu modül trafik denetimi mimarisini (proxy, MITM test ortamı), TLS güven zincirini ve certificate pinning\'in bu zinciri nasıl sertleştirdiğini anlatır. Odak güvenli ağ tasarımı; çalışır bir bypass aracı değil, pinning\'in neden bir bütünlük (integrity) kontrolü olduğu ve nerede kırılganlaştığı.',
-  meta: ['~15 dk', 'ön koşul: tehdit modeli', 'mobil uygulama katmanı'],
-  ethic: '<b>İlke.</b> Bu modül güvenli ağ tasarımını ve test metodolojisini kavram düzeyinde öğretir; somut bir pinning-bypass reçetesi içermez. Trafik denetimini yalnızca <b>kendi uygulamanda veya açık izinli (yetkili) hedeflerde</b> yap.',
+  crumbs: 'ofansif › mobil uygulama güvenliği › modül 15',
+  eyebrow: 'Ofansif izlek · Modül 15 · Mobil uygulama güvenliği',
+  titleHTML: 'Mobil uygulama güvenlik değerlendirmesi: <code>OWASP MASVS/MASTG</code>',
+  lede: 'Bir mobil uygulamanın güvenliğini değerlendirmek disiplinli bir metodolojidir: hangi kontrollerin olması gerektiğini (OWASP MASVS) ve her birini nasıl test edeceğini (OWASP MASTG) tanımlayan bir standart vardır. Bu modül değerlendirmenin tam zincirini — paketi elde etme, statik analiz (apktool/jadx/MobSF), dinamik analiz (Frida/objection) ve raporlama — ve yedi MASVS alanını (STORAGE, CRYPTO, AUTH, NETWORK, PLATFORM, CODE, RESILIENCE) kavram ve araç-dokümanı seviyesinde açar. Birleştirici ders şudur: cihaz kullanıcının/saldırganın elindedir, bu yüzden istemci-tarafı hiçbir kontrol tek başına güvence değildir.',
+  meta: ['~30 dk', 'ön koşul: mobil RE + enstrümantasyon', 'standart: OWASP MASVS / MASTG', 'derinlik: standart + araç dokümanı + deney'],
+  ethic: '<b>İlke.</b> Bu modül standart mobil güvenlik değerlendirmesi (pentest) metodolojisini — meşru, profesyonel bir disiplini — kavram düzeyinde öğretir; silahlandırılmış bir exploit, piracy/DRM-defeat reçetesi değildir. Tüm teknikleri yalnızca <b>kendi uygulamanda, açık ve yazılı izinli (yetkili) hedeflerde veya kasıtlı zafiyetli eğitim uygulamalarında</b> uygula. Pinning/root-tespit gözlemi burada uygulamanın kendi ulaşım (transport) güvenliğini <b>doğrulamak</b> içindir; mağaza şartlarına ve yerel hukuka uy.',
   intuition: {
     paras: [
-      'Bir mobil uygulamanın güvenliğini denetlemek için önce ne konuştuğunu duymak gerekir. Bunun standart yolu, cihaz ile sunucu arasına bir <strong>proxy</strong> koymaktır: trafik proxy üzerinden akar, test eden kişi istek ve yanıtları görür. Ama trafik TLS ile şifreli olduğundan, proxy\'nin araya girebilmesi için cihazın proxy\'nin sertifikasına güvenmesi gerekir. İşte bu noktada <strong>certificate pinning</strong> devreye girer.',
-      'Pinning basit bir fikirdir: uygulama, sunucudan gelen sertifikaya körü körüne güvenmek yerine, <em>yalnızca önceden bildiği belirli bir sertifika ya da public key</em> ile konuşmayı kabul eder. Araya giren proxy\'nin sertifikası bu beklenenle eşleşmediği için bağlantı reddedilir. Yani pinning, "işletim sisteminin güvendiği herhangi bir CA yeter" varsayımını "yalnızca benim beklediğim anahtar yeter"e daraltır.'
+      'Bir mobil uygulamayı güvenlik açısından değerlendirmek, rastgele araç denemek değildir; <strong>neyin test edileceğini</strong> ve <strong>nasıl test edileceğini</strong> söyleyen bir çerçeveye dayanır. OWASP <strong>MAS</strong> (Mobile Application Security) projesi bunu ikiye ayırır: <strong>MASVS</strong> uygulamanın karşılaması gereken güvenlik kontrollerini kategoriler hâlinde tanımlar (ne olmalı); <strong>MASTG</strong> her kontrolü doğrulamak için somut test yöntemlerini verir (nasıl test edilir). Bir değerlendirme, bu kontrol listesini uygulamanın gerçek davranışıyla karşılaştırma işidir.',
+      'Yöntem her uygulamada aynı akışı izler: önce <strong>keşif</strong> (uygulamayı ve paketini elde et), sonra <strong>statik analiz</strong> (paketi açıp kodu, manifest\'i/plist\'i, gömülü sırları incele), sonra <strong>dinamik analiz</strong> (uygulamayı enstrümante ederek çalışırken gözlemle: diskteki veri, ağdaki trafik, çalışma-anı kararları) ve en sonda <strong>raporlama</strong> (bulgu → risk → düzeltme). Aşağıdaki lab bu zincirin <strong>NETWORK</strong> alanını — trafik denetimi ve certificate pinning — somut bir örnekle gösterir; derinlemesine bölüm ise yedi alanın tamamını açar.'
     ],
     ideas: [
-      { b: 'Proxy (MITM test ortamı)', span: 'Cihaz ile sunucu arasına konan, trafiği görünür kılan aracı. Meşru güvenlik testinin temel aracıdır; aynı konum kötü niyetli bir MITM saldırganının da konumudur.' },
-      { b: 'TLS güven zinciri', span: 'Sunucu sertifikası → ara CA → kök CA. Normalde cihazın güvendiği herhangi bir kök CA\'ya zincirlenen sertifika kabul edilir — bu geniş güven, pinning\'in daralttığı şeydir.' },
-      { b: 'Certificate pinning', span: 'Uygulamanın yalnızca belirli bir sertifikayı/anahtarı kabul etmesi. Bir bütünlük (integrity) ve MITM-direnci kontrolüdür; gizlilik (confidentiality) eklemez.' }
+      { b: 'MASVS = kontroller, MASTG = testler', span: 'MASVS güvenlik gereksinimlerini kategorilere ayırır (ne olmalı); MASTG her birini doğrulayacak test tekniğini verir (nasıl test edilir). MAS checklist ikisini bir araya bağlar.' },
+      { b: 'Statik + dinamik', span: 'Statik analiz "ne yazıyor"u (kod, manifest, sırlar), dinamik analiz "çalışırken ne oluyor"u (depolanan veri, trafik, runtime kararları) verir. İkisi birbirini tamamlar.' },
+      { b: 'İstemci güveni kırılgandır', span: 'Cihaz kullanıcının kontrolündedir; istemciye gömülü sır, anahtar ya da kontrol (pinning, root-tespit) RE ve enstrümantasyonla görünür/atlatılabilir. Asıl mimari ders: güveni sunucuda uygula.' }
     ]
   },
   lab: {
@@ -127,53 +137,152 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: pinning bir bütünlük kontrolüdür",
-    html: `<p class="lead">Certificate pinning sık yanlış anlaşılır: trafiği "daha çok şifrelediği" sanılır. Oysa TLS trafiği zaten şifreler; pinning\'in eklediği şey <strong>kiminle konuşulduğunun bütünlüğüdür</strong> (integrity) — araya giren bir tarafın geçerli ama sahte bir sertifikayla kendini sunucu yerine koymasını (MITM) engeller. Bu bölüm OWASP\'ın kamuya açık Pinning Cheat Sheet\'ine dayanır; somut bir bypass tarifi değil, pinning\'in ne yaptığını ve sınırını açar.</p>
+    heading: "Derinlemesine: MASVS alanları ve değerlendirme zinciri",
+    html: `<p class="lead">Lab trafiğin tek bir alanını (NETWORK) somutlaştırır; gerçek bir değerlendirme ise uygulamayı yedi kontrol alanı boyunca sistematik tarar. Bu bölüm önce çerçeveyi (MASVS/MASTG/MAS checklist) ve paketi, sonra statik ve dinamik analiz yöntemini, en sonda yedi alanı tek tek açar — hepsi OWASP MAS standardının kamuya açık metnine ve araç dokümanlarına dayanır; silahlandırılmış bir reçete değil, neyi neden test ettiğinin haritasıdır.</p>
 
-<h3>1. Pinning tam olarak nedir?</h3>
-<p>Pinning, bir host\'u beklediği sertifika ya da public key ile ilişkilendirmektir. Birden çok kabul edilebilir anahtar varsa bunların kümesine <strong>pinset</strong> denir — sertifika yenileme sırasında bağlantının kopmaması için pratikte neredeyse her zaman birden çok pin tutulur.</p>
-<div class="manpage src-docs"><div class="ref">OWASP · Pinning Cheat Sheet</div><p class="orig">Pinning is the process of associating a host with their expected X509 certificate or public key. … If more than one certificate or public key is acceptable, then the program holds a pinset.</p><p>Pinning, bir host\'u beklenen X509 sertifikası veya public key\'i ile ilişkilendirme sürecidir. Birden fazla sertifika/anahtar kabul edilebilirse program bir pinset tutar. Dikkat: pinlenen şey tercihen sertifikanın tamamı değil, içindeki <strong>public key</strong>\'tir — çünkü sertifika yenilendiğinde anahtar aynı kalabilir ve pin bozulmaz.</p></div>
-
-<h3>2. Neyi çözer: güven deposunun kötüye kullanımı</h3>
-<p>Standart TLS\'te bir sertifika, cihazın güvendiği <em>herhangi bir</em> kök CA\'ya zincirleniyorsa kabul edilir. Sorun şudur: bu güven deposu geniştir ve bir noktası ele geçerse (hileli CA, cihaza elle kurulan sertifika, kurumsal MITM kutusu) saldırgan geçerli görünen bir sertifika üretebilir. Pinning tam da bu "herhangi bir CA yeter" varsayımını hedefler.</p>
-<div class="manpage src-docs"><div class="ref">OWASP · neden pinning</div><p class="orig">… can be vulnerable to Man-in-the-Middle (MITM) attacks if certificate-based trusts are misused.</p><p>Sertifika temelli güvenler kötüye kullanılırsa kanallar MITM saldırılarına açık hâle gelebilir. Pinning, kabul edilen anahtar kümesini tek bir bilinen değere daraltarak bu riski azaltır: araya giren taraf geçerli bir CA zinciri sunabilse bile, public key pinset\'te olmadığı için reddedilir. Lab\'daki son iki adım tam olarak bu farkı gösterir.</p></div>
-
-<h3>3. Nasıl uygulanır: doğrulama geri çağrısında</h3>
-<p>Pinning yeni bir protokol icat etmez; mevcut TLS altyapısını sertleştirerek kullanır. Kontrol, bağlantı kurulurken kütüphanenin sunduğu bir doğrulama geri çağrısında (callback) yapılır: gelen sertifika ya da anahtar, programa gömülü değerle karşılaştırılır.</p>
-<div class="manpage src-docs"><div class="ref">OWASP · uygulama</div><p class="orig">The idea is to reuse the existing protocols and infrastructure, but use them in a hardened manner. … Within the callback, you compare the retrieved certificate with the certificate embedded within the program.</p><p>Fikir, var olan protokol ve altyapıyı yeniden kullanmak ama sertleştirilmiş biçimde işletmektir. Geri çağrının (callback) içinde, alınan sertifika program içine gömülü sertifikayla karşılaştırılır. Buradaki kritik gerçek şudur: <strong>karşılaştırma istemci tarafındadır.</strong> Bu, pinning\'in hem gücü (sunucuya güvenmeden çalışır) hem de sınırıdır (istemci ortamı tümüyle ele geçerse kontrol de ele geçer).</p></div>
-
-<h3>4. Pinning bypass neden "mümkün" kabul edilir?</h3>
-<p>Saldırı yüzeyi bakışıyla kritik nokta ikinci kez vurgulanmalı: pin karşılaştırması uygulamanın kendi kodunda çalışan bir <code>if</code>\'tir. Saldırganın cihaz üzerinde tam kontrolü varsa (root/jailbreak + dinamik enstrümantasyon), bu karşılaştırmayı yapan fonksiyonun davranışı kavramsal olarak değiştirilebilir — yani pinning, <strong>uç noktanın kendisi düşman olduğunda</strong> koruma sağlamaz. Bu bir pinning kusuru değil, bir tehdit modeli gerçeğidir: istemci tarafı hiçbir kontrol, istemciyi tümüyle kontrol eden bir saldırgana karşı mutlak değildir. (Bu modül o değişikliğin <em>nasıl</em> yapıldığını anlatmaz; amacı sınırı doğru yere koymaktır.)</p>
-<p>Ayrı bir pratik ayrıntı: bazı uygulamalar sistem proxy ayarını hiç dikkate almaz (<strong>proxy-unaware</strong> — örneğin kendi ağ yığınını taşıyan bazı Flutter uygulamaları). Burada trafiğin test için görünür kılınması, pinning\'den bağımsız olarak, ağ seviyesinde yönlendirme gerektirir; bu da yine yalnızca yetkili test ortamında yapılır.</p>
-
-<h3>5. Doğru savunma duruşu</h3>
-<p>OWASP pinning\'i herkes için varsayılan önermez; yanlış yönetilirse (pin kaybı → uygulama sunucusuna hiç bağlanamaz) kırılgandır. Savunma duruşu katmanlıdır:</p>
-<div class="deflist">
-<div><dt>Önce temel</dt><dd>Her yerde TLS, sertifika doğrulamasını asla kapatma, güncel protokol sürümleri. Pinning bunların yerine değil, üstüne gelir.</dd></div>
-<div><dt>Public key pin + yedek</dt><dd>Sertifika yerine public key pinle ve pinset\'te yedek anahtar tut; rotasyonda uygulamayı kilitlememek için.</dd></div>
-<div><dt>Sunucu tarafı doğrulama</dt><dd>Kritik kararları yalnızca istemciye bırakma. İstemci kontrolü kullanıcı deneyimi ve maliyet içindir; güvenlik kararının son mercii sunucudur.</dd></div>
-<div><dt>Anti-fraud sinyalleri</dt><dd>Anormal istemci davranışını (ele geçmiş ortam belirtileri) tespit edip risk bazlı yanıt vermek — pinning\'i tamamlayan, onun yerini almayan bir katman.</dd></div>
+<h3>1. Çerçeve: MASVS, MASTG ve MAS checklist</h3>
+<p>OWASP <strong>MAS</strong> projesi üç parçadır ve birlikte bir değerlendirmenin iskeletini kurar. <strong>MASVS</strong> (Mobile Application Security Verification Standard) güvenlik gereksinimlerini kategorilere ayırır — "uygulama bunları karşılamalı". <strong>MASTG</strong> (Mobile Application Security Testing Guide; eski adı MSTG) her gereksinimi doğrulayacak somut test yöntemlerini, platform ayrıntılarını ve örnekleri verir — "şu testle doğrula". <strong>MAS checklist</strong> ise MASVS kontrollerini MASTG test adımlarına bağlayan, bir değerlendirmede işaretlenen listedir. Değerlendirmenin omurgası olan yedi kontrol alanı şöyledir:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">MASVS</span><span class="nm">STORAGE</span></div>
+  <div class="bitcell"><span class="r">MASVS</span><span class="nm">CRYPTO</span></div>
+  <div class="bitcell"><span class="r">MASVS</span><span class="nm">AUTH</span></div>
+  <div class="bitcell"><span class="r">MASVS</span><span class="nm">NETWORK</span></div>
+  <div class="bitcell"><span class="r">MASVS</span><span class="nm">PLATFORM</span></div>
+  <div class="bitcell"><span class="r">MASVS</span><span class="nm">CODE</span></div>
+  <div class="bitcell sec"><span class="r">MASVS</span><span class="nm">RESILIENCE</span></div>
+  <span class="legend">STORAGE (vurgulu) pratikte en sık bulgu kaynağıdır; RESILIENCE (kırmızı) bir çıta yükseltici olup diğer altı alanın yerine geçmez. MASVS v2 ayrıca bir PRIVACY alanı ekler.</span>
 </div>
-<p>Özet: pinning, MITM\'e karşı güçlü bir <strong>bütünlük</strong> katmanıdır ve geniş CA güvenini daraltır; ama istemci tarafı olduğu için tek başına yeterli değildir. Doğru kullanım, onu derinlemesine savunmanın bir parçası olarak konumlandırmaktır.</p>`
+<div class="manpage src-docs"><div class="ref">OWASP MASVS — proje tanımı</div><p class="orig">The OWASP MASVS is the industry standard for mobile app security. … It can be used by mobile software architects and developers seeking to develop secure mobile applications, as well as security testers to ensure completeness and consistency of test results.</p><p>MASVS, mobil uygulama güvenliği için bir endüstri standardıdır; hem güvenli uygulama geliştirmek isteyen mimar/geliştiriciler hem de test sonuçlarının eksiksiz ve tutarlı olmasını isteyen güvenlik testçileri kullanabilir. Yani MASVS iki yönlüdür: savunan için "yap listesi", değerlendiren için "ara listesi". MASTG bu listenin her maddesine karşılık gelen test tekniğini sağlar; MAS checklist ikisini eşler.</p></div>
+
+<h3>2. Uygulama paketi: APK, IPA ve onu elde etmek</h3>
+<p>Her değerlendirme uygulamanın kendisini elde etmekle başlar. Her iki paket de bir ZIP\'tir ve içlerindeki yapı statik analizin ilk haritasıdır. Bu atlasta paket biçimi ayrıntılı işlenir: [[android-packages]] (APK kurulumu ve PackageManager) ve [[reverse-mobile]] (iki paketin RE\'si). Bir APK\'nın tipik iç yapısı:</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">kod</span><span class="nm">classes.dex (Dalvik bytecode)</span></div>
+  <div class="bitcell wide"><span class="r">yüzey</span><span class="nm">AndroidManifest.xml (ikili XML)</span></div>
+  <div class="bitcell"><span class="r">native</span><span class="nm">lib/&lt;abi&gt;/*.so</span></div>
+  <div class="bitcell"><span class="r">kaynak</span><span class="nm">resources.arsc</span></div>
+  <div class="bitcell sec"><span class="r">imza</span><span class="nm">META-INF / v2 signing block</span></div>
+  <span class="legend">IPA karşılığı: Payload/App.app içinde Mach-O yürütülebilir + Info.plist + _CodeSignature. APK bytecode taşır (okunur), IPA native ARM64 taşır.</span>
+</div>
+<p><strong>Elde etme</strong> platforma göre değişir. Android\'de bir APK dosyası çoğu zaman doğrudan erişilebilir (<code>adb pull</code> ile kurulu paketin yolundan, ya da test için verilen build). iOS\'ta ise App Store\'dan inen IPA\'nın Mach-O\'su <strong>FairPlay ile şifrelidir</strong>: diskteki dosyanın <code>__TEXT</code> kod bölümü çöp görünür. Statik analiz için çalışan süreçten <strong>çözülmüş (decrypted)</strong> bir kopya almak gerekir — bu "decrypted IPA sorunu"dur ve jailbreak\'li bir cihaz ile süreç belleğinden döküm gerektirir. Mekanik (<code>cryptid</code>, dumpdecrypted/frida-ios-dump kavramı) [[reverse-mobile]]\'de ayrıntılı. <strong>Önemli sınır:</strong> bu modül yetkili test için paket yapısını öğretir; mağaza DRM\'ini kırmak ya da telif korumasını aşmak kapsam dışıdır.</p>
+
+<h3>3. Statik analiz: paketi açıp kodu ve yapılandırmayı okumak</h3>
+<p>Statik analiz uygulamayı çalıştırmadan inceler: "kodda ve yapılandırmada ne yazıyor?" İki temel araç Android için <strong>apktool</strong> (DEX → smali + çözülmüş manifest/kaynak) ve <strong>jadx</strong> (DEX → Java\'ya yakın kaynak)\'tır; iOS için çözülmüş ikilide <strong>class-dump</strong>/Hopper ile sınıf-metod haritası çıkarılır ([[macos-objc-re]]). Statik aşamada aranan tipik bulgular:</p>
+<div class="deflist">
+<div><dt>Gömülü sırlar</dt><dd>Kaynakta ya da kaynaklarda sabit API anahtarları, parolalar, imza anahtarları, backend endpoint\'leri. <code>jadx -d out app.apk</code> çıktısında bir <code>grep</code> çoğu zaman ilk bulguyu verir. Kural: istemciye gömülü hiçbir sır gizli değildir.</dd></div>
+<div><dt>Manifest / Info.plist</dt><dd>Android\'de <code>AndroidManifest.xml</code> saldırı yüzeyini açık eder: <code>exported</code> bileşenler (Activity/Service/Receiver/Provider), istenen <code>permission</code>\'lar, deep link intent-filter\'ları, <code>debuggable</code>/<code>allowBackup</code> bayrakları. iOS\'ta <code>Info.plist</code> URL şemalarını, izin açıklamalarını ve ATS (App Transport Security) yapılandırmasını gösterir.</dd></div>
+<div><dt>Zayıf yapılandırma</dt><dd>ATS istisnaları, <code>networkSecurityConfig</code>\'te gevşetilmiş güven (kullanıcı CA\'larına güvenme), açık (cleartext) trafik izni, geriye dönük zayıf TLS.</dd></div>
+</div>
+<p><strong>MobSF</strong> (Mobile Security Framework) bu statik taramayı otomatikleştirir: bir APK/IPA\'yı alıp manifest\'i, izinleri, gömülü sır desenlerini, zayıf kripto çağrılarını ve bilinen kötü kalıpları tek bir raporda toplar — bir değerlendirmenin hızlı ilk geçişi (baseline) için idealdir. Statik RE yöntemlerinin derinliği için: [[reverse-mobile]].</p>
+<div class="manpage src-docs"><div class="ref">apktool — decode / build</div><p>apktool, <code>d</code> (decode) ile bir APK\'yı smali koduna, çözülmüş ikili XML manifest\'ine ve kaynaklara açar; bu, insan-okunur olmayan AndroidManifest.xml\'i okunur hâle getirir. <code>b</code> (build) ile tekrar paketlenir, ancak kurulumdan önce yeniden imzalanması gerekir. Değerlendirmede asıl değeri, manifest\'i ve kaynak string\'lerini güvenilir biçimde çözmesidir.</p></div>
+<div class="manpage src-docs"><div class="ref">MobSF — yaklaşım</div><p>MobSF, Android ve iOS uygulamaları için otomatik statik (ve destekli dinamik) analiz çerçevesidir: paketi açar, manifest/izin çıkarır, kod ve kaynaklarda sır/zararlı kalıp arar ve bulguları bir web raporunda sunar. Standart iş akışında MobSF bir "ilk geçiş" aracı olarak kullanılır; derinlemesine doğrulama elle (jadx/Frida) yapılır. MobSF yargılarını kesin gerçek değil, incelenecek ipuçları olarak ele almak doğru duruştur (yanlış pozitifler olabilir).</p></div>
+
+<h3>4. Dinamik analiz: uygulamayı enstrümante ederek çalışırken gözlemlemek</h3>
+<p>Statik analiz "ne yazıyor"u verir; <strong>dinamik analiz</strong> "çalışırken ne oluyor"u verir. Uygulama çalışan bir süreç olarak izlenir: diske ne yazıyor (data at rest), ağda ne gönderiyor (data in motion), hangi runtime kararlarını veriyor. Birleştirici araç <strong>Frida</strong>\'dır: çalışan sürece bir JavaScript enstrümantasyon motoru enjekte eder ve fonksiyonları canlı <strong>hook</strong> eder — argüman/dönüş okuma, davranış değiştirme, gizli fonksiyonu çağırma. <strong>objection</strong> ise Frida üzerine kurulu, hazır komutlarla çalışan bir keşif aracıdır (keystore/keychain dökümü, depolama gezme, pinning gözlemi gibi). Enjeksiyon mekaniği ve dinamik enstrümantasyon disiplini: [[offensive-instrumentation]].</p>
+<p>Dinamik aşamanın iki ayağı: <strong>(1) data at rest</strong> — uygulamayı kullanıp ardından cihazdaki özel depolama alanını (SharedPreferences, SQLite, dosyalar, Keychain/Keystore) inceleyip neyin düz metin kaldığına bakmak; <strong>(2) data in motion</strong> — trafiği bir proxy (Burp/mitmproxy) üzerinden geçirip isteklerde hassas veri, zayıf kimlik doğrulama, güvensiz endpoint aramak. İkisi de laboratuvardaki pinning gibi istemci-tarafı engellere takılır ve bu engeller test sırasında <em>uygulamanın kendi güvenliğini doğrulamak için</em> gözlemlenir.</p>
+<div class="manpage src-docs"><div class="ref">Frida — Interceptor / frida-ps</div><p><code>frida-ps -U</code>, USB ile bağlı cihazdaki çalışan süreçleri listeler (<code>-U</code> = USB device). <code>Interceptor.attach(hedef, { onEnter, onLeave })</code> bir fonksiyon çağrısının başına/sonuna geri çağrı bağlar; <code>onEnter</code> argümanları, <code>onLeave</code> dönüşü görür ve değiştirebilir. Java/ObjC köprüleri (<code>Java.use</code>, <code>ObjC.classes</code>) yüksek seviye metodları adlarıyla sarar. Değerlendirmede bu, statikte görülen bir kontrolü "çalışırken ne yapıyor" diye doğrulamanın yoludur.</p></div>
+
+<h3>5. STORAGE: güvensiz veri depolama (en sık bulgu)</h3>
+<p>Mobil değerlendirmelerde en sık ve en yüksek etkili bulgular veri depolamadadır. Temel ilke: uygulamanın özel depolama alanı sandbox ile korunur (başka uygulamalar göremez — [[android-sandbox]]), ama bu izolasyon <em>cihaz sahibine</em> karşı mutlak değildir (root/jailbreak ya da yedek). Dolayısıyla hassas veri ya hiç istemcide durmamalı ya da platformun anahtar deposuyla şifrelenmelidir. Tipik STORAGE bulguları:</p>
+<div class="deflist">
+<div><dt>Düz metin sırlar</dt><dd>Token, parola, PII\'nin <code>SharedPreferences</code> (Android), <code>Info.plist</code>/<code>NSUserDefaults</code> (iOS), SQLite veritabanı ya da düz dosyalarda şifresiz durması.</dd></div>
+<div><dt>Log sızıntısı</dt><dd>Hassas verinin <code>logcat</code>\'e ya da sistem günlüğüne yazılması — başka bir uygulama ya da bir hata raporu bunu toplayabilir.</dd></div>
+<div><dt>Anahtar deposu yanlış kullanımı</dt><dd>Android Keystore / iOS Keychain <em>var</em> ama yanlış erişim sınıfıyla ya da hiç kullanılmadan. Doğru kullanım: anahtar donanım destekli depoda tutulur, veri onunla şifrelenir. Platform tarafı: [[android-crypto]] (Keystore/parola→anahtar) ve iOS için [[macos-dataprotection]] (Data Protection sınıfları, Keychain erişilebilirliği).</dd></div>
+</div>
+<p><em>Belirsizlik notu:</em> "güvensiz veri depolama" OWASP Mobile Top 10\'un farklı sürümlerinde farklı sırada yer alır (ör. 2016\'da M2, 2024 listesinde ayrı bir madde); burada "en sık" ifadesi pratik bir gözlemdir, sabit bir resmi sıralama iddiası değildir.</p>
+
+<h3>6. CRYPTO: kriptografik yanlış kullanım</h3>
+<p>Uygulamalar kripto\'yu nadiren "kırar"; genellikle <em>yanlış kullanır</em>. Değerlendirme, kripto çağrılarının nasıl parametrelendiğine bakar:</p>
+<div class="deflist">
+<div><dt>Gömülü/sabit anahtar</dt><dd>Şifreleme anahtarının ikiliye gömülü olması — RE ile çıkarılır, dolayısıyla şifreleme etkisizdir. Anahtar türetme kullanıcı sırrından yapılmalı ([[android-crypto]]).</dd></div>
+<div><dt>Zayıf algoritma/mod</dt><dd>MD5/SHA1 ile parola saklama, DES/ECB modu, kimlik doğrulamasız şifreleme. MASTG bu kalıpları bilinen zayıflıklar olarak işaretler.</dd></div>
+<div><dt>Kötü rastgelelik</dt><dd>Güvenlik amacıyla <code>Math.random()</code> gibi kriptografik olmayan üreteç kullanımı, sabit IV/tuz. Tahmin edilebilir değer tüm şemayı çökertir.</dd></div>
+</div>
+
+<h3>7. NETWORK: güvensiz ağ ve certificate pinning</h3>
+<p>Bu alanın temeli labdır. Önce taban kontrol: tüm trafik TLS mi, sertifika doğrulaması asla kapatılmış mı (bir <code>TrustManager</code>\'ın her sertifikayı kabul etmesi klasik kritik bulgudur), açık trafik var mı? Üstüne gelen sertleştirme <strong>certificate pinning</strong>\'dir: uygulama yalnızca beklediği sertifika/anahtarla (pinset) konuşur, böylece geçerli ama sahte bir sertifikayla araya girme (MITM) reddedilir — labdaki son iki adımın gösterdiği budur. Pinning bir <strong>bütünlük</strong> (integrity) kontrolüdür, ek gizlilik değil.</p>
+<p>Değerlendirmede pinning\'in rolü iki yönlüdür. Savunan tarafta: pinning geniş CA güvenini daraltan güçlü bir katmandır. Test tarafında: pin karşılaştırması istemci kodunda çalışan bir <code>if</code> olduğundan, tam kontrol edilen bir test cihazında enstrümantasyonla gözlemlenip geçici olarak devre dışı bırakılabilir — bu, piracy değil, <em>uygulamanın ulaşım güvenliğini ve altındaki API\'yi doğrulamak</em> içindir (yetkili test, GÖZLEM). Araçlar: objection\'ın pinning gözlem komutları, Frida betikleri. Bu, pinning\'in kendi kusuru değil, istemci-tarafı her kontrolün tehdit-modeli gerçeğidir. Enstrümantasyon mekaniği: [[offensive-instrumentation]].</p>
+<div class="manpage src-docs"><div class="ref">OWASP — Pinning Cheat Sheet</div><p class="orig">Pinning is the process of associating a host with their expected X509 certificate or public key. … If more than one certificate or public key is acceptable, then the program holds a pinset.</p><p>Pinning bir host\'u beklenen sertifika/public key ile ilişkilendirmedir; birden çok kabul edilebilir anahtar varsa program bir pinset tutar. Değerlendirme açısından iki şeyi doğrularsın: (1) pinning var mı ve doğru mu kurgulanmış (public key pin + yedek, rotasyonda kilitlenmemek için); (2) pinning olsa bile arkasındaki sunucu, istemciye körü körüne güvenmiyor mu — çünkü pinning aşıldığında tek savunma sunucu-tarafı doğrulamadır.</p></div>
+
+<h3>8. AUTH ve PLATFORM: oturum yönetimi ve platform saldırı yüzeyi</h3>
+<p><strong>AUTH</strong> alanı kimlik doğrulama ve oturumu inceler: token\'lar nasıl üretilip saklanıyor (STORAGE ile kesişir), oturum sunucuda mı sonlandırılıyor, biyometrik kilit yalnızca bir UI kapısı mı yoksa gerçekten bir anahtarı mı koruyor. <strong>Biyometrik-bypass</strong> kavramı tam burada yatar: biyometrik kontrol sadece "ekranı aç" diyen istemci-tarafı bir <code>if</code> ise, enstrümantasyonla atlatılabilir; doğru tasarım, biyometriyi Keystore/Keychain\'deki bir anahtarın serbest bırakılmasına <em>bağlar</em>, böylece atlatma anahtarı vermez.</p>
+<p><strong>PLATFORM</strong> alanı uygulamanın işletim sistemiyle etkileşim yüzeyini tarar — mobil değerlendirmenin en verimli bölgelerinden biri:</p>
+<div class="deflist">
+<div><dt>Exported bileşenler / IPC</dt><dd>Manifest\'te <code>exported</code> Activity/Service/Receiver/Provider, başka uygulamalardan erişilebilen giriş noktalarıdır. Yetkisiz bir ContentProvider veri sızdırabilir; yetki kontrolü eksik bir Service ayrıcalıklı işlem yaptırabilir. Android IPC omurgası Binder\'dır: [[android-binder]]; bileşen anatomisi: [[android-app]]. (Android IPC saldırı yüzeyini tarayan özel araç <strong>Drozer</strong>\'dır.)</dd></div>
+<div><dt>Deep link\'ler</dt><dd>Uygulamayı dışarıdan tetikleyen URL\'ler (<code>app://...</code>, iOS URL şeması/universal link). Doğrulanmamış parametreler iç ekranlara ya da işlemlere yetkisiz erişim açabilir.</dd></div>
+<div><dt>WebView sorunları</dt><dd>JavaScript köprüsü (<code>addJavascriptInterface</code>), yerel dosya erişimi, doğrulanmamış içerik yükleme — WebView içine enjeksiyon native tarafa sıçrayabilir.</dd></div>
+</div>
+
+<h3>9. CODE ve RESILIENCE: kod kalitesi ve anti-tampering</h3>
+<p><strong>CODE</strong> alanı klasik uygulama-güvenliği hijyenini kapsar: girdi doğrulama, enjeksiyon (SQL, komut, yol gezinme), bellek güvenliği (native kodda) ve güncel bağımlılıklar. Mobildeki tekrar eden ders <strong>istemci-güven</strong>\'dir: bir alanı/işlemi yalnızca istemcide doğrulamak (ör. "miktar negatif olamaz" kontrolünü sadece UI\'da yapmak) yeterli değildir, çünkü istemci isteği değiştirilebilir.</p>
+<p><strong>RESILIENCE</strong> alanı farklıdır: diğer altısı "doğru yap"ken, bu "tersine mühendisliği ve kurcalamayı zorlaştır" der. Root/jailbreak tespiti, anti-tampering (imza/bütünlük kontrolü), anti-debug, obfuscation bu alandadır. Kritik çerçeveleme: bunlar bir <strong>çıta yükseltici</strong>dir (saldırganın maliyetini artırır), bir <strong>garanti</strong> değil — her biri istemci-tarafı bir kontrol olduğundan enstrümantasyonla atlatılabilir. Bu yüzden RESILIENCE asla STORAGE/CRYPTO/NETWORK gibi temel alanların yerine geçmez; onların üstüne gelir. Root/jailbreak tespitinin neden bir duvar olmadığı: [[offensive-jbdetect]].</p>
+<div class="manpage src-docs"><div class="ref">OWASP MASVS — RESILIENCE\'in yeri</div><p>MASVS, dayanıklılık (resilience/anti-tampering) kontrollerini temel güvenlik kontrollerinden ayrı tutar: bunlar uygulamanın tersine mühendislik ve kurcalamaya karşı direncini artırır, ama temel kontrollerin (güvenli depolama, kripto, ağ, kimlik doğrulama) eksikliğini telafi etmez. Doğru okuma: önce temel alanları sağlama al, dayanıklılığı derinlemesine savunmanın ek bir katmanı olarak ekle — tek başına bir güvenlik modeli olarak değil.</p></div>
+
+<h3>10. İstemci-güven teması ve rapor</h3>
+<p>Yedi alanı birbirine bağlayan tek cümle: <strong>cihaz kullanıcının (ve potansiyel saldırganın) elindedir, bu yüzden istemci-tarafı hiçbir kontrol tek başına güvence değildir.</strong> Gömülü sır çıkarılır, istemci-tarafı doğrulama (PIN, miktar kontrolü) atlanır, pinning ve root-tespit enstrümantasyonla gözlemlenip devre dışı bırakılır. Sonuç "güvenlik imkânsız" değil, net bir mimari ilkedir: <strong>sırları istemcide tutma, kritik kararları sunucuda uygula, istemci kontrollerini yalnızca kullanıcı deneyimi/maliyet katmanı say.</strong> Son halka <strong>attestation</strong>\'dır (Play Integrity / App Attest): cihaz-uygulama bütünlüğünün donanım-destekli kanıtı istemci güvenini sunucuya bağlar ([[android-attestation]]). Aynı ders RE tarafında da çıkar: [[macos-objc-re]] ve [[reverse-mobile]].</p>
+<p>Bir değerlendirme <strong>raporla</strong> biter ve değeri buradadır. Her bulgu üç parça taşımalı: <strong>(1) bulgu</strong> (ne, nerede, nasıl tekrarlanır — kanıt/PoC), <strong>(2) risk</strong> (etki × olasılık; MASVS alanına ve iş bağlamına göre önceliklendirme), <strong>(3) düzeltme</strong> (somut, uygulanabilir öneri — ör. "token\'ı Keystore ile şifrele", "kontrolü sunucuya taşı"). İyi bir rapor bir açıklar listesi değil, geliştiricinin izleyebileceği bir yol haritasıdır; MAS checklist bu izlenebilirliği (hangi MASVS kontrolü, hangi MASTG testiyle doğrulandı) sağlar.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: uçtan uca bir değerlendirme iş akışı',
+    html: '<p class="prose">Bir mobil uygulama değerlendirmesi tek bir aracın çıktısı değil, keşiften rapora uzanan bir zincirdir. Statik taraf "ne yazıyor"u, dinamik taraf "çalışırken ne oluyor"u verir; aradaki sınır Frida/objection ile köprülenir. İzlenen tipik yol (Android ve iOS ortak, yalnızca yetkili hedeflerde):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">keşif · paketi elde et</span><span class="where">recon · host</span><p>Uygulamayı ve sürümünü belirle; APK\'yı (<code>adb pull</code>/verilen build) ya da IPA\'yı al. iOS\'ta App Store ikilisi FairPlay şifreli olduğundan çözülmüş döküm gerekir ([[reverse-mobile]]). Kapsam ve yetki (scope) burada netleşir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">apktool / jadx · MobSF · class-dump</span><span class="where">statik · host</span><p>Paketi aç; manifest/Info.plist\'ten saldırı yüzeyini (exported bileşen, izin, deep link), koddan gömülü sır ve zayıf kripto çağrılarını çıkar. MobSF ilk geçişi otomatikleştirir; jadx/apktool ile elle doğrula.</p></div></li>' +
+      '<li class="boundary"><div>statik → dinamik sınırı · dosya → çalışan süreç</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://frida.re/docs/home/" target="_blank" rel="noopener">frida-ps -U · objection explore</a><span class="where">dinamik · cihaz</span><p>Çalışan sürece enstrümantasyon motoru enjekte edilir. Hook ile statikte görülen kontroller çalışırken doğrulanır; objection hazır komutlarla depolama/keychain gezer ([[offensive-instrumentation]]).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">data at rest + data in motion</span><span class="where">7 MASVS alanı</span><p>Diskte kalan düz-metin sır (STORAGE), kripto kullanımı (CRYPTO), proxy üzerinden trafik ve pinning (NETWORK), oturum/biyometri (AUTH), exported yüzey/deep link/WebView (PLATFORM) sistematik taranır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bulgu → risk → düzeltme</span><span class="where">rapor</span><p>Her bulgu kanıtı, etkisi ve somut düzeltmesiyle yazılır; MAS checklist ile MASVS kontrolüne ve MASTG testine bağlanır. İstemci-güven dersi düzeltmelerin çoğunu "sunucuda doğrula"ya yönlendirir.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (yalnızca kendi/izinli uygulamalar)',
+    items: [
+      { h3: '1. apktool ile manifest ve saldırı yüzeyini çöz', p: 'apktool DEX\'i smali\'ye, ikili AndroidManifest.xml\'i okunur XML\'e çözer. Linux\'ta çalışır (<code>apt install apktool</code> ya da resmî JAR). Çözülen manifest\'te exported bileşenleri ve izinleri oku — değerlendirmenin ilk haritası budur.',
+        shells: [
+          { label: 'terminal · Linux\'ta çalışır', copy: 'apktool d -f app.apk -o apkout && grep -nE "exported|permission|android:scheme" apkout/AndroidManifest.xml | head', pre: '<span class="c">$</span> apktool d -f app.apk -o apkout\n<span class="c">$</span> grep -nE "exported|permission|android:scheme" apkout/AndroidManifest.xml | head' },
+          { label: 'terminal · beklenen çıktı (uygulamaya göre değişir)', pre: 'I: Baksmaling classes.dex...\nI: Decoding AndroidManifest.xml with resources...\n<span class="y">android:exported="true"</span>  (LoginActivity)\n<span class="y">uses-permission: android.permission.INTERNET</span>\n<span class="y">android:scheme="app"</span>  <span class="c"># deep link app://...</span>\n<span class="c"># exported bileşen + deep link = dışa açık giriş noktaları</span>' }
+        ] },
+      { h3: '2. jadx ile DEX\'i Java\'ya çevirip sır ara', p: 'jadx en okunur statik çıktıyı verir. Linux\'ta çalışır (<code>jadx</code> paketi/GitHub sürümü). Çözülen kaynakta gömülü API anahtarı, parola ve endpoint aramak klasik ilk statik adımdır.',
+        shells: [
+          { label: 'terminal · Linux\'ta çalışır', copy: 'jadx -d out app.apk && grep -rniE "api_key|secret|password|https?://" out/sources | head', pre: '<span class="c">$</span> jadx -d out app.apk\n<span class="c">$</span> grep -rniE "api_key|secret|password|https?://" out/sources | head' },
+          { label: 'terminal · beklenen çıktı (uygulamaya göre değişir)', pre: 'INFO  - done\nout/sources/com/app/Net.java:17:  <span class="hi">String API_KEY = "AIza...";</span>  <span class="c"># gömülü sır!</span>\nout/sources/com/app/Api.java:9:   String BASE = "https://api.ornek.com";\n<span class="c"># obfuscation yoksa mantık ve string\'ler okunur — STORAGE/CRYPTO bulgusu</span>' }
+        ] },
+      { h3: '3. MobSF ile otomatik statik tarama', p: 'MobSF bir APK/IPA\'yı alıp manifest, izin, gömülü sır ve zayıf kripto taramasını tek raporda toplar. Linux\'ta Docker ile çalışır; yargılarını kesin gerçek değil, incelenecek ipuçları olarak ele al (yanlış pozitif olabilir).',
+        shells: [
+          { label: 'terminal · Linux (Docker)', copy: 'docker run -it --rm -p 8000:8000 opensecurity/mobile-security-framework-mobsf:latest', pre: '<span class="c">$</span> docker run -it --rm -p 8000:8000 \\\n    opensecurity/mobile-security-framework-mobsf:latest\n<span class="c"># tarayıcıda http://localhost:8000 → APK/IPA yükle → statik rapor</span>\n<span class="c"># Manifest Analysis · Code Analysis · Hardcoded Secrets bölümlerine bak</span>' }
+        ] },
+      { h3: '4. objection/Frida ile pinning gözlemi (kavramsal · GÖZLEM)', p: 'Dinamik aşamada, uygulamanın kendi ulaşım güvenliğini doğrulamak için pinning kontrolü gözlemlenir. Bu bir cihaz (root/jailbreak ya da geliştirici cihaz) ve kendi/izinli uygulama gerektirir; aşağısı kavramsal akıştır, silahlandırılmış reçete değil. Amaç: pinning arkasındaki API\'nin sunucu-tarafı doğrulaması yapıp yapmadığını test etmek.',
+        shells: [
+          { label: 'kavramsal · cihazda Frida gerekir (yetkili)', copy: 'frida-ps -U', pre: '<span class="c"># 1) cihazdaki süreçleri gör (-U = USB cihaz)</span>\n<span class="c">$</span> frida-ps -U\n  PID  Name\n-----  --------\n 1442  <span class="y">MyApp</span>\n<span class="c"># 2) objection ile uygulamayı keşfet (Frida tabanlı)</span>\n<span class="c">$</span> objection -g MyApp explore\n<span class="c"># explore kabuğunda depolama/keychain gezilir, trafik gözlemlenir</span>\n<span class="c"># NOT: pinning gözlemi uygulamanın transport güvenliğini DOĞRULAMAK içindir;</span>\n<span class="c">#      asıl soru: pinning aşıldığında sunucu hâlâ isteği doğruluyor mu?</span>' }
+        ] }
+    ]
   },
   quiz: {
     questions: [
-      { q: 'Certificate pinning TLS\'e temel olarak ne ekler?', opts: ['Trafiği ikinci kez şifreler', 'Kiminle konuşulduğunun bütünlüğünü (geniş CA güvenini daraltır)', 'Bağlantıyı hızlandırır'], answer: 'Kiminle konuşulduğunun bütünlüğünü (geniş CA güvenini daraltır)',
-        ok: 'Doğru. TLS zaten şifreler; pinning "herhangi bir güvenilir CA yeter" varsayımını "yalnızca beklenen anahtar yeter"e daraltır — bu bir integrity/MITM-direnci kontrolüdür.', no: 'İpucu: trafik zaten TLS ile şifreli. Pinning şifrelemeyi değil, kabul edilen anahtar kümesini değiştirir.' },
-      { q: 'Pinning neden tek başına mutlak bir koruma değildir?', opts: ['Çünkü TLS\'i zayıflatır', 'Çünkü pin karşılaştırması istemci kodundadır; istemci tümüyle ele geçerse kontrol de ele geçer', 'Çünkü sunucu pinning\'i kapatabilir'], answer: 'Çünkü pin karşılaştırması istemci kodundadır; istemci tümüyle ele geçerse kontrol de ele geçer',
-        ok: 'Doğru. Kontrol istemci tarafındaki bir karşılaştırmadır; cihazın tam kontrolü ele geçmiş bir ortamda kavramsal olarak etkisiz kılınabilir. Bu yüzden derinlemesine savunmanın bir katmanıdır.', no: 'İpucu: pin karşılaştırması nerede çalışıyor — istemcide mi sunucuda mı?' },
-      { q: 'Pratikte neden tek bir sertifika yerine public key ve bir pinset pinlenir?', opts: ['Daha hızlı olduğu için', 'Sertifika yenilendiğinde anahtar aynı kalabilir ve yedek pin bağlantıyı kilitlenmekten kurtarır', 'Zorunlu olduğu için'], answer: 'Sertifika yenilendiğinde anahtar aynı kalabilir ve yedek pin bağlantıyı kilitlenmekten kurtarır',
-        ok: 'Doğru. Public key pin sertifika rotasyonuna dayanıklıdır; pinset\'teki yedek anahtar, rotasyon sırasında uygulamanın sunucuya hiç bağlanamaması riskini önler.', no: 'İpucu: sertifikalar süreli; yenilenince ne olur? Pinset neden birden çok değer tutar?' }
+      { q: 'OWASP MAS çerçevesinde MASVS ile MASTG arasındaki fark nedir?', opts: ['İkisi aynı belgenin iki adıdır', 'MASVS hangi güvenlik kontrollerinin olması gerektiğini (kategoriler) tanımlar; MASTG her kontrolün nasıl test edileceğini verir', 'MASVS yalnızca iOS, MASTG yalnızca Android içindir'], answer: 'MASVS hangi güvenlik kontrollerinin olması gerektiğini (kategoriler) tanımlar; MASTG her kontrolün nasıl test edileceğini verir',
+        ok: 'Doğru. MASVS "ne olmalı" (STORAGE, CRYPTO, AUTH, NETWORK, PLATFORM, CODE, RESILIENCE), MASTG "nasıl test edilir"; MAS checklist ikisini eşler.', no: 'İpucu: biri gereksinim standardı, diğeri test rehberi. Hangisi hangisi?' },
+      { q: 'Mobil değerlendirmelerde en sık ve yüksek etkili bulgular genellikle hangi alandadır?', opts: ['RESILIENCE (anti-tampering)', 'STORAGE (güvensiz veri depolama: düz-metin sır, log sızıntısı, anahtar deposu yanlış kullanımı)', 'CODE (derleyici uyarıları)'], answer: 'STORAGE (güvensiz veri depolama: düz-metin sır, log sızıntısı, anahtar deposu yanlış kullanımı)',
+        ok: 'Doğru. Token/parola/PII\'nin SharedPreferences, plist, SQLite ya da log\'da şifresiz kalması klasik yüksek-etkili bulgudur; sandbox cihaz sahibine karşı mutlak değildir.', no: 'İpucu: cihaz sahibine karşı en kolay sızan şey nedir — diskte kalan düz-metin veri mi, anti-debug mı?' },
+      { q: 'Değerlendirmede certificate pinning\'i test sırasında gözlemlemek/devre dışı bırakmak neyi doğrular?', opts: ['Uygulamayı korsan dağıtmayı', 'Pinning arkasındaki API\'nin sunucu-tarafı doğrulama yapıp yapmadığını — yani ulaşım güvenliğini ve istemci-güven sınırını', 'Uygulamanın daha hızlı çalışmasını'], answer: 'Pinning arkasındaki API\'nin sunucu-tarafı doğrulama yapıp yapmadığını — yani ulaşım güvenliğini ve istemci-güven sınırını',
+        ok: 'Doğru. Pinning istemci-tarafı bir if\'tir; yetkili bir test cihazında gözlemlenmesi, trafiği ve arkasındaki sunucunun istemciye körü körüne güvenip güvenmediğini doğrulamak içindir (GÖZLEM, piracy değil).', no: 'İpucu: pinning aşıldığında tek kalan savunma nedir? Test bunu mu sınıyor?' },
+      { q: 'RESILIENCE (root/jailbreak tespiti, anti-tampering) alanının doğru konumu nedir?', opts: ['Temel alanların (STORAGE/CRYPTO/NETWORK) yerine geçen asıl güvenlik modeli', 'Bir çıta yükseltici: saldırganın maliyetini artırır ama istemci-tarafı olduğu için garanti değildir, temel alanların yerine geçmez', 'Gereksiz, hiç kullanılmamalı'], answer: 'Bir çıta yükseltici: saldırganın maliyetini artırır ama istemci-tarafı olduğu için garanti değildir, temel alanların yerine geçmez',
+        ok: 'Doğru. MASVS dayanıklılığı temel kontrollerden ayrı tutar; her biri istemci-tarafı olduğundan enstrümantasyonla atlatılabilir. Önce temeli sağla, dayanıklılığı ek katman olarak ekle.', no: 'İpucu: root-tespit nerede çalışıyor ve atlatılabilir mi? Temel eksikliği kapatır mı?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Ofansif Modül 16', title: 'Heap grooming ve feng shui', desc: 'Güvenilir sömürü neden deterministik bir heap ister; savunma onu nasıl rastgeleleştirir?', href: 'offensive-heap-grooming.html' },
   sources: [
-    { href: 'https://cheatsheetseries.owasp.org/cheatsheets/Pinning_Cheat_Sheet.html', text: 'OWASP — Pinning Cheat Sheet' },
-    { href: 'https://mas.owasp.org/MASTG/', text: 'OWASP MASTG', note: 'mobil ağ güvenliği testleri' },
-    { href: 'https://owasp.org/www-project-mobile-app-security/', text: 'OWASP MASVS / MAS projesi' },
-    { href: 'https://academy.8ksec.io/course/practical-mobile-application-exploitation', text: '8kSec — Practical Mobile Application Exploitation', note: 'trafik denetimi, pinning' }
+    { href: 'https://mas.owasp.org/MASVS/', text: 'OWASP MASVS', note: 'kontrol kategorileri (standart)' },
+    { href: 'https://mas.owasp.org/MASTG/', text: 'OWASP MASTG', note: 'test teknikleri rehberi' },
+    { href: 'https://mas.owasp.org/checklists/', text: 'OWASP MAS checklist', note: 'MASVS↔MASTG eşlemesi' },
+    { href: 'https://cheatsheetseries.owasp.org/cheatsheets/Pinning_Cheat_Sheet.html', text: 'OWASP — Pinning Cheat Sheet', note: 'NETWORK/pinning' },
+    { href: 'https://owasp.org/www-project-mobile-top-10/', text: 'OWASP Mobile Top 10', note: 'yaygın risk sıralaması (sürümlere göre değişir)' },
+    { href: 'https://frida.re/docs/home/', text: 'Frida', note: 'dinamik enstrümantasyon' },
+    { href: 'https://github.com/sensepost/objection', text: 'objection', note: 'Frida tabanlı runtime mobil keşif' },
+    { href: 'https://mobsf.github.io/docs/', text: 'MobSF', note: 'otomatik statik/dinamik tarama' },
+    { href: 'https://apktool.org/', text: 'Apktool', note: 'APK → smali + manifest çözme' },
+    { href: 'https://github.com/skylot/jadx', text: 'jadx', note: 'DEX → Java decompiler' }
   ],
-  pageTitle: 'Mobil Trafik ve Pinning'
+  pageTitle: 'Mobil Uygulama Güvenlik Değerlendirmesi'
 };
 ATLAS.build(MODULE);
 </script>

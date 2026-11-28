@@ -9,6 +9,31 @@
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;"); }
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
 
+  /* [[slug]] ve [[slug|etiket]] çapraz göndermelerini gerçek modül linkine çevirir.
+     Başlık eşlemesi atlas-data.js (window.MODULES) yüklüyse oradan alınır; yoksa slug kullanılır. */
+  var _titleMap = null, _pubSet = null;
+  function titleIndex() {
+    if (_titleMap) return;
+    _titleMap = {}; _pubSet = {};
+    if (window.MODULES && window.ATLAS_ORDER) {
+      window.ATLAS_ORDER.forEach(function (k) {
+        var T = window.MODULES[k]; if (!T) return;
+        (T.items || []).forEach(function (it) {
+          if (it[3]) { var slug = it[3].replace(/^.*\//, "").replace(/\.html$/, ""); _titleMap[slug] = it[1]; _pubSet[slug] = 1; }
+        });
+      });
+    }
+  }
+  function wikify(html) {
+    if (html == null) return html;
+    titleIndex();
+    return String(html).replace(/\[\[([a-z0-9][a-z0-9-]*)(?:\|([^\]|]+))?\]\]/g, function (_m, slug, label) {
+      var text = label || _titleMap[slug] || slug;
+      if (_pubSet[slug]) return '<a class="xref" href="' + slug + '.html">' + text + "</a>";
+      return esc(text);
+    });
+  }
+
   /* ---- ortak boru hattı (ofansif modüller) ---- */
   E.exploitPipeline = function () {
     return '<div class="pipe"><div class="pipe-row">' +
@@ -53,7 +78,7 @@
       var it = M.intuition;
       root.appendChild(prose(
         "<h2>" + h(it.heading || "Önce sezgi") + "</h2>" +
-        (it.paras || []).map(function (p) { return "<p>" + p + "</p>"; }).join("") +
+        (it.paras || []).map(function (p) { return "<p>" + wikify(p) + "</p>"; }).join("") +
         (it.ideas ? '<ul class="ideas">' + it.ideas.map(function (x) { return "<li><b>" + esc(x.b) + "</b><span>" + h(x.span) + "</span></li>"; }).join("") + "</ul>" : "")
       ));
     }
@@ -63,18 +88,18 @@
 
     /* derinlemesine (zengin Türkçe anlatım + manpage alıntıları) */
     if (M.deepDive) {
-      root.appendChild(section('<h2>' + h(M.deepDive.heading || "Derinlemesine") + '</h2><div class="dd prose">' + M.deepDive.html + '</div>'));
+      root.appendChild(section('<h2>' + h(M.deepDive.heading || "Derinlemesine") + '</h2><div class="dd prose">' + wikify(M.deepDive.html) + '</div>'));
     }
 
     /* kaputun altında (serbest html) */
     if (M.underHood) {
-      root.appendChild(section("<h2>" + h(M.underHood.heading || "Kaputun altında") + "</h2>" + M.underHood.html));
+      root.appendChild(section("<h2>" + h(M.underHood.heading || "Kaputun altında") + "</h2>" + wikify(M.underHood.html)));
     }
 
     /* sömürü boru hattı */
     if (M.pipeline) {
       root.appendChild(section("<h2>" + h(M.pipeline.heading || "Bir bug nasıl tam ele geçirmeye dönüşür?") + "</h2>" +
-        (M.pipeline.intro ? '<p class="prose">' + M.pipeline.intro + "</p>" : "") + E.exploitPipeline()));
+        (M.pipeline.intro ? '<p class="prose">' + wikify(M.pipeline.intro) + "</p>" : "") + E.exploitPipeline()));
     }
 
     /* kendin dene */
@@ -85,7 +110,7 @@
             (sh.copy ? '<button class="copy" type="button" data-copy="' + escAttr(sh.copy) + '">kopyala</button>' : "") +
             "</div><pre>" + sh.pre + "</pre></div>";
         }).join("");
-        return '<div class="try"><h3>' + esc(t.h3) + "</h3><p>" + h(t.p) + "</p>" + shells + "</div>";
+        return '<div class="try"><h3>' + esc(t.h3) + "</h3><p>" + wikify(h(t.p)) + "</p>" + shells + "</div>";
       }).join("");
       root.appendChild(section("<h2>" + h(M.tryIt.heading || "Kendin dene") + '</h2><div class="tries">' + items + "</div>"));
     }

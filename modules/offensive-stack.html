@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Stack taşması ve shellcode kavramı</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.stk { display: grid; gap: 4px; margin-top: 4px; font-family: var(--f-mono); font-size: 12.5px; }
+.stk .cell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 10px; background: var(--surface); display: flex; justify-content: space-between; gap: 10px; transition: border-color .15s, background .15s; }
+.stk .cell.hot { border-color: var(--track); background: var(--track-soft); }
+.stk .cell.bad { border-color: #c2410c; background: rgba(194,65,12,.08); }
+.stk .cell .addr { color: var(--muted); font-size: 11px; }
+.stk .cell b { color: var(--track); }
+.stk .cell.bad b { color: #c2410c; }
+.lab-note { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--muted); }
+.lab-note b { color: var(--track); }
+/* stack frame / canary bit şeridi — linux-vm .bitstrip deseninden uyarlandı */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+.bitstrip .arrow { font-family: var(--f-mono); font-size: 11px; color: var(--bad); width: 100%; margin: 2px 0 -2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'offensive',
+  crumbs: 'ofansif › bellek bozulması › modül 18',
+  eyebrow: 'Modül 18 · Ofansif güvenlik',
+  titleHTML: 'Stack taşması ve shellcode: klasik bellek bozulması (kavramsal)',
+  lede: 'Bellek güvenliği hatalarının en eski ve en öğretici örneği stack buffer overflow\'dur. Bu modül, bir fonksiyonun çağrı çerçevesini (stack frame) tek tek açar; bir taşmanın kaydedilmiş dönüş adresini nasıl bozduğunu, bunun neden doğrudan kontrol akışına çevrildiğini ve savunmaların — NX, canary, ASLR, shadow stack — tarihsel sırayla bu saldırıyı nasıl kestiğini gösterir. Her şey savunmayı anlamak içindir: çalışır exploit, shellcode ya da gadget zinciri yoktur.',
+  meta: ['~32 dk', 'ön koşul: assembly, stack frame, çağrı sözleşmesi', 'mimari: x86-64 / AArch64', 'derinlik: kavramsal + ABI + deney (gözlem)'],
+  ethic: 'Bu sayfa bellek bozulmasını yalnızca <b>kavramsal ve savunma amaçlı</b> anlatır: savunmaların neden var olduğunu anlamak için. Çalışır shellcode, gerçek exploit, somut adres/ofset, ROP gadget zinciri ya da silahlandırılmış PoC vermez. Zafiyetli kod parçacıkları yalnızca <i>hata kalıbını</i> göstermek içindir ve her biri hemen düzeltmesiyle ve onu kesen korumayla birlikte sunulur. Deneyler yalnızca savunmayı <b>gözlemler</b> (canary kelimesini çerçevede görmek, disassembly\'de kontrolü okumak) — istismar değildir. Tüm pratik yalnızca kendi laboratuvarında, kasıtlı zafiyetli hedeflerde (CTF, wargame) ve izinli testlerde yapılmalıdır.',
+  intuition: {
+    paras: [
+      'Stack, bir fonksiyonun yerel değişkenlerini ve — kritik olarak — nereye <b>döneceğini</b> (kaydedilmiş dönüş adresi) tutar. Bir program, sabit boyutlu bir buffer\'a sınır kontrolü yapmadan veri kopyalarsa, fazla veri komşu stack hücrelerine <b>taşar</b>. Eğer bu taşma kaydedilmiş dönüş adresine ulaşırsa, fonksiyon döndüğünde CPU artık saldırganın yazdığı adrese gider. Tek bir sınır hatası, kontrol akışını ele geçirmeye dönüşür.',
+      '<b>Shellcode</b>, tarihsel olarak saldırganın çalıştırmak istediği küçük makine kodu parçasıdır (adını "bir kabuk açan kod"dan alır). Klasik saldırı, shellcode\'u buffer\'a koyup dönüş adresini oraya yönlendirmekti. Modern sistemlerde bu <i>doğrudan</i> yol büyük ölçüde kapalıdır: <b>DEP/NX</b> veri bölgesindeki kodu çalıştırılamaz yapar, <b>stack canary</b> taşmayı dönüşten önce yakalar, <b>ASLR</b> adresleri rastgeleleştirir, <b>shadow stack</b> ise dönüş adresinin korumalı bir ikinci kopyasını tutar. Bu yüzden modern exploit\'ler çok daha dolambaçlıdır — ama temel fikri anlamak savunmayı anlamanın ön koşuludur.'
+    ],
+    ideas: [
+      { b: 'Dönüş adresi = kontrol', span: 'Stack\'te kaydedilen dönüş adresi, fonksiyonun bittiğinde nereye gideceğini söyler. Onu ezmek kontrol akışını ele geçirmektir.' },
+      { b: 'Taşma = sınır hatası', span: 'Kök neden basittir: boyut kontrol edilmeden kopyalama. Güvenli fonksiyonlar ve sınır denetimi bunu baştan keser.' },
+      { b: 'Savunma katmanlı', span: 'NX kod enjeksiyonunu, canary taşmayı, ASLR adresi, shadow stack dönüş-adresi kurcalamayı keser. Hiçbiri tek başına yetmez; birlikte klasik saldırıyı neredeyse imkânsız kılar.' }
+    ]
+  },
+  lab: {
+    heading: 'Stack\'i taşır, savunmayı gör',
+    intro: 'Küçük bir buffer\'a kapasitesinden fazla veri yazılıyor. Adımla: taşmanın komşu hücrelere nasıl yayıldığını, dönüş adresine ulaştığında ne olduğunu ve canary\'nin bunu nasıl yakaladığını izle. (Tüm değerler temsilîdir.)',
+    codeLabel: 'stack düzeni',
+    cmd: 'strcpy(buf, uzun_girdi)  // güvensiz',
+    foot: 'Soyut gösterim; gerçek adres yok. ← → ile ilerle.',
+    code: [
+      { t: 'char buf[8];' },
+      { t: 'strcpy(buf, girdi);  <span class="c">// sınır yok!</span>' },
+      { t: '<span class="c">// girdi = 8 bayttan uzunsa taşar</span>' },
+      { t: '<span class="c">// taşma yönü: buf → canary → saved rbp → ret</span>' }
+    ],
+    steps: [
+      { pc: [1], title: 'Normal stack düzeni', phase: 'normal',
+        text: 'Fonksiyon girişinde stack şöyledir: en altta yerel buffer <code>buf[8]</code>, onun üstünde (yüksek adreste) derleyicinin koyduğu <b>canary</b>, sonra kaydedilmiş <code>rbp</code> ve en üstte kaydedilmiş <b>dönüş adresi</b>. Her şey yerli yerinde; program <code>caller</code>\'a dönecek.',
+        term: ['buf[8] | canary | saved rbp | ret', 'ret → caller (meşru)'] },
+      { pc: [2], title: 'Tam kapasite: hâlâ güvenli', phase: 'full',
+        text: 'Girdi tam 8 bayt olduğunda buffer dolar ama taşma yoktur. Komşu hücreler (canary, dönüş adresi) bozulmaz. Sorun yalnızca kopyalanan veri buffer\'ın kapasitesini <i>aştığında</i> başlar.',
+        term: ['8 bayt = tam dolu', 'komşu hücreler sağlam'] },
+      { pc: [3], title: 'Taşma: canary bozulur', phase: 'overflow',
+        text: 'Girdi 8 baytı aşınca fazla baytlar yukarı taşar ve önce <b>canary</b>\'yi ezer. Saldırgan dönüş adresine ulaşmak için canary\'nin üzerinden geçmek zorundadır — ve bunu yaparken onun değerini bozar. İşte savunmanın devreye gireceği nokta burasıdır.',
+        term: ['taşma canary\'yi ezdi', 'dönüş adresi hedefte ama...'] },
+      { pc: [4], title: 'Savunma: canary kontrolü', phase: 'caught',
+        text: 'Fonksiyon dönmeden hemen önce derleyicinin eklediği kod, canary\'nin hâlâ beklenen değerde olup olmadığını kontrol eder. Bozulmuşsa program <b>derhal sonlandırılır</b> (stack smashing detected) — dönüş adresi kullanılmadan. Böylece kontrol akışı ele geçirilemez. Saldırgan ancak canary\'nin değerini önceden sızdırabilirse (ayrı bir zafiyet) bu katmanı aşabilir.',
+        term: ['canary ≠ beklenen → abort', '*** stack smashing detected ***', 'kontrol akışı korundu'] }
+    ],
+    render: function (s, el, u) {
+      var ph = s.phase;
+      var canaryBad = (ph === 'overflow' || ph === 'caught');
+      var cells = [
+        { a: 'düşük', n: 'buf[8]', v: ph === 'normal' ? 'boş' : (ph === 'full' ? 'AAAAAAAA' : 'AAAAAAAA'), hot: ph === 'full' },
+        { a: '+8', n: 'canary', v: canaryBad ? 'EZİLDİ ✕' : '0x..a5 (sağlam)', bad: canaryBad },
+        { a: '+16', n: 'saved rbp', v: ph === 'overflow' ? 'AAAA' : 'çerçeve', bad: ph === 'overflow' },
+        { a: 'yüksek', n: 'dönüş adresi', v: ph === 'overflow' ? 'hedef?' : 'caller', bad: ph === 'overflow', hot: ph === 'normal' }
+      ];
+      var html = cells.map(function (c) {
+        var cls = 'cell' + (c.bad ? ' bad' : (c.hot ? ' hot' : ''));
+        return '<div class="' + cls + '"><span><span class="addr">' + c.a + '</span> <b>' + c.n + '</b></span><span>' + u.esc(c.v) + '</span></div>';
+      }).join('');
+      var note;
+      if (ph === 'caught') note = '<b>yakalandı:</b> canary bozuk → program abort, dönüş adresi hiç kullanılmadı.';
+      else if (ph === 'overflow') note = '<b>taşma:</b> canary ve komşu hücreler bozuldu — savunma birazdan devreye girecek.';
+      else note = 'canary + NX + ASLR + shadow stack birlikte klasik stack saldırısını pratikte çok zorlaştırır.';
+      el.innerHTML = '<div class="stk">' + html + '</div><div class="lab-note">' + note + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: çerçeveden savunma katmanlarına',
+    html: `<p class="lead">Lab taşmayı dört hücrelik soyut bir şeritte gösterdi; asıl ayrıntı, bir fonksiyonun çağrı çerçevesinin (stack frame) tam olarak nasıl dizildiğinde, taşmanın hangi kontrol verisine ulaştığında ve her savunmanın bu zincirin <em>hangi</em> halkasını kestiğinde saklı. Bu bölüm o katmanı ABI ve derleyici/CPU belgeleri seviyesinde açar. Kitap kaynakları ("Hacking: The Art of Exploitation", "The Shellcoder's Handbook") paraphrase edilmiş, tarihsel "Smashing the Stack for Fun and Profit" (Aleph One, Phrack 49, 1996) yalnızca <em>adıyla</em> anılmıştır. Hiçbir yerde çalışır exploit, shellcode, somut adres/ofset ya da gadget zinciri yoktur — yalnızca hata kalıbı, düzeltmesi ve onu kesen koruma.</p>
+
+<h3>1. Çağrı yığını ve stack frame: dönüş adresi tam olarak nerede?</h3>
+<p>Bir fonksiyon çağrıldığında CPU, <code>call</code> komutuyla bir sonraki komutun adresini — <strong>dönüş adresi (return address)</strong> — yığına iter. x86-64 System V ABI'de yığın <em>yüksek adresten düşük adrese</em> doğru büyür; <code>call</code> dönüş adresini yazdıktan sonra çağrılan fonksiyonun <strong>prologue</strong> kodu çalışır: <code>push rbp</code> (çağıranın taban işaretçisini saklar — <em>saved frame pointer</em>), <code>mov rbp, rsp</code> (yeni çerçevenin tabanını kurar) ve <code>sub rsp, N</code> (yerel değişkenlere yer açar). Yerel buffer\'lar bu açılan alanda, yani saved RBP ve dönüş adresinin <em>altında</em> (daha düşük adreste) durur. Fonksiyon biterken <strong>epilogue</strong> çalışır: <code>leave</code> (rsp\'yi geri al, rbp\'yi çek) ve <code>ret</code> (yığındaki dönüş adresini <code>rip</code>\'e yükle ve oraya dallan).</p>
+<p>Kritik gözlem şudur: yerel bir dizi tamponu ile kaydedilmiş dönüş adresi <em>aynı çerçevede</em>, bitişik durur. Bir yazma taşması düşük adresten yüksek adrese ilerlediği için (bir <code>strcpy</code> döngüsü buffer\'ın başından ileriye yazar), tampondan taşan baytlar önce kaydedilmiş frame pointer\'a, sonra kaydedilmiş dönüş adresine ulaşır. 64-bit bir çerçevenin kaba yerleşimi (düşük → yüksek adres, taşma yukarı ilerler):</p>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">düşük adres · rsp</span><span class="nm">char buf[64] (yerel tampon)</span></div>
+  <div class="bitcell k"><span class="r">+64</span><span class="nm">stack canary</span></div>
+  <div class="bitcell"><span class="r">+72</span><span class="nm">saved RBP (çağıranın çerçevesi)</span></div>
+  <div class="bitcell sec"><span class="r">+80 · yüksek adres</span><span class="nm">saved RET (dönüş adresi)</span></div>
+  <span class="arrow">taşma yönü: buf'tan yukarı → canary → saved RBP → saved RET üzerine yazar ▸▸▸</span>
+  <span class="legend">canary (koruma) tam olarak buf ile saved RET arasına yerleştirilir: taşma RET'e ulaşmadan önce zorunlu olarak canary'yi bozmak zorundadır. Çerçeve mantığı ve exec'in kurduğu başlangıç yığını: [[linux-exec]]; prologue/epilogue'u disassembly'de okumak: [[reverse-asm]].</span>
+</div>
+<p>AArch64 (ARM64) biraz farklıdır ve bu fark bir savunmanın (PAC) kalbidir: dönüş adresi <code>call</code> ile yığına itilmez; <strong>link register (LR / x30)</strong> yazmacında tutulur. Yaprak olmayan (non-leaf) fonksiyonlar LR\'yi prologue\'da yığına kaydeder (<code>stp x29, x30, [sp, #-16]!</code> — frame pointer x29 ve dönüş adresi x30 birlikte). Yani ARM64\'te de dönüş adresi sonunda yığında durur ve taşmaya açıktır; farkı, donanımın onu kriptografik imzayla (PAC) mühürleyebilmesidir (8. ve 6. bölüm).</p>
+<div class="manpage src-spec"><div class="ref">System V AMD64 ABI / AArch64 AAPCS · çağrı sözleşmesi (kavramsal)</div><p>ABI belgeleri, argümanların hangi yazmaçlarda geçtiğini, yığının çağrı anında nasıl hizalandığını ve dönüş adresinin nereye kaydedildiğini tanımlar. x86-64\'te <code>call</code> dönüş adresini yığına iter; AArch64\'te dönüş adresi önce <code>x30</code> (LR) yazmacındadır ve yaprak olmayan fonksiyonlarda yığına saklanır. Bir saldırgan için önemli olan tek değişmez: dönüş adresi, yerel tamponlarla aynı çerçevede, yazılabilir bellekte durur — bu yüzden bir tampon taşması ona ulaşabilir. — Özet kavramsaldır; ABI metni birebir aktarılmamıştır.</p></div>
+
+<h3>2. Stack buffer overflow (CWE-121): sınırsız kopya kontrol verisini ezer</h3>
+<p>En klasik uzamsal (spatial) hata. Kök neden neredeyse her zaman <em>hedefin kapasitesini bilmeyen bir kopya</em>dır. Tarihsel ders örneği <code>gets()</code>\'tir: girdiyi NUL\'a kadar değil, satır sonuna kadar okur ve hedef tamponun boyutunu <em>hiç</em> bilmez — bu yüzden standarttan tümüyle kaldırılmıştır. Aynı tuzak <code>strcpy</code>, <code>strcat</code>, <code>sprintf</code> ve elle yazılmış sınırsız döngülerde de vardır. Zafiyetli kalıp ve düzeltmesi:</p>
+<div class="manpage src-book"><div class="ref">Güvenli kod literatürü · sınırsız kopya (kavramsal)</div>
+<p>Zafiyetli kalıp: <code>char buf[64]; strcpy(buf, girdi);</code> — <code>strcpy</code> hedef tamponun boyutunu bilmez, kaynakta NUL\'a kadar ne varsa kopyalar; girdi 64 bayttan uzunsa çerçevedeki bitişik kontrol verisine taşar. Düzeltme, tamponun boyutunu kopyaya <em>taşımaktır</em>: <code>snprintf(buf, sizeof buf, "%s", girdi)</code>, <code>strlcpy(buf, girdi, sizeof buf)</code> ya da açıkça <code>n = min(len, sizeof buf)</code> ile sınırlanmış <code>memcpy</code>. Girdi okuması için <code>gets</code> yerine daima uzunluk-sınırlı <code>fgets(buf, sizeof buf, stdin)</code>. Kural: hedefin kapasitesini bilmeyen hiçbir kopya güvenli değildir. — Özet kavramsaldır; kaynak metin birebir aktarılmamıştır.</p></div>
+<p>Taşma dönüş adresini bozarsa, fonksiyon döndüğünde CPU saldırganın belirlediği bir yere dallanır: uzamsal bir hata, <strong>kontrol akışı ele geçirmeye</strong> dönüşür. Bu bug sınıfının taksonomideki yeri ([[offensive-bugclasses]]) CWE-121\'dir; onu bir <em>yeteneğe</em> (relative/arbitrary write) çevirme kavramı ise [[offensive-primitives]] modülündedir. Tarihsel bağlam olarak, bu tekniği geniş kitleye tanıtan metin Aleph One\'ın 1996 tarihli "Smashing the Stack for Fun and Profit" yazısıdır (Phrack 49) — bu modül o yazının <em>mekanizmasını</em> savunma gözüyle özetler, tariflerini değil.</p>
+
+<h3>2b. Neden bu kadar tehlikeli: dönüş adresi doğrudan bir sonraki PC\'dir</h3>
+<p>Diğer bellek bozulmaları saldırgana dolaylı yollar verir; stack overflow ise en kısa yolu sunar. <code>ret</code> komutu, yığının tepesindeki değeri hiçbir sorgulama yapmadan <strong>program sayacına (PC / rip)</strong> yükler. Yani kaydedilmiş dönüş adresi, "bir sonraki çalışacak komut nerede?" sorusunun <em>ta kendisidir</em>. Onu ezmek, veriyi değil doğrudan yürütme akışını değiştirmek demektir — arada bir pointer dereference, bir vtable araması ya da bir çağrı bile yoktur. İşte bütün savunma mimarisi bu tek gerçeğin etrafında kuruludur: ya dönüş adresine ulaşılmasını engelle (canary), ya onu kurcalanamaz kıl (shadow stack / PAC), ya da ezilse bile atlanacak yeri kullanışsız kıl (NX + ASLR).</p>
+
+<h3>3. Savunma · tarihsel sıra: NX / DEP — veri çalıştırılamaz</h3>
+<p>İlk ciddi savunma, saldırının orijinal biçimini hedefledi. Klasik saldırı shellcode\'u buffer\'a yazıp dönüş adresini oraya yöneltmekti; yani <em>yığın hem veri hem kod</em> içeriyordu. <strong>NX (No-eXecute) / DEP</strong>, belleği "ya yazılabilir ya çalıştırılabilir, ikisi birden değil" ilkesine (<strong>W^X</strong>, write xor execute) bağlar. Yığın artık <code>noexecstack</code> olarak işaretlenir; oraya enjekte edilen baytlar CPU tarafından komut olarak çalıştırılamaz. Donanım temeli, sayfa tablosundaki NX bitidir (PTE\'nin 63. biti — [[linux-vm]]).</p>
+<p><strong>Boşluğu:</strong> NX yeni kod enjekte etmeyi öldürür ama <em>var olan</em> kodu yeniden kullanmayı engellemez. Saldırgan bu yüzden kod enjeksiyonundan <em>kod yeniden kullanımına</em> (code reuse) kaydı — ret2libc ve ROP buradan doğdu (7. bölüm). NX\'in neden gerekli ama tek başına yetersiz olduğu [[offensive-mitigations]] modülünde ayrıntılı.</p>
+
+<h3>4. Savunma · stack canary: dönüş adresinin bekçisi</h3>
+<p>İkinci tarihsel katman, taşmayı <em>dönüşten önce yakalamayı</em> hedefler. Derleyici (GCC/Clang), riskli tamponlar içeren fonksiyonların prologue\'unda yerel tamponlar ile kaydedilmiş dönüş adresi arasına rastgele bir "bekçi" (<strong>canary</strong>, madenciyi uyaran kafes kuşuna atıfla) değeri yerleştirir; epilogue\'da, <code>ret</code>\'ten hemen önce bu değerin hâlâ beklenen değerde olup olmadığını kontrol eder. Klasik yığın taşması dönüş adresine ulaşmak için canary\'nin üzerinden geçmek zorunda olduğundan, kontrol uyuşmazlığı yakalar ve program <code>__stack_chk_fail</code> ile güvenle sonlandırılır: <code>*** stack smashing detected ***</code>.</p>
+<p>Canary\'nin birkaç türü vardır ve her biri farklı bir kaçışı kapatır:</p>
+<div class="deflist">
+<div><dt>Terminator canary</dt><dd>İçinde NUL, satır sonu (<code>\\n</code>), satır başı (<code>\\r</code>) ve <code>0xff</code> gibi bayt-tabanlı kopyalamayı durduran değerler barındırır. Saldırgan <code>strcpy</code> ile canary\'nin tam değerini yeniden yazmaya çalışırsa, bu baytlar kopyayı erkenden kestiği için başaramaz.</dd></div>
+<div><dt>Random canary</dt><dd>Süreç başlarken <code>/dev/urandom</code>\'dan okunan, öngörülemeyen rastgele bir değer. x86-64 glibc\'de thread-local depoda (TLS) tutulur ve prologue\'da tipik olarak <code>mov rax, fs:0x28</code> ile okunur — bu komutu disassembly\'de görmek, "Kendin dene" bölümündeki gözlemin ta kendisidir.</dd></div>
+<div><dt>Random XOR canary</dt><dd>Rastgele değeri ek olarak bazı kontrol verileriyle (ör. saved return address) XOR\'lar; çerçevenin bütünlüğünü değere bağlar, böylece canary\'yi bilen ama konumu değiştiren saldırıları da zorlaştırır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">docs · gcc · -fstack-protector / -fstack-protector-strong</div><p class="orig">Emit extra code to check for buffer overflows, such as stack smashing attacks. This is done by adding a guard variable to functions with vulnerable objects … If a guard check fails, an error message is printed and the program exits.</p><p>Koruma, savunmasız nesneler içeren fonksiyonlara bir guard variable (canary) ekler; kontrol başarısız olursa hata basılır ve program çıkar. <code>-fstack-protector</code> yalnızca belirli riskli fonksiyonları, <code>-fstack-protector-strong</code> daha geniş bir küme (yerel dizi, adres-alınmış değişken içerenler), <code>-fstack-protector-all</code> ise her fonksiyonu korur. Modern dağıtımlar genellikle <code>-strong</code> ile derler.</p></div>
+<p><strong>Boşlukları (her savunmanın sınırını bilmek savunmanın özüdür):</strong> (1) Canary değeri bir bilgi sızıntısıyla (info leak — [[offensive-primitives]]) öğrenilirse, saldırgan taşmada onu <em>aynı değerle</em> geri yazarak kontrolü atlatır. (2) Canary yalnızca <em>stack</em> tamponlarını korur; heap taşmasına ([[offensive-uaf]], [[linux-malloc]]) dokunmaz. (3) Canary buffer ile dönüş adresi arasındadır; ama saldırgan tamponun bir komşusu olan <em>başka</em> bir yerel işaretçiyi (canary\'yi atlayarak) hedefli olarak bozabiliyorsa — ör. tampondan önce gelen bir fonksiyon işaretçisi — dönüş adresine hiç dokunmadan sapma yapabilir. Bu yüzden ProPolice/SSP tamponları çerçevenin en üstüne (dönüş adresine en yakın) yeniden sıralar, ama kalıntı riskler kalır. Canary kök çözüm değil, bir katmandır.</p>
+<div class="manpage src-code"><div class="ref">glibc · __stack_chk_guard / __stack_chk_fail (kavramsal)</div><p>Çalışma zamanı, karşılaştırılacak gizli değeri bir global/TLS değişkeninde (<code>__stack_chk_guard</code>) tutar; derleyicinin ürettiği epilogue kodu çerçevedeki canary ile bunu karşılaştırır, uyuşmazlıkta <code>__stack_chk_fail</code>\'e dallanır — bu fonksiyon mesajı basıp <code>abort()</code> çağırır. Disassembly\'de bu çağrıyı (<code>call __stack_chk_fail</code>) görmek, korumanın koda gerçekten eklendiğinin doğrudan kanıtıdır.</p></div>
+
+<h3>5. Savunma · ASLR / PIE: adresi gizle, ama sızıntı her şeyi açar</h3>
+<p>Canary taşmayı yakalasa bile, taşmanın yakalanmadığı diğer yollarda (heap, canary\'siz fonksiyonlar) saldırganın hâlâ "nereye atlayacağım?" sorusunu çözmesi gerekir. <strong>ASLR</strong> (Address Space Layout Randomization) bu soruyu zorlaştırır: her çalıştırmada kütüphaneler, yığın, heap ve — <strong>PIE</strong> (Position-Independent Executable) ile — çalıştırılabilirin kendisi rastgele adreslere yerleşir. Saldırgan shellcode\'un ya da yeniden kullanacağı kodun nerede olduğunu baştan bilemez.</p>
+<p><strong>Boşluğu:</strong> ASLR\'nin tüm değeri adreslerin <em>gizli kalmasına</em> dayanır. Tek bir sızdırılmış pointer\'dan sabit bir derleme-zamanı ofseti çıkarılarak bütün bir modülün tabanı çözülür; o modül için ASLR etkisiz kalır. Bu yüzden modern stack exploit\'leri neredeyse her zaman önce bir <em>bilgi sızıntısı</em> ile başlar. Entropy düşükse (ör. eski 32-bit sistemler) kaba kuvvetle de aşılabilir. Leak\'in neden zincirin kilit basamağı olduğu [[offensive-primitives]] ve [[offensive-mitigations]] modüllerinde.</p>
+
+<h3>6. Savunma · shadow stack / Intel CET / ARM GCS: dönüş adresini kurcalanamaz kıl</h3>
+<p>En yeni ve en güçlü katman, dönüş adresinin kendisini hedefler — canary\'nin aksine bir <em>sızıntıyla</em> bile aşılmaz. Fikir: dönüş adreslerinin <strong>ayrı, korumalı bir ikinci kopyasını</strong> (shadow stack) tut. Her <code>call</code>, dönüş adresini hem normal yığına hem de gölge yığına yazar; her <code>ret</code>, iki kopyayı karşılaştırır. Bir stack taşması yalnızca normal yığındaki kopyayı ezebildiği için, uyuşmazlık donanım tarafından yakalanır ve dönüş hiç yapılmaz.</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">normal yığın</span><span class="nm">saved RET (yazılabilir — taşma buraya ulaşır)</span></div>
+  <div class="bitcell k"><span class="r">gölge yığın</span><span class="nm">saved RET kopyası (korumalı — taşma ulaşamaz)</span></div>
+  <span class="arrow">ret anında: iki kopya karşılaştırılır — eşit değilse donanım hatası ▸</span>
+  <span class="legend">taşma yalnızca soldaki kopyayı ezer; sağdaki kopya değişmediği için uyuşmazlık yakalanır. Canary'nin aksine bu, canary değeri sızdırılsa bile çalışır — çünkü gölge yığın saldırganın yazma erişiminde değildir.</span>
+</div>
+<p>Donanım karşılıkları: x86\'da <strong>Intel CET</strong> (Control-flow Enforcement Technology) iki parça sunar — <em>shadow stack (SHSTK)</em> geri-kenar (backward-edge, dönüşler) korur, <em>IBT (indirect branch tracking)</em> ileri-kenar (forward-edge, dolaylı çağrılar) korur. ARM tarafında <strong>PAC</strong> (pointer authentication) dönüş adresini yığına yazmadan önce kriptografik bir imzayla mühürler ve <code>ret</code>\'ten önce doğrular; sahte bir dönüş adresi imzayı geçemez. Daha yeni ARM mimarileri ayrıca <strong>GCS</strong> (Guarded Control Stack) ile donanım destekli bir gölge yığın sağlar. Apple Silicon\'da bu korumaların yeri ve ptrauth ayrıntısı [[macos-mitigations]] modülünde.</p>
+<p><strong>Boşluğu:</strong> shadow stack geri-kenarı (dönüşleri) sağlamlaştırır ama <em>ileri-kenar</em> (dolaylı çağrı/atlama) ve <em>data-only</em> saldırıları kapatmaz; bu yüzden IBT/CFI ve bellek-güvenliğiyle katmanlanır. Yine de stack overflow\'un klasik hedefi olan dönüş-adresi kurcalamasını — bir sızıntı olsa bile — doğrudan kırdığı için dönüm noktası bir savunmadır.</p>
+
+<h3>7. Saldırganın NX\'e yanıtı: kod yeniden kullanımı (ROP / ret2libc) — yalnızca KAVRAM</h3>
+<p>NX enjekte edilen kodu öldürünce saldırganlar bir fikir buldu: <em>yeni kod yazamıyorsan, zaten orada olan kodu başka sırayla çalıştır.</em> Bu modül bilinçli olarak hiçbir gadget, ofset ya da zincir vermez; yalnızca <em>fikri</em> adlandırır, çünkü shadow stack ve CFI\'nin neden tam da bu fikre karşı tasarlandığını anlamak için gerekir.</p>
+<div class="deflist">
+<div><dt>ret2libc (kavram)</dt><dd>Dönüş adresini, programda zaten yüklü bir kütüphane fonksiyonunun (ör. <code>libc</code>) girişine yöneltme fikri. Enjekte kod yoktur; var olan meşru kod çağrılır. NX bu yüzden tek başına yetmez.</dd></div>
+<div><dt>ROP / return-oriented programming (kavram)</dt><dd>Programda <em>zaten var olan</em>, <code>ret</code> ile biten küçük komut dizilerini ("gadget") yığına dizilen dönüş adresleriyle arka arkaya çalıştırma fikri. Saldırgan, mevcut çalıştırılabilir kodu bir "tuhaf makinenin" komut kümesi gibi kullanır. Bu modülde bu yalnızca bir <em>kavram</em>dır — somut zincir kurmak kapsam dışıdır.</dd></div>
+</div>
+<p>İşte savunma tasarımının mantığı: ROP\'un tamamı <em>kontrol edilen dönüşlere</em> dayanır. <strong>Shadow stack</strong> her dönüşü doğruladığı için ROP\'un temel hareketini (yığına sahte dönüş adresleri dizmek) kökten kırar; <strong>CFI</strong> dolaylı çağrıların yalnızca meşru hedeflere gitmesini zorlar ve JOP\'u (jump-oriented) daraltır. ROP\'un varlığı, neden tek bir mitigasyonun (NX) yetmediğinin ve neden <em>katmanlı savunmaya</em> ihtiyaç olduğunun en net kanıtıdır. Kod yeniden kullanımının yetenek merdivenindeki yeri [[offensive-primitives]], korumalarla tam eşleşmesi [[offensive-mitigations]] modüllerinde.</p>
+
+<h3>8. Stack clash / yığın tükenmesi (exhaustion): guard page — farklı bir hata</h3>
+<p>"Stack overflow" terimi iki <em>farklı</em> şeyi anlatır; ikisini ayırmak önemlidir. Buraya kadarki konu <strong>stack buffer overflow</strong>\'du (bir tamponun içinden komşu çerçeve verisine taşma). Bambaşka bir hata ise <strong>yığın tükenmesi (stack exhaustion)</strong>: yığının <em>bütününün</em> tahsis edilmiş sınırını aşması — tipik olarak çok derin ya da kontrolsüz özyineleme (<strong>CWE-674</strong>, uncontrolled recursion) ya da devasa yerel diziler yüzünden.</p>
+<p>Çekirdek, yığının altına erişilince hata üreten bir <strong>guard page</strong> (bir sayfa fault üreten koruma bölgesi) koyar; yığın bu bölgeye inince süreç bir sinyalle durdurulur. <strong>Stack Clash</strong> saldırı sınıfı (2017, Qualys tarafından kamuya açıklandı) tam da bu guard page\'in <em>üzerinden atlanabildiğini</em> gösterdi: tek bir büyük tahsisle yığın işaretçisi guard page\'i aşıp bir sonraki bölgeye (ör. heap) "çakışırsa", iki bölge birbirine karışabilir. Savunma, derleyicinin her sayfayı tek tek "yoklaması"dır: <code>-fstack-clash-protection</code>, büyük tahsislerde yığını sayfa sayfa dokunarak guard page\'in asla atlanmamasını garanti eder. Bu, bir buffer overflow savunması <em>değildir</em>; farklı bir hata sınıfına karşı farklı bir korumadır.</p>
+
+<h3>9. VLA ve alloca: öngörülemeyen çerçeve boyutu</h3>
+<p>Çerçeve boyutu derleme anında sabit olduğunda derleyici guard page\'i güvenle yoklayabilir. Ama <strong>değişken uzunluklu diziler (VLA, variable-length array)</strong> — <code>int buf[n];</code> gibi, boyutu çalışma anında belirlenen yerel diziler — ve <code>alloca(n)</code> (yığından çalışma-anı tahsisi) bu sabitliği bozar: yığın işaretçisi, saldırgan etkisindeki bir <code>n</code> kadar aşağı iner. Eğer <code>n</code> doğrulanmazsa, bu hareket guard page\'i atlayabilir (stack clash\'in bir yolu) ya da beklenmedik derecede büyük/çakışan bir çerçeve kurup bellek bozulmasına zemin hazırlar.</p>
+<p>Savunma disiplini: VLA ve <code>alloca</code>\'dan mümkünse kaçınmak (Linux çekirdeği kod tabanından bilinçli olarak temizlemiştir), boyutu kullanmadan önce makul bir üst sınıra karşı doğrulamak, ve büyük/dinamik tamponlar için yığın yerine <code>malloc</code> + açık sınır denetimi kullanmak. Derleyici tarafında <code>-fstack-clash-protection</code> ve <code>-Wvla</code> yardımcı olur.</p>
+
+<h3>10. Resmin bütünü: her katman zincirin bir halkasını keser</h3>
+<p>Stack overflow\'un öğreticiliği, savunmanın neden <em>katmanlı</em> olması gerektiğini tek bir hikâyede toplamasıdır. Kök neden (sınırsız kopyalama) tektir; ama ona karşı dört ayrı savunma, saldırının dört ayrı aşamasını hedefler ve hiçbiri tek başına yeterli değildir:</p>
+<div class="deflist">
+<div><dt>Sınır denetimi / FORTIFY_SOURCE</dt><dd>Hatayı <em>kaynağında</em> keser: <code>snprintf</code>/<code>strlcpy</code> ve <code>-D_FORTIFY_SOURCE=2/3</code> ile bilinen-boyutlu kopyaların derleme/çalışma-anı denetimi. En ucuz ve en kesin katman — çünkü taşma hiç oluşmaz.</dd></div>
+<div><dt>Stack canary</dt><dd>Taşmayı <em>dönüşten önce</em> yakalar. Boşluk: canary sızıntısı, heap\'e dokunmaması, canary\'yi atlayan hedefli yazmalar.</dd></div>
+<div><dt>NX / DEP (W^X)</dt><dd>Enjekte shellcode\'u öldürür. Boşluk: kod yeniden kullanımı (ret2libc/ROP).</dd></div>
+<div><dt>ASLR / PIE</dt><dd>"Nereye atlayayım"ı gizler. Boşluk: bir bilgi sızıntısı tabanı çözer.</dd></div>
+<div><dt>Shadow stack / CET / PAC / GCS</dt><dd>Dönüş adresi kurcalamasını — sızıntı olsa bile — kırar. Boşluk: ileri-kenar ve data-only saldırılar (CFI ve bellek-güvenliğiyle tamamlanır).</dd></div>
+</div>
+<p>Savunan taraf için somut çıkarım: sınırsız kopyalama fonksiyonlarından kaçın, derleyici önlemlerini (stack protector, FORTIFY, stack-clash) açık tut, NX/ASLR/shadow-stack\'i etkinleştir ve mümkünse bellek-güvenli dillere geç — çünkü nihai çözüm merdivenin ilk basamağını, yani hatanın kendisini yok etmektir. Bir sonraki modülde ([[offensive-bugclasses]]) taşma dışındaki bug sınıflarına — heap, UAF, integer, format string — geçiyoruz; korumaların tam dökümü [[offensive-mitigations]], hatayı yeteneğe çevirme [[offensive-primitives]] modüllerindedir.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: taşma → dönüş adresi → canary/shadow-stack neden yakalar (kavramsal zincir)',
+    html: '<p class="prose">Aşağıdaki zincir bir <strong>çalışır exploit değildir</strong>: gerçek adres, ofset, shellcode ya da gadget içermez. Yalnızca bir sınırsız kopyanın soyut olarak nasıl ilerlediğini ve her aşamada hangi savunmanın kesebileceğini gösterir — amaç, korumaların neden tam da oldukları gibi tasarlandığını görünür kılmaktır. Her halkada "savunma burada durur" notu, o adımı hedefleyen koruma mekanizmasıdır.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">1 · Varsayım ihlali (bug)</span><span class="where">kaynak kod · sınırsız kopya</span><p>Kod sessiz bir varsayıma dayanır: "bu girdi tampona sığar". Saldırgan bunu ihlal eder: <code>buf[64]</code>\'e 64\'ten uzun veri. Henüz bir şey ele geçmez — yalnızca bir sınır çiğnenir. <b>Savunma burada durur:</b> sınır denetimi (<code>snprintf</code>/<code>strlcpy</code>) ve FORTIFY_SOURCE taşmayı hiç oluşturmaz — en ucuz, en kesin kesim.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">2 · Taşma komşu çerçeve verisine yayılır</span><span class="where">çalışma anı · aynı stack frame</span><p>Fazla baytlar düşük adresten yükseğe ilerler: önce <b>canary</b>, sonra saved RBP, sonra <b>saved RET</b> (dönüş adresi) üzerine yazar. Program artık tutarsız ama henüz dönmedi. <b>Savunma burada durur:</b> taşma saved RET\'e ulaşmak için zorunlu olarak canary\'yi ezer — izi burada bırakılır.</p></div></li>' +
+      '<li class="boundary"><div>çerçeve sınırı · fonksiyon epilogue\'a girer (ret öncesi)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">3 · Canary kontrolü</span><span class="where">derleyici epilogue · __stack_chk_fail</span><p>Epilogue, çerçevedeki canary ile gizli referansı (<code>__stack_chk_guard</code>, TLS\'te <code>fs:0x28</code>) karşılaştırır. 2. adımda canary ezildiği için <em>uyuşmazlık</em> vardır. <b>Savunma burada durur:</b> program <code>ret</code>\'e hiç ulaşmadan <code>__stack_chk_fail</code> → <code>abort()</code> ile sonlanır; dönüş adresi kullanılmaz, kontrol akışı korunur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">4 · Canary aşılırsa: ret sahte adrese</span><span class="where">yalnızca canary sızdırılmışsa</span><p>Saldırgan ayrı bir bilgi sızıntısıyla canary\'yi önceden öğrenip taşmada <em>aynı değerle</em> geri yazarsa, 3. adım uyuşmazlık görmez. <code>ret</code> artık ezilmiş saved RET\'i PC\'ye yükleyecek. <b>Savunma burada durur:</b> NX, atlanacak yere enjekte shellcode\'u çalıştırılamaz kılar; ASLR, saldırganın "nereye" sorusunu bir ikinci sızıntı olmadan cevapsız bırakır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">5 · Shadow stack karşılaştırması</span><span class="where">donanım · CET / PAC / GCS</span><p>Dönüş adresi ezilse <em>ve</em> canary aşılsa bile: <code>ret</code> anında donanım, korumalı gölge yığındaki el değmemiş kopyayı normal yığındaki ezik kopyayla karşılaştırır (ya da PAC imzasını doğrular). <b>Savunma burada durur:</b> uyuşmazlık/geçersiz imza donanım hatası üretir — gölge yığın saldırganın yazma erişiminde olmadığı için bir sızıntı bile bunu kurtarmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">6 · Zincirin dersi</span><span class="where">katmanlı savunma</span><p>Saldırının başarması için <em>tüm</em> katmanları aşması gerekir; savunmanın ise <em>birinde</em> kesmesi yeter. Ve en ucuz, en kesin kesim 1. aşamadadır: taşmayı hiç oluşturmamak. Bu yüzden önleme (sınır denetimi, bellek-güvenli dil) azaltmadan üstündür — [[offensive-mitigations]] her katmanın sınırını açar.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (güvenli, gözlem odaklı — istismar yok)',
+    items: [
+      { h3: '1. Korumaları oku: checksec', p: 'Bir ikilinin canary, NX, PIE/ASLR ve RELRO önlemlerini tek komutla gör. checksec yoksa readelf/nm ile aynı bilgiyi çıkarabilirsin. Tamamen salt-okunur bir gözlem.',
+        shells: [{ label: 'terminal · gözlem', copy: 'checksec --file=/bin/ls 2>/dev/null || (readelf -lW /bin/ls | grep GNU_STACK; nm /bin/ls 2>/dev/null | grep __stack_chk_fail)', pre: '<span class="c">$</span> checksec --file=/bin/ls\n<span class="g">Canary found   NX enabled   PIE enabled   Full RELRO</span>\n<span class="c"># Canary→taşmayı yakalar  NX→enjeksiyonu keser  PIE→leak gerektirir</span>' }] },
+      { h3: '2. Canary\'yi çerçevede GÖR: with/without -fstack-protector', p: 'Aynı küçük programı canary\'li ve canary\'siz derle; disassembly\'de farkı oku. Korumasız sürümde prologue\'da canary yüklemesi ve epilogue\'da __stack_chk_fail çağrısı YOKTUR; korumalı sürümde VARDIR. Bu, korumanın koda gerçekten eklendiğinin doğrudan kanıtıdır — çalıştırmaya bile gerek yok.',
+        shells: [
+          { label: 'frame.c · gözlem hedefi (zararsız)', copy: '#include <stdio.h>\n#include <string.h>\nvoid f(const char *s){\n    char buf[64];\n    strncpy(buf, s, sizeof buf - 1);  // sinir-guvenli kopya\n    buf[sizeof buf - 1] = 0;\n    printf("%s\\n", buf);\n}\nint main(int c, char **v){ if(c>1) f(v[1]); return 0; }', pre: '<span class="c">// frame.c — canary gözlemi için zararsız hedef (sınır-güvenli)</span>\n<span class="y">void</span> f(<span class="y">const char</span> *s){\n    <span class="y">char</span> buf[<span class="y">64</span>];\n    strncpy(buf, s, <span class="y">sizeof</span> buf - <span class="y">1</span>);   <span class="c">// güvenli kopya</span>\n    buf[<span class="y">sizeof</span> buf - <span class="y">1</span>] = <span class="y">0</span>;\n    printf(<span class="g">"%s\\n"</span>, buf);\n}' },
+          { label: 'terminal · disassembly farkı (gözlem)', copy: 'gcc -O0 -fno-stack-protector frame.c -o frame_no\ngcc -O0 -fstack-protector-strong frame.c -o frame_yes\nobjdump -d frame_no | grep -A2 "<f>:" | head\nobjdump -d frame_yes | grep -E "fs:0x28|__stack_chk_fail"', pre: '<span class="c">$</span> objdump -d frame_no  | grep -E "fs:0x28|stack_chk"\n<span class="c"># (boş) → korumasız: canary yok</span>\n\n<span class="c">$</span> objdump -d frame_yes | grep -E "fs:0x28|stack_chk"\n  mov    <span class="hi">%fs:0x28</span>,%rax        <span class="c"># prologue: canary TLS\'ten okunur</span>\n  ...\n  call   <span class="hi">&lt;__stack_chk_fail&gt;</span>   <span class="c"># epilogue: dönüşten önce kontrol</span>' }
+        ] },
+      { h3: '3. gdb ile çerçeveyi ve canary sözcüğünü izle', p: 'Çalışan programda dönüş adresinin ve canary sözcüğünün çerçevede gerçekten durduğunu gör. break + info frame dönüş adresinin kaydedildiği yeri gösterir; prologue\'daki fs:0x28 okuması canary\'nin yüklendiği andır. Yalnızca GÖZLEM — hiçbir değer değiştirilmez, taşma yapılmaz.',
+        shells: [{ label: 'gdb · gözlem (Kali/Linux)', copy: 'gcc -O0 -g -fstack-protector-strong frame.c -o frame_yes\ngdb -q --args ./frame_yes AAAA', pre: '<span class="c">$</span> gdb -q --args ./frame_yes AAAA\n<span class="c">(gdb)</span> break f\n<span class="c">(gdb)</span> run\n<span class="c">(gdb)</span> info frame        <span class="c"># saved rip (dönüş adresi) nerede kaydedilmiş</span>\n  saved rip = 0x...            <span class="c"># çağırana dönüş noktası</span>\n<span class="c">(gdb)</span> disassemble f        <span class="c"># prologue: mov %fs:0x28,%rax → canary</span>\n<span class="c">(gdb)</span> x/gx $rbp-0x8        <span class="c"># canary sözcüğü (çerçevede, salt gözlem)</span>\n<span class="c"># not: hiçbir şey değiştirilmez; yalnızca çerçeve okunur</span>' }] },
+      { h3: '4. Savunmayı iş başında gör: güvenli abort', p: 'Kasıtlı taşmalı küçük bir programda canary ezilince program GÜVENLE sonlanır — bu, korumanın tam olarak devreye girdiği andır (istismar değil; saldırının DURDURULMASININ gözlemi). Dönüş kodu 134 = SIGABRT.',
+        shells: [{ label: 'terminal · korumanın gözlemi', copy: 'printf \'#include <string.h>\\nint main(int c,char**v){char b[8];if(c>1)strcpy(b,v[1]);return 0;}\' > smash.c\ngcc -O0 -fstack-protector-strong smash.c -o smash\n./smash AAAAAAAAAAAAAAAAAAAA; echo "exit=$?"', pre: '<span class="c">$</span> ./smash AAAAAAAAAAAAAAAAAAAA\n<span class="hi">*** stack smashing detected ***: terminated</span>\nAborted\n<span class="c">$</span> echo "exit=$?"\nexit=134   <span class="c"># 128+SIGABRT(6): canary saldırıyı dönüşten önce durdurdu</span>' }] },
+      { h3: '5. Güvenli bir wargame ortamı', p: 'Kavramları izinli, açıkça eğitim için kurulmuş ortamda uygula; kendi makinende ve kasıtlı zafiyetli hedeflerde.',
+        shells: [{ label: 'tarayıcı', copy: 'https://overthewire.org/wargames/', pre: 'overthewire.org/wargames  ·  pwn.college\n(açıkça eğitim için kurulmuş, izinli ortamlar)' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Stack overflow\'da dönüş adresini ezmek neden bu kadar doğrudan tehlikelidir?', opts: ['Programı yavaşlatır', '<code>ret</code> komutu kaydedilmiş dönüş adresini sorgusuzca PC\'ye yükler; onu ezmek bir sonraki komutun yerini doğrudan belirlemektir', 'Diski doldurur'], answer: '<code>ret</code> komutu kaydedilmiş dönüş adresini sorgusuzca PC\'ye yükler; onu ezmek bir sonraki komutun yerini doğrudan belirlemektir',
+        ok: 'Doğru. Dönüş adresi "bir sonraki PC"nin ta kendisidir; arada dereference/çağrı yoktur. Tüm savunma mimarisi bu gerçeğin etrafında kuruludur.', no: 'İpucu: ret komutu yığının tepesindeki değeri nereye yükler?' },
+      { q: 'Stack canary bir taşmayı nasıl yakalar ve en bilinen boşluğu nedir?', opts: ['Ağı dinler; boşluğu yavaşlıktır', 'Buffer ile dönüş adresi arasına gizli bir değer koyar, dönüşte kontrol eder; boşluğu: değer sızdırılırsa aynısı geri yazılıp atlatılır', 'Diski şifreler; boşluğu anahtar kaybıdır'], answer: 'Buffer ile dönüş adresi arasına gizli bir değer koyar, dönüşte kontrol eder; boşluğu: değer sızdırılırsa aynısı geri yazılıp atlatılır',
+        ok: 'Doğru. Taşma dönüş adresine ulaşmak için canary\'yi ezmek zorundadır; ama bir bilgi sızıntısı canary\'yi öğretirse koruma aşılır. Ayrıca heap\'e dokunmaz.', no: 'İpucu: canary buffer ile ret arasındadır; saldırgan değeri bilirse ne yapar?' },
+      { q: 'NX/DEP yaygınlaşınca klasik "shellcode\'u stack\'e koy" saldırısı neden işlemez oldu ve saldırganlar hangi KAVRAMA yöneldi?', opts: ['Daha büyük shellcode; hiçbir şeye', 'NX veriyi çalıştırılamaz yapar; saldırgan var olan kodu yeniden kullanır — ret2libc / ROP (kavram)', 'Parola tahmini'], answer: 'NX veriyi çalıştırılamaz yapar; saldırgan var olan kodu yeniden kullanır — ret2libc / ROP (kavram)',
+        ok: 'Doğru. Enjekte kod çalışmayınca saldırgan mevcut kodu zincirler. Bu yüzden tek koruma yetmez; shadow stack ve CFI tam da bu kod-yeniden-kullanım fikrini hedefler.', no: 'İpucu: kod enjekte edemiyorsan, bellekte zaten var olan kodu nasıl kullanırsın?' },
+      { q: 'Shadow stack (Intel CET / ARM GCS), canary\'nin aşıldığı durumda bile dönüş-adresi kurcalamasını neden kesebilir?', opts: ['Daha hızlı olduğu için', 'Dönüş adresinin, saldırganın yazamadığı korumalı bir ikinci kopyasını tutar ve ret anında karşılaştırır — bir sızıntı bu kopyayı değiştiremez', 'Yığını şifrelediği için'], answer: 'Dönüş adresinin, saldırganın yazamadığı korumalı bir ikinci kopyasını tutar ve ret anında karşılaştırır — bir sızıntı bu kopyayı değiştiremez',
+        ok: 'Doğru. Taşma yalnızca normal yığındaki kopyayı ezebilir; gölge yığın erişim dışı olduğu için uyuşmazlık yakalanır. Canary\'nin aksine bilgi sızıntısıyla aşılmaz.', no: 'İpucu: canary bir sırdır (sızabilir); shadow stack ise saldırganın hiç yazamadığı ayrı bir kopyadır.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Ofansif Modül 19', title: 'Bellek güvenliği hata sınıfları', desc: 'Stack dışındaki aile: heap overflow, use-after-free, integer, format string ve type confusion — CWE taksonomisi ve her birinin savunması.' },
+  sources: [
+    { href: 'https://cwe.mitre.org/data/definitions/121.html', text: 'CWE-121 — Stack-based Buffer Overflow', note: 'kök neden (birincil tanım)' },
+    { href: 'https://cwe.mitre.org/data/definitions/674.html', text: 'CWE-674 — Uncontrolled Recursion', note: 'yığın tükenmesi (buffer overflow\'dan farklı)' },
+    { href: 'http://phrack.org/issues/49/14.html', text: 'Smashing the Stack for Fun and Profit (Aleph One, Phrack 49, 1996)', note: 'tarihsel referans — yalnızca adıyla anılır' },
+    { href: 'https://nostarch.com/hacking2.htm', text: 'Hacking: The Art of Exploitation (paraphrase)', note: 'stack frame + taşma mekanizması, tarifsiz' },
+    { href: 'https://www.wiley.com/en-us/The+Shellcoder%27s+Handbook-p-9780470080238', text: "The Shellcoder's Handbook (paraphrase)", note: 'bellek bozulması kavramları, tarifsiz' },
+    { href: 'https://gitlab.com/x86-psABIs/x86-64-ABI', text: 'System V AMD64 ABI', note: 'çağrı sözleşmesi + yığın hizalama' },
+    { href: 'https://github.com/ARM-software/abi-aa', text: 'AArch64 AAPCS (ARM ABI)', note: 'LR/x30 ve çerçeve kaydı' },
+    { href: 'https://gcc.gnu.org/onlinedocs/gcc/Instrumentation-Options.html', text: 'GCC — -fstack-protector / -fstack-clash-protection', note: 'canary + stack-clash önlemleri' },
+    { href: 'https://www.intel.com/content/www/us/en/developer/articles/technical/technical-look-control-flow-enforcement-technology.html', text: 'Intel CET (shadow stack + IBT)', note: 'dönüş-adresi koruması' },
+    { href: 'https://overthewire.org/wargames/', text: 'OverTheWire — wargames', note: 'izinli pratik ortam' }
+  ],
+  pageTitle: 'Stack taşması ve shellcode kavramı'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

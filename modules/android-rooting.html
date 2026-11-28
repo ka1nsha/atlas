@@ -16,8 +16,21 @@
 .stpill.on { background: var(--ok-soft); color: var(--ok); }
 .stpill.off { background: var(--warn-soft); color: var(--warn); }
 .stpill.red { background: var(--bad-soft); color: var(--bad); }
+/* derinlemesine: katman / boot imajı bit şeritleri (linux-vm .bitstrip'ten uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.warn { border-color: var(--warn); background: var(--warn-soft); } .bitcell.warn .nm { color: var(--warn); }
+.bitcell.org { border-color: #cf6a1a; background: color-mix(in srgb, #cf6a1a 12%, transparent); } .bitcell.org .nm { color: #cf6a1a; }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -25,8 +38,8 @@ var MODULE = {
   crumbs: 'android › rooting ve tehdit modeli › modül 19',
   eyebrow: 'Modül 19 · Android · Rooting ve tehdit modeli',
   titleHTML: 'Kökü ele geçirmek: <code>rooting</code> ve güvenin bedeli',
-  lede: 'Android\'in güvenlik modeli, kullanıcının bile sisteme tam erişimi olmadığını varsayar. Root (kök) elde etmek bu varsayımı kaldırır. Bu modül rooting\'i mimari olarak ele alır: meşru yolu (kendi cihazının kilidini açma), systemless root\'un nasıl çalıştığını ve bunun bütünlük garantileriyle çatışmasını.',
-  meta: ['~16 dk', 'ön koşul: attestation, SELinux', 'bağlam: AOSP / Magisk'],
+  lede: 'Android\'in güvenlik modeli, kullanıcının bile sisteme tam erişimi olmadığını varsayar. Root (kök) elde etmek bu varsayımı kaldırır. Bu modül rooting\'i mimari olarak ele alır ve her adımı bir savunmayı öğretmek için kullanır: root\'un gerçekte ne olduğu (UID 0 + SELinux confinement\'ı aşmak), bootloader kilidini açmanın neden veriyi sildiği, neden /system\'e yazılamadığı (dm-verity + AVB) ve bu yüzden modern root\'un neden "systemless" olduğu (Magisk\'in boot imajına yaması, magiskinit, overlay, su kapısı), ve en sonunda bütünlük yarışı — rooted bir cihazın Play Integrity\'de neden donanım köküne çarptığı ve yazılımla gizlemenin bunu neden atlatamadığı.',
+  meta: ['~28 dk', 'ön koşul: boot, attestation, SELinux, partitions', 'bağlam: AOSP · Magisk (systemless)', 'derinlik: source.android.com + Magisk belgeleri + Levin'],
   ethic: '<b>İlke.</b> Bu modül rooting\'i <b>kavramsal ve mimari</b> olarak anlatır: tehdit modelini, meşru yolu ve güvenlik sonuçlarını. Belirli bir cihaza yönelik exploit ya da çalışır kod içermez; tüm işlemler <b>yalnızca sahibi olduğun cihazda</b> geçerlidir. Amaç savunmayı ve saldırgan bakışını anlamak.',
   intuition: {
     paras: [
@@ -108,60 +121,110 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: rooting, tehdit modeli ve bütünlük",
-    html: `<p class="lead">Rooting tek bir işlem değil, bir takaslar zinciridir: her adım bir güç kapısı açarken bir güvenlik garantisini düşürür. Bunu anlamak için önce Android'in tehdit modelini, sonra meşru ve saldırgan yolların nasıl aynı yetkiye farklı bedellerle ulaştığını görmek gerekir. Bu bölüm kavramsaldır; belirli bir cihaza yönelik exploit içermez.</p>
+    heading: "Derinlemesine: root, bootloader kilidi ve bütünlük yarışı",
+    html: `<p class="lead">Rooting tek bir işlem değil, bir takaslar zinciridir: her adım bir güç kapısı açarken bir güvenlik garantisini düşürür. Bu bölümü tersten okuyacağız — her rooting adımının <i>hangi savunmaya çarptığını</i> göstererek, böylece aslında Android'in güvenlik modelini öğreneceğiz. Bölüm tamamen kavramsaldır: belirli bir cihaza yönelik exploit ya da çalışır kod içermez. Android tarafı için <code>source.android.com</code> ve kamuya açık Magisk belgelerine (topjohnwu/Magisk), kavramsal çerçeve için Levin'in <i>Android Internals</i> serisine (özet) dayanır; bootloader ve TEE kısmen kapalı olduğundan bazı ayrıntılar işaretli belirsizliklerdir.</p>
 
-<h3>1. Android security model: katmanlı güven</h3>
-<p>Android'in <strong>threat model</strong>'i, farklı aktörlere farklı güven seviyeleri atar. Kritik varsayım şudur: kullanıcı cihazın sahibidir ama <strong>uygulamalara güvenilmez</strong>, ve normal çalışmada hiçbir kullanıcı kodu root (UID 0) olamaz. Rooting tam da bu en dıştaki sınırı kaldırır.</p>
+<h3>1. Root ne demek: UID 0'dan fazlası</h3>
+<p>"Root" kabaca <code>UID 0</code> olmak diye bilinir — DAC (discretionary access control) katmanında her dosya iznini aşan süper kullanıcı. Ama modern Android'de tek başına UID 0 <em>yetmez</em>. Çünkü root bir süreç bile hâlâ bir <strong>SELinux domain</strong>'inde hapistir, sınırlı bir <strong>capability</strong> (yetenek) kümesi taşır ve bir <strong>seccomp</strong> syscall filtresine tabidir. Gerçekten "tam root", bu katmanların hepsini birden aşmaktır:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">DAC</span><span class="nm">UID 0 (süper kullanıcı)</span></div>
+  <div class="bitcell k wide"><span class="r">capabilities</span><span class="nm">CAP_SYS_ADMIN, CAP_* bounding set</span></div>
+  <div class="bitcell sec wide"><span class="r">MAC</span><span class="nm">SELinux domain'inden çıkmak</span></div>
+  <div class="bitcell"><span class="r">syscall</span><span class="nm">seccomp filtresi</span></div>
+  <span class="legend">Tam root = UID 0 + geniş capability + SELinux confinement'ı aşmak. Yalnızca UID 0 olmak, SELinux politikası hâlâ <code>su</code> domain'ini sınırlıyorsa pratikte işe yaramaz — bu yüzden root araçları SELinux kurallarını da gevşetmek zorundadır (bkz. başlık 6).</span>
+</div>
+<p>Bu tam olarak <strong>per-app sandbox'ın tersidir</strong>: sandbox her uygulamayı kendi UID'sine ve dar SELinux domain'ine hapseder ([[android-sandbox]], [[android-selinux]]); root ise bu hapsi keyfi koda açar. Bu yüzden rooting her şeyden önce bir <strong>tehdit modeli ihlalidir</strong>, bir özellik değil.</p>
+
+<h3>2. İki yol, aynı yetki: tehdit modeli</h3>
+<p>Android'in <strong>threat model</strong>'i farklı aktörlere farklı güven seviyeleri atar. Kritik varsayım: kullanıcı cihazın sahibidir ama <strong>uygulamalara güvenilmez</strong> ve normal çalışmada hiçbir kullanıcı kodu root olamaz.</p>
 <div class="deflist">
-<div><dt>trusted (güvenilir)</dt><dd>Hardware root of trust, bootloader, kernel — açılışta imzayla doğrulanır; tabanı donanımdadır.</dd></div>
+<div><dt>trusted (güvenilir)</dt><dd>Hardware root of trust, bootloader, kernel — açılışta imzayla doğrulanır; tabanı donanımdadır ([[android-boot]]).</dd></div>
 <div><dt>partially trusted</dt><dd>System partition, system_server, privileged apps — imzalı ama daha geniş yüzey.</dd></div>
 <div><dt>untrusted (güvenilmez)</dt><dd>Kullanıcı uygulamaları — her biri kendi UID sandbox'ında, SELinux domain'inde; root'a erişemez.</dd></div>
 </div>
-<p>Root yetkisi normalde yalnızca birkaç sistem sürecine aittir. "Rooting", bu yetkiyi untrusted katmana — yani keyfi koda — vermektir. Bu yüzden rooting her şeyden önce bir <strong>tehdit modeli ihlalidir</strong>, bir özellik değil.</p>
+<p>Root'a iki yoldan gidilir ve ikisi <em>aynı</em> yetkiye ulaşır ama taban taban farklıdır. <strong>Meşru yol:</strong> cihaz sahibi bootloader kilidini kendi rızasıyla açar — görünür, rızalı, izleri açıkça bırakan bir tasarım kapısı. <strong>Zafiyet-tabanlı yol:</strong> bir vulnerability kötüye kullanılarak kilitli bir cihazda izinsiz root alınır — gizli, rızasız, iz bırakmamayı hedefleyen. Asıl tehdit ikincisidir; savunmanın tüm ağırlığı onu zorlaştırmaya gider.</p>
 
-<h3>2. OEM unlock: meşru ama bedelli kapı</h3>
-<p>Android açık bir ekosistem olduğu için <strong>meşru bir kapı</strong> sunar: cihaz sahibi, Geliştirici Seçenekleri'nde "OEM unlocking"i açıp <code>fastboot flashing unlock</code> ile <strong>bootloader unlock</strong> yapabilir. Bu kasıtlı bir tasarımdır — ama iki ağır bedeli vardır.</p>
-<p>Birincisi: kilidi açmak cihazın <strong>tüm kullanıcı verisini siler (wipe)</strong>. Bu bir güvenlik önlemidir — biri çalınan bir telefonun kilidini açıp verine erişemesin diye.</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · verified boot · ORANGE</div><p class="orig">The bootloader is unlocked and software integrity cannot be guaranteed. Any data stored on the device might be available to attackers.</p><p>İkincisi: kilit açık kaldığı sürece cihaz <strong>ORANGE</strong> durumuna düşer. Yazılım bütünlüğü (software integrity) artık garanti edilemez; bu durum attestation'da görünür ve gizlenemez.</p></div>
-<p>Önemli ayrım: kilidi açmak henüz root <em>vermez</em>; yalnızca cihazı değiştirmeye izin verir. Root ayrı bir adımdır.</p>
+<h3>3. Bootloader unlock: kapı, wipe ve boot state</h3>
+<p>Android açık bir ekosistem olduğu için meşru bir kapı sunar: sahip, Geliştirici Seçenekleri'nde "OEM unlocking"i açar (cihaz bunu <code>get_unlock_ability</code> ile denetler), sonra cihazı fastboot'a alıp <code>fastboot flashing unlock</code> çalıştırır. Bu kasıtlı bir tasarımdır — ama iki ağır bedeli vardır.</p>
+<p>Birincisi, en önemlisi: kilidi açmak cihazın <strong>tüm kullanıcı verisini siler (wipe)</strong>. Bu bir kaza değil, <em>kasıtlı bir savunmadır</em>. Kilit açmak doğrulamayı devre dışı bıraktığından, eğer silme olmasaydı fiziksel erişimi olan bir saldırgan çalınan bir telefonun kilidini açıp değiştirilmiş bir sistemle açarak kullanıcının verisine ulaşabilirdi. Zorunlu wipe, "kilit açma = veriye erişim" yolunu kapatır: kilidi açan veriyi kaybeder.</p>
+<div class="manpage src-docs"><div class="ref">source.android.com · verified boot · ORANGE</div><p class="orig">The bootloader is unlocked and software integrity cannot be guaranteed. Any data stored on the device might be available to attackers.</p><p>İkincisi: kilit açık kaldığı sürece doğrulanmış açılış durumu <strong>GREEN → ORANGE</strong>'a düşer ([[android-boot]]). Yazılım bütünlüğü artık garanti edilemez; bu durum <code>ro.boot.verifiedbootstate</code>'e yansır, donanım köküne bağlı imzalanır ve attestation'da görünür. Önemli ayrım: kilidi açmak henüz root <em>vermez</em>; yalnızca cihazı değiştirmeye izin verir. Root ayrı bir adımdır.</p></div>
 
-<h3>3. Systemless root: /system'e dokunmadan</h3>
-<p>Root'u elde etmenin modern yolu <strong>systemless root</strong>'tur (ör. Magisk): değişiklik <code>/system</code> partition'ına değil, <strong>boot image</strong>'a yapılır. Boot imajına küçük bir başlatma kodu eklenir; açılışta bir <code>su</code> daemon kurulur ve bir uygulama root isteyince kullanıcıya izin sorulur.</p>
-<p>Neden /system yerine boot? Çünkü <strong>/system dm-verity ile korunur</strong> (Modül 18): her blok bir hash tree ile doğrulanır, oraya yazılan tek bir bayt bile okuma anında yakalanır. Boot imajına yama bu blok-düzeyi denetimi atlar — ama boot imajı da Android Verified Boot (AVB) kapsamındadır, bu yüzden değişiklik yine de bütünlük zincirini kırar. systemless yaklaşım, izi en aza indirip bazı root-gizleme (ör. DenyList) tekniklerini mümkün kılar; ama donanım-destekli attestation'ı tam gizleyemez.</p>
-
-<h3>4. Bütünlük garantisiyle çatışma</h3>
-<p>Rooting'in kaçınılmaz sonucu, cihazın "ben kilitli ve bütünüm" diyememesidir. Android Verified Boot, açılışın her aşamasını bir sonraki için doğrulayan bir güven zinciri kurar:</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · verified boot</div><p class="orig">It establishes a full chain of trust, starting from a hardware-protected root of trust to the bootloader,</p><p>Zincir donanımdaki bir kökten başlar; her halka bir sonrakini imzayla doğrular. Bootloader unlock veya boot yaması bu zinciri kırar ve durum (GREEN → ORANGE) donanım köküne bağlı olarak imzalanır — yani yalan söylenemez.</p></div>
-<p>Bu yüzden <strong>Play Integrity</strong> ve banka/DRM uygulamaları, cihazın bütünlüğünü donanım-destekli kanıttan okuyup root'lu cihazda çalışmayı reddedebilir. Root gücü ile "güvenilir cihaz" rozetini aynı anda tutamazsın; bu kasıtlı bir takastır.</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · rollback protection</div><p class="orig">Rollback protection helps to prevent a possible exploit from becoming persistent</p><p>Verified Boot ayrıca <strong>rollback protection</strong> içerir: eski, zafiyetli bir sürüme geri dönüş engellenir — böylece yamalanmış bir açık tekrar açılıp kalıcı hale getirilemez.</p></div>
-
-<h3>5. Meşru root vs zafiyet-tabanlı root</h3>
-<p>İki yol aynı yetkiye (root) ulaşır ama taban taban farklıdır:</p>
+<h3>4. Neden /system'e yazamazsın: dm-verity, salt-okunur, AVB</h3>
+<p>Kilit açıldıktan sonra bile root'u elde etmenin "kaba" yolu — <code>/system</code>'e bir <code>su</code> ikilisi kopyalamak — artık çalışmaz. Üç savunma birden karşı çıkar:</p>
 <div class="deflist">
-<div><dt>meşru (OEM unlock)</dt><dd>Görünür ve rızalı. Cihaz sahibi kilidi bilerek açar; veri silinir, attestation ORANGE'a düşer. İzler açıkça bırakılır.</dd></div>
-<div><dt>zafiyet-tabanlı</dt><dd>Gizli ve izinsiz. Kilit açılmadan, bir kernel/bootloader vulnerability kötüye kullanılarak root alınır; amaç iz bırakmamak ve attestation'ı atlatmaktır. Asıl tehdit budur.</dd></div>
+<div><dt>salt-okunur (read-only)</dt><dd>Modern cihazlarda <code>/system</code> ve <code>/vendor</code> salt-okunur bağlanır; çoğu cihazda dynamic partition düzeni nedeniyle doğrudan yazmak zaten mümkün değildir ([[android-partitions]]).</dd></div>
+<div><dt>dm-verity</dt><dd><code>/system</code> bir Merkle hash tree ile korunur: her blok okunurken hash'i doğrulanır, oraya yazılan tek bir bayt bile bir sonraki okumada yakalanır ([[android-attestation]], Modül 18).</dd></div>
+<div><dt>AVB / vbmeta</dt><dd>Diyelim ki verity'yi kapattın; o zaman da vbmeta imzası tutmaz ve değişiklik açılışta Android Verified Boot tarafından reddedilir.</dd></div>
 </div>
-<p>Bu, Android ile iOS'un felsefe farkını da açıklar: Android <em>meşru</em> bir kilit açma kapısı sunar (açık ekosistem; bedeli attestation düşüşü), iOS sunmaz — bu yüzden oradaki her root bir jailbreak, yani bir zafiyet zinciridir (Ofansif Modül 9). Savunmacı için ders: root tespiti donanım-destekli attestation'a dayanmalı; <code>su</code> ikilisini aramak gibi kaba sinyaller kolayca atlatılır.</p>`
+<p>Sonuç: <code>/system</code>'e yapılan herhangi bir kalıcı değişiklik <em>bir sonraki açılışta</em> ya da ilk okumada ele verir. İşte bu yüzden modern root <strong>systemless</strong> (sistemsiz) olmak zorundadır — doğrulanmış bölümlere hiç dokunmadan.</p>
+
+<h3>5. Systemless root nasıl çalışır (Magisk, kavramsal)</h3>
+<p>Systemless root'un modern temsilcisi <strong>Magisk</strong>'tir. Fikir şudur: doğrulanmış salt-okunur bölümlere dokunma; onun yerine <strong>boot image'ın ramdisk'ine</strong> yama yap ve değişiklikleri çalışma anında <em>üstüne bindir</em>. Yamalanan hedef, cihaz ve Android sürümüne göre değişir:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">boot.img</span><span class="nm">boot header</span></div>
+  <div class="bitcell k"><span class="r">patch hedefi</span><span class="nm">ramdisk: /init</span></div>
+  <div class="bitcell sec wide"><span class="r">enjekte</span><span class="nm">magiskinit (ramdisk'e eklenir)</span></div>
+  <div class="bitcell wide"><span class="r">Android 13+</span><span class="nm">bazı cihazlarda hedef init_boot.img'tir</span></div>
+  <span class="legend">Magisk, boot (veya yeni cihazlarda init_boot) imajındaki ramdisk'e kendi <code>magiskinit</code>'ini ekler. <code>/system</code> ve <code>/vendor</code> el değmemiş kalır — dm-verity tetiklenmez. Tam hangi imajın (boot / init_boot / recovery) yamalandığı cihaza bağlıdır; belirsizlik.</span>
+</div>
+<p>Mekanizmanın iki ayağı vardır. (1) <strong>magiskinit</strong>: ramdisk içinde <code>PID 1</code> olarak ilk çalışan koddur; kendi kurulumunu yapar, gerekli dosya sistemlerini hazırlar, sonra asıl Android <code>init</code>'ine kontrolü devreder — yani açılış zincirinin en erken noktasına sızar ([[android-boot]]). (2) <strong>"magic mount" / overlay</strong>: Magisk, modüllerin getirdiği dosyaları (<code>/data/adb/modules</code> altında saklanır) bind-mount / overlay ile mevcut sistemin <em>üstüne</em> bindirir. Alttaki doğrulanmış bloklar hiç değişmez; görünen dosya sistemi değişmiş gibi davranır. Böylece kullanıcı sistem dosyalarını "değiştirebilir" ama dm-verity hiç tetiklenmez.</p>
+<div class="manpage src-docs"><div class="ref">Magisk belgeleri · systemless (kavramsal özet)</div><p>Magisk belgeleri, değişikliğin salt-okunur sistem bölümüne değil boot imajının ramdisk'ine yapıldığını ve modüllerin çalışma anında bind-mount katmanıyla uygulandığını anlatır; böylece bölümlerin kendisi değişmeden "systemless" bir değişiklik elde edilir. — Bu, kamuya açık Magisk belgelerinin Türkçe kavramsal özetidir; birebir alıntı değildir.</p></div>
+
+<h3>6. MagiskSU ve SELinux: root'u gerçekten kullanılır kılmak</h3>
+<p>Yamalı sistem açıldığında Magisk bir arka plan daemon'ı (<code>magiskd</code>) ve bir <code>su</code> arayüzü (<strong>MagiskSU</strong>) başlatır. Bir uygulama <code>su</code> çağırdığında Magisk bunu yakalar ve <strong>kullanıcıya izin sorar</strong> (per-app root-grant): her uygulama otomatik root almaz, kullanıcı tek tek onaylar. Bu, root'un yeni bir saldırı yüzeyi olduğunun kabulüdür — kapı artık var, ama bir bekçisi olsun diye.</p>
+<p>Ama başlık 1'de gördüğümüz gibi UID 0 tek başına yetmez: açılan su süreci hâlâ bir SELinux domain'inde olmalı ve o domain gerçekten root işi yapabilsin diye politikanın gevşetilmesi gerekir. Bu yüzden Magisk, SELinux politikasını da çalışma anında yamalar (kavramsal olarak <code>magiskpolicy</code> ile) ve root verilen sürecleri geniş izinli bir bağlama taşır. Ayrıca <strong>Zygisk</strong> (Magisk kodunu Zygote sürecinde çalıştırma) ve <strong>DenyList</strong> ile, seçili uygulamaların süreç ağacından root izlerini <em>söküp gizlemeye</em> çalışır.</p>
+<p class="note"><em>Belirsizlik:</em> Magisk'in kullandığı tam SELinux domain/bağlam adları, root sürecinin permissive mı yoksa dar-izinli bir domain'de mi koştuğu ve DenyList'in kapsamı Magisk sürümüne göre değişir; buradaki anlatım kavramsaldır.</p>
+
+<h3>7. Bütünlük yarışı: yazılım gizleme vs donanım köküne çarpmak</h3>
+<p>İşte modülün kalbi. Root'lu bir cihaz, kendini "kilitli ve bütün" gösteremez — ve bunu gizleme çabası bir kedi-fare yarışına döner. Oyunun iki tarafı:</p>
+<div class="deflist">
+<div><dt>yazılım gizleme (saldırgan/kullanıcı)</dt><dd>DenyList/Zygisk ile <code>su</code> ikilisini, Magisk paketlerini, property'leri maskele; zayıf sinyalleri atlat. Eski <strong>SafetyNet</strong>'in <code>basicIntegrity</code> gibi yazılım-seviyesi sinyalleri bir dönem bu şekilde atlatılabiliyordu.</dd></div>
+<div><dt>donanım-destekli attestation (savunma)</dt><dd><strong>Play Integrity</strong> (SafetyNet'in halefi), cihaz durumunu <code>verifiedBootState</code> ve <code>deviceLocked</code> gibi alanlardan okur — ve bu alanlar <em>güvenli dünyada</em> (TEE/StrongBox) donanım anahtarıyla imzalanır ([[android-attestation]], [[android-trustzone]]).</dd></div>
+</div>
+<p>Neden donanım nihayetinde kazanır? Çünkü custom bir çekirdek/boot yüklemek için <strong>bootloader kilidini açmak zorunludur</strong> ve bu, kaçınılmaz olarak <code>deviceLocked=false</code> / <code>verifiedBootState=Unverified</code> olarak attestation'a yansır. Bu değerleri imzalayan anahtar normal dünyaya hiç inmez; root yetkisi ne kadar geniş olursa olsun, normal dünyadaki hiçbir kod bu imzayı taklit edemez. Yazılım gizleme olsa olsa <em>zayıf</em>, yazılımla sorulan sinyalleri atlatır; <code>MEETS_STRONG_INTEGRITY</code> gibi donanım köküne dayanan bir kararı atlatamaz. Savunmanın ilkesi şudur: <strong>sorguyu, yazılımın asla yalan söyleyemeyeceği bir yere — donanım köküne — taşı.</strong> Bu yüzden sağlam root tespiti <code>su</code> ikilisini aramak gibi kaba sinyallere değil ([[offensive-jbdetect]]), donanım-destekli attestation'a dayanmalıdır.</p>
+<p class="note"><em>Belirsizlik:</em> Play Integrity / attestation yarışının güncel durumu hareketli bir hedeftir; hangi kararın ne ölçüde donanımla zorlandığı Google politikası, cihaz ve zamanla değişir. Burada verilen, mekanizmanın <i>yönüdür</i>, anlık durum tablosu değil.</p>
+
+<h3>8. Zafiyet-tabanlı root ve derinlemesine savunma</h3>
+<p>Meşru yol görünürdür; asıl tehdit, kilit hiç açılmadan bir <strong>çekirdek privilege-escalation</strong> açığıyla gizlice alınan root'tur — iOS jailbreak'inin Android karşılığı ([[offensive-jailbreak]], [[offensive-kernel-exploit]]). Bir kernel zafiyeti UID 0'a ulaşabilir; ama Android'in <strong>derinlemesine savunması (defense in depth)</strong> bunu "tek hatadan tam ele geçirmeye" giden düz bir yol olmaktan çıkarır:</p>
+<div class="deflist">
+<div><dt>SELinux hâlâ çevreler</dt><dd>UID 0 olmak SELinux domain'ini değiştirmez; saldırgan ayrıca politikayı da aşmalıdır. Bu yüzden birçok tarihsel "root" açığı, erişmek istediği aygıt düğümüne politika izin vermediği için ya durdu ya çok zorlaştı ([[android-selinux]]).</dd></div>
+<div><dt>seccomp syscall yüzeyini daraltır</dt><dd>Uygulama süreçlerinin çağırabileceği syscall kümesi kısıtlıdır; exploit'in ulaşabileceği çekirdek yüzeyi küçülür.</dd></div>
+<div><dt>verified boot kalıcılığı keser</dt><dd>Kilit açılmadığından değiştirilmiş bir imaj diske yazılıp açılışta doğrulanamaz; böyle bir root çoğu zaman <em>kalıcı değildir</em> (yeniden başlatınca kaybolur). Rollback protection da eski-ama-imzalı bir açığın geri yüklenmesini engeller.</dd></div>
+</div>
+<p>Yani bu modeldeki her katman, zafiyet-tabanlı root'u pahalı, kırılgan ve genellikle geçici kılmak için vardır. Android ile iOS'un felsefe farkı da buradan gelir: Android <em>meşru</em> bir kilit açma kapısı sunar (açık ekosistem, bedeli attestation düşüşü); iOS sunmaz, bu yüzden oradaki her root bir jailbreak, yani bir zafiyet zinciridir ([[offensive-jailbreak]]).</p>
+
+<h3>9. Güvenlik takası: güç mü, koruma mı?</h3>
+<p>Root'un özü bir takastır: cihazı tam sahiplenirsin, ama tam da seni koruyan savunmaları kapatırsın. Rooted bir cihaz daha büyük bir kötü amaçlı yazılım hedefidir — çünkü bir uygulamayı ele geçiren saldırgan artık "izin ver" denmiş bir su kapısına ya da gevşetilmiş bir SELinux politikasına ulaşabilir; sandbox'ın üstündeki sınır kalkmıştır. Bu yüzden banka, ödeme ve kurumsal uygulamalar rooted/kilit-açık cihazda çalışmayı reddeder: onlar için "güvenilir cihaz" rozeti, root gücüyle aynı anda tutulamayacak bir şeydir.</p>
+<p>Öte yandan root'un meşru ve değerli kullanımları vardır: <strong>geliştirme ve hata ayıklama</strong>, <strong>güvenlik araştırması</strong> (bu atlasın pek çok deneyi gibi), <strong>custom ROM</strong> ve eski cihazlara uzun ömür, gizlilik/kontrol (reklam-engelleme, debloat, güvenlik duvarı). Ders, yasak değil <em>bilinçli takas</em>'tır: root, sahibi olduğun cihazda neyi kazanıp neyi kaybettiğini bilerek yapılan bir seçimdir — ve tam da bu kayıpların listesi, Android'in güvenlik modelinin ne iş gördüğünün haritasıdır.</p>`
   },
   underHood: {
-    heading: 'Aşama aşama: ne değişir, güvenlik etkisi ne',
-    html: '<p class="prose">Rooting yolu bir dizi takastan (trade-off) ibarettir; her adım bir kapı açarken bir garantiyi düşürür:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Aşama</th><th>Ne değişir</th><th>Güvenlik etkisi</th></tr></thead><tbody>' +
-      '<tr><td><b>OEM unlock</b></td><td>Önyükleyici kilidi açılır, veri silinir</td><td>Doğrulanmış açılış garantisi kalkar; cihaz değiştirmeye açılır</td></tr>' +
-      '<tr><td><b>Boot yaması</b></td><td>boot.img\'a Magisk eklenir (systemless)</td><td>AVB artık yamalı boot\'u "bozuk" görür; /system korumalı kalır</td></tr>' +
-      '<tr><td><b>su daemon</b></td><td>Uygulamalar root isteyebilir</td><td>Sandbox üstü sınır kalkar; yeni ve güçlü bir saldırı yüzeyi</td></tr>' +
-      '<tr><td><b>Attestation</b></td><td>verifiedbootstate → orange</td><td>Play Integrity / banka / DRM uygulamaları reddedebilir</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Bu, bütünlük ve attestation modülünün (Modül 18) tersten okunuşudur: orada "cihaz nasıl kendini kanıtlar" vardı; burada o kanıtın bilinçli olarak nasıl geçersizleştiğini görüyoruz. Meşru root bu izleri açıkça bırakır. <strong>Zafiyet-tabanlı (saldırgan) root</strong> ise kilidi açmadan, bir çekirdek zafiyetiyle gizlice root almayı ve bu izleri bırakmamayı hedefler — ki asıl tehdit ve iOS jailbreak (Ofansif Modül 9) ile birebir örtüşen taraf budur.</p>' +
-      '<p class="prose">Android ile iOS\'un felsefe farkı: Android <em>meşru</em> bir kilit açma kapısı sunar (açık ekosistem, bedeli attestation düşüşü); iOS böyle bir kapı sunmaz, bu yüzden oradaki her root bir jailbreak, yani bir zafiyet zinciridir.</p>'
+    heading: 'Kaputun altında: boot imajı yamasından su kapısına',
+    html: `<p class="prose">Systemless root'un izlediği zinciri, kullanıcının rızalı adımından (boot imajını yamalamak) açılıştaki <code>magiskinit</code>'e, oradan overlay'e ve nihayet <code>su</code> kapısına kadar takip edelim. Her halkanın <em>hangi savunmaya çarptığını</em> işaretliyoruz. Adımlar kavramsaldır; cihaza özgü komut ya da araç verilmez.</p>
+<ol class="chain">
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">OEM unlock (sahip · rızalı)</span><span class="where">fastboot · /data silinir</span><p>Kullanıcı Geliştirici Seçenekleri'nden OEM unlock'u açar ve kilidi açar. Tüm kullanıcı verisi <strong>silinir</strong> (anti-theft savunması), boot state GREEN → ORANGE olur. Henüz root yok — yalnızca cihaz değiştirmeye açıldı. Ayrıntı: [[android-boot]].</p></div></li>
+<li class="boundary"><div>doğrulama gevşedi · locked → unlocked</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">boot.img yamalanır (magiskinit enjekte)</span><span class="where">ramdisk · systemless</span><p>Stok boot (veya yeni cihazlarda init_boot) imajı çıkarılır; Magisk ramdisk'teki <code>/init</code> akışına kendi <code>magiskinit</code>'ini ekler ve imaj geri yazılır. <code>/system</code>'e hiç dokunulmaz — çünkü orası dm-verity ile korunur ([[android-partitions]], [[android-attestation]]).</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Açılış: yamalı boot yüklenir</span><span class="where">AVB · verifiedbootstate=orange</span><p>Kilit açık olduğu için bootloader yamalı imajı kabul eder. Kilitli olsaydı Android Verified Boot imza uyuşmazlığından reddederdi. Değişiklik yine de bütünlük zincirini kırar ve durum donanım köküne bağlı imzalanır — gizlenemez.</p></div></li>
+<li class="boundary"><div>çekirdek → ramdisk · ilk kullanıcı-alanı süreci</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">magiskinit (PID 1)</span><span class="where">ramdisk · en erken kod</span><p>Ramdisk içinde ilk çalışan koddur; kendi ortamını hazırlar, Magisk dosyalarını kurar, sonra asıl Android <code>init</code>'ine kontrolü devreder. Açılış zincirinin en erken noktasına sızmış olur ([[android-boot]]).</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">magic mount / overlay</span><span class="where">/data/adb/modules → bind-mount</span><p>Magisk modüllerinin getirdiği dosyalar, çalışan sistemin <em>üstüne</em> bind-mount/overlay ile bindirilir. Alttaki doğrulanmış bloklar değişmez; dm-verity tetiklenmez. "Değiştirilmiş sistem" görünür ama fiziksel bölüm el değmemiştir.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">magiskd + MagiskSU + magiskpolicy</span><span class="where">su daemon · SELinux yaması</span><p>Arka plan daemon'ı <code>su</code> isteklerini yönetir; bir uygulama su çağırınca kullanıcıya <strong>izin sorulur</strong> (per-app grant). UID 0 tek başına yetmediği için SELinux politikası da gevşetilir, böylece root gerçekten iş yapabilir ([[android-selinux]]).</p></div></li>
+<li class="boundary"><div>root hazır · ama iz donanım kökünde</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">attestation: deviceLocked=false</span><span class="where">TEE/StrongBox · imzalı</span><p>Sonuç Play Integrity'ye yansır: <code>verifiedBootState=Unverified</code>, <code>deviceLocked=false</code>. Değerler güvenli dünyada imzalandığından normal dünyadaki root bunları taklit edemez; banka/DRM reddedebilir ([[android-attestation]], [[android-trustzone]]).</p></div></li>
+</ol>
+<p class="prose" style="margin-top:14px">Dikkat: bu, bütünlük ve attestation modülünün (Modül 18) tersten okunuşudur — orada "cihaz kendini nasıl kanıtlar" vardı; burada o kanıtın bilinçli olarak nasıl geçersizleştiğini görüyoruz. Meşru root bu izleri <em>açıkça</em> bırakır. <strong>Zafiyet-tabanlı root</strong> ise kilidi hiç açmadan, bir çekirdek açığıyla gizlice root almayı ve iz bırakmamayı hedefler; ama SELinux, seccomp ve verified boot onu pahalı ve çoğu zaman geçici kılar ([[offensive-kernel-exploit]]). Asıl tehdit ve iOS jailbreak ile örtüşen taraf budur ([[offensive-jailbreak]]).</p>`
   },
   tryIt: {
+    heading: 'Kendin dene (kavramsal · yalnızca kendi cihazında)',
     items: [
-      { h3: '1. Kilit ve açılış durumunu oku', p: 'Bu özellikler cihazın tehdit-modeli duruşunu söyler. Yalnızca kendi cihazında; root gerektirmez.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell getprop ro.boot.flash.locked; adb shell getprop ro.boot.verifiedbootstate', pre: '<span class="c">$</span> adb shell getprop ro.boot.flash.locked\n1   <span class="c"># 1 = kilitli, 0 = açık</span>\n<span class="c">$</span> adb shell getprop ro.boot.verifiedbootstate\ngreen   <span class="c"># green / yellow / orange</span>' }] },
-      { h3: '2. Bir uygulama root\'u nasıl tespit eder', p: 'Uygulamalar genelde su ikilisini, Magisk izlerini ya da Play Integrity sonucunu arar. Savunmacı bakış: bu sinyaller donanım-destekli oldukça güvenilirdir.',
-        shells: [{ label: 'kavramsal', copy: 'which su', pre: '<span class="c"># kaba sinyal (kolay atlatılır):</span>\n<span class="c">$</span> which su        <span class="c"># /system/bin/su bulunursa şüpheli</span>\n<span class="c"># güçlü sinyal (atlatması zor):</span>\n<span class="c"># Play Integrity → MEETS_DEVICE_INTEGRITY döner mi?</span>' }] }
+      { h3: '1. Kilit ve açılış durumunu oku (deney · cihaz)', p: 'Bu property\'ler cihazın tehdit-modeli duruşunu söyler: kilitli mi, doğrulama rengi ne. Salt-okuma; root gerektirmez. Yalnızca kendi cihazında. Çıktı temsilî.',
+        shells: [{ label: 'adb · cihaz (temsilî çıktı)', copy: 'adb shell getprop ro.boot.flash.locked; adb shell getprop ro.boot.verifiedbootstate', pre: '<span class="c">$</span> adb shell getprop ro.boot.flash.locked\n1   <span class="c"># 1 = LOCKED (kilitli), 0 = UNLOCKED (açık)</span>\n<span class="c">$</span> adb shell getprop ro.boot.verifiedbootstate\ngreen   <span class="c"># green = tam güven · orange = kilit açık</span>' }] },
+      { h3: '2. Normal UID vs su kavramı (deney · cihaz)', p: 'Normal bir kabuk süreci UID 0 değildir ve dar bir SELinux domain\'indedir. "su" kavramı tam da bu sınırı kaldırmaktır — UID 0 + geniş yetki. Rooted olmayan bir cihazda su yoktur; aşağısı kavramsal karşılaştırmadır.',
+        shells: [{ label: 'adb · cihaz + kavramsal', copy: 'adb shell id', pre: '<span class="c">$</span> adb shell id        <span class="c"># normal (rooted değil)</span>\nuid=2000(shell) gid=2000(shell) ... context=u:r:<span class="y">shell</span>:s0\n<span class="c"># rooted bir cihazda "su" sonrası KAVRAMSAL olarak:</span>\n<span class="c"># uid=0(root) gid=0(root) ... context=u:r:... (geniş izinli)</span>\n<span class="c"># tek başına uid=0 yetmez; SELinux domain\'i de aşılmalı (deepDive 1)</span>' }] },
+      { h3: '3. Root tespiti: kaba sinyal vs donanım (kavramsal)', p: 'Uygulamalar genelde su ikilisini, Magisk izlerini ya da Play Integrity sonucunu arar. Savunmacı bakış: su aramak kolay atlatılır, donanım-destekli attestation ise atlatması zordur. Atlatma/tespit tarafı: [[offensive-jbdetect]].',
+        shells: [{ label: 'kavramsal (çalıştırılabilir değil)', copy: 'which su', pre: '<span class="c"># kaba sinyal (yazılımla kolay gizlenir):</span>\n<span class="c">$</span> which su        <span class="c"># /system/bin/su bulunursa şüpheli</span>\n<span class="c"># güçlü sinyal (donanım köküne bağlı, atlatması zor):</span>\n<span class="c"># Play Integrity → MEETS_STRONG_INTEGRITY döner mi?</span>\n<span class="c"># deviceLocked / verifiedBootState TEE\'de imzalı → taklit edilemez</span>' }] },
+      { h3: '4. Neden /system\'e yazılamıyor (deney · cihaz)', p: 'Systemless root\'un zorunlu olmasının sebebini gör: /system salt-okunur bağlıdır ve dm-verity "enforcing" modundadır. Bir bayt değişse okuma anında yakalanır. Salt-okuma deneyi; çıktı temsilî.',
+        shells: [{ label: 'adb · cihaz (temsilî çıktı)', copy: 'adb shell getprop ro.boot.veritymode; adb shell mount | grep -E " /system | /system_ext "', pre: '<span class="c">$</span> adb shell getprop ro.boot.veritymode\n<span class="y">enforcing</span>   <span class="c"># dm-verity ihlalinde zorlama → /system kurcalanamaz</span>\n<span class="c">$</span> adb shell mount | grep /system\n... /system ... <span class="y">ro</span>,... <span class="c"># ro = read-only: doğrudan yazılamaz</span>\n<span class="c"># bu yüzden modern root boot imajına yama yapar, /system\'e değil</span>' }] }
     ]
   },
   quiz: {
@@ -171,15 +234,20 @@ var MODULE = {
       { q: 'Magisk neden /system yerine boot imajına yama yapar (systemless)?', opts: ['Daha hızlı olduğu için', '/system dm-verity ile korunduğu ve değişiklik anında yakalanacağı için', 'Zorunlu olduğu için'], answer: '/system dm-verity ile korunduğu ve değişiklik anında yakalanacağı için',
         ok: 'Doğru. /system dm-verity karma ağacıyla korunur; ona dokunmak her okumada yakalanır. boot\'a yama bu denetimi atlamanın yoludur (ama boot da AVB kapsamındadır).', no: 'İpucu: Modül 18\'deki dm-verity /system\'i nasıl koruyordu?' },
       { q: 'Meşru (OEM unlock) root ile zafiyet-tabanlı root arasındaki temel fark nedir?', opts: ['Hız', 'Biri görünür ve rızalı, diğeri gizli ve izinsizdir', 'Hiçbir fark yok'], answer: 'Biri görünür ve rızalı, diğeri gizli ve izinsizdir',
-        ok: 'Doğru. İkisi de aynı yetkiye ulaşır; ama meşru yol izleri açıkça bırakır (attestation düşer), saldırgan yolu bir zafiyetle gizlice girip iz bırakmamaya çalışır. Asıl tehdit ikincisidir.', no: 'İpucu: ikisi de root verir. Fark yetkide değil, görünürlük ve rızadadır.' }
+        ok: 'Doğru. İkisi de aynı yetkiye ulaşır; ama meşru yol izleri açıkça bırakır (attestation düşer), saldırgan yolu bir zafiyetle gizlice girip iz bırakmamaya çalışır. Asıl tehdit ikincisidir.', no: 'İpucu: ikisi de root verir. Fark yetkide değil, görünürlük ve rızadadır.' },
+      { q: 'Bir çekirdek açığıyla UID 0 elde eden saldırgan neden hâlâ serbest değildir?', opts: ['UID 0 zaten her şeyi yapar, serbesttir', 'SELinux domain\'i, seccomp ve verified boot onu hâlâ sınırlar (derinlemesine savunma)', 'Çekirdek açıkları UID 0 vermez'], answer: 'SELinux domain\'i, seccomp ve verified boot onu hâlâ sınırlar (derinlemesine savunma)',
+        ok: 'Doğru. UID 0 olmak SELinux domain\'ini değiştirmez; saldırgan politikayı da aşmalı, seccomp\'un daralttığı yüzeyle uğraşmalı ve kilit açılmadığı için kalıcı olamamalıdır. Katmanlar root\'u pahalı ve geçici kılar.', no: 'İpucu: tam root UID 0\'dan fazlasıdır; hangi katmanlar hâlâ devrededir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 20', title: 'HAL ve Treble', desc: 'Donanım soyutlama katmanı ve vendor/sistem ayrımı: Android güncellemeleri neden hızlandı?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt III, Bölüm 6-7' },
-    { href: 'https://topjohnwu.github.io/Magisk/', text: 'Magisk belgeleri', note: 'systemless root' },
-    { href: 'https://source.android.com/docs/security/features/verifiedboot', text: 'AOSP — Verified Boot' },
-    { href: 'https://developer.android.com/google/play/integrity', text: 'Play Integrity API' }
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'güvenlik / açılış (paraphrase)' },
+    { href: 'https://topjohnwu.github.io/Magisk/', text: 'Magisk belgeleri', note: 'systemless root, boot patch' },
+    { href: 'https://github.com/topjohnwu/Magisk', text: 'topjohnwu/Magisk (kaynak)', note: 'magiskinit, magic mount, Zygisk/DenyList' },
+    { href: 'https://source.android.com/docs/security/features/verifiedboot', text: 'AOSP — Verified Boot', note: 'boot state / root of trust' },
+    { href: 'https://source.android.com/docs/security/features/verifiedboot/boot-flow', text: 'AOSP — Verified Boot: boot flow', note: 'ORANGE / kilit durumu' },
+    { href: 'https://source.android.com/docs/core/architecture/bootloader/locking_unlocking', text: 'AOSP — Bootloader locking/unlocking', note: 'OEM unlock, userdata wipe' },
+    { href: 'https://developer.android.com/google/play/integrity', text: 'Play Integrity API', note: 'device verdict / donanım bütünlük' }
   ],
   pageTitle: 'Rooting ve Tehdit Modeli'
 };

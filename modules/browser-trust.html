@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Web güven modeli: SOP, CORS, CSP</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.origin { display: grid; gap: 7px; margin-top: 4px; }
+.origin .o { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; font-family: var(--f-mono); font-size: 12px; display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.origin .o .url { color: var(--ink); }
+.origin .o .verdict { font-size: 11px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line); }
+.origin .o .verdict.same { color: var(--track); border-color: var(--track); background: var(--track-soft); }
+.origin .o .verdict.cross { color: var(--muted); }
+.decision { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--muted); }
+.decision b { color: var(--track); }
+/* origin üçlüsü / başlık alanları şeridi (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'browser',
+  crumbs: 'tarayıcı › güven modeli › modül 2',
+  eyebrow: 'Modül 2 · Tarayıcı güvenliği',
+  titleHTML: 'Web güven modeli: same-origin policy, CORS ve CSP',
+  lede: 'Web\'in güvenliği tek bir kurala dayanır: bir sitenin kodu, başka bir sitenin verisini öylece okuyamaz. Bu kurala same-origin policy denir. Bu modül SOP\'un ne olduğunu, CORS\'un onu nasıl kontrollü biçimde gevşettiğini ve CSP\'nin saldırı yüzeyini nasıl daralttığını gösterir.',
+  meta: ['~28 dk', 'ön koşul: HTTP ve tarayıcı mimarisi', 'kapsam: origin · SOP · CORS · çerez · CSP', 'derinlik: spec + docs + deney'],
+  intuition: {
+    paras: [
+      'Aynı tarayıcıda hem bankanızın sitesi hem de rastgele bir forum açık olabilir. Forumdaki JavaScript\'in, bankanızın sekmesindeki bakiyeyi okuyabilmesi felaket olurdu. <b>Same-origin policy (SOP)</b> tam bunu engeller: bir sayfanın scriptleri yalnızca kendi <b>origin</b>\'inin (şema + host + port üçlüsü) verisine erişebilir. Origin eşleşmiyorsa okuma reddedilir. SOP, web\'in temel izolasyon sınırıdır.',
+      'Ama gerçek uygulamalar çoğu zaman meşru biçimde başka origin\'lerle konuşmak ister (API\'ler, CDN\'ler). <b>CORS</b> bu ihtiyacı güvenli karşılar: sunucu, hangi origin\'lerin yanıtını okuyabileceğini özel başlıklarla (<code>Access-Control-Allow-Origin</code>) açıkça beyan eder. İzin yoksa tarayıcı yanıtı scriptten saklar. <b>CSP</b> ise ayrı bir kattır: sayfanın hangi kaynaklardan script/stil/çerçeve yükleyebileceğini kısıtlayarak, bir XSS açığı bulunsa bile saldırganın işini zorlaştırır.'
+    ],
+    ideas: [
+      { b: 'Origin = şema + host + port', span: 'https://a.com ile http://a.com farklı origin; https://a.com ile https://a.com:8443 de farklı. Üçü de eşleşmeli.' },
+      { b: 'SOP okumayı kısar, göndermeyi değil', span: 'Bir form cross-origin POST edebilir (bu yüzden CSRF vardır); ama yanıtı script okuyamaz. Ayrım kritiktir.' },
+      { b: 'CORS = sunucunun rızası', span: 'Gevşetmeye sunucu karar verir, tarayıcı zorlar. Yanlış yapılandırılmış CORS (\"*\" + kimlik bilgisi) bir açıktır.' }
+    ]
+  },
+  lab: {
+    heading: 'Erişim kararını adımla',
+    intro: '<code>https://app.com</code> üzerindeki bir script farklı hedeflere <code>fetch()</code> yapıyor. Her adımda tarayıcının SOP/CORS kararını ve nedenini izle.',
+    codeLabel: 'fetch kararları',
+    cmd: 'origin: https://app.com',
+    foot: 'Basitleştirilmiş model. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// sayfa origin\'i: https://app.com</span>' },
+      { t: 'fetch("https://app.com/data")      <span class="c">// aynı origin</span>' },
+      { t: 'fetch("https://api.app.com/v1")     <span class="c">// farklı host</span>' },
+      { t: '<span class="c">// api yanıtı: ACAO: https://app.com</span>' },
+      { t: 'fetch("https://evil.com/steal")     <span class="c">// farklı origin</span>' },
+      { t: '<span class="c">// evil yanıtı: ACAO başlığı yok</span>' },
+      { t: 'fetch("http://app.com/x")           <span class="c">// farklı şema</span>' }
+    ],
+    steps: [
+      { pc: [1], title: 'Aynı origin: serbest', target: 'https://app.com/data', verdict: 'same',
+        text: 'Şema (https), host (app.com) ve port aynı. SOP\'a göre bu <b>same-origin</b>\'dur; script yanıtı kısıtlama olmadan okuyabilir.',
+        term: ['origin eşleşti → oku: serbest'] },
+      { pc: [2,3], title: 'Farklı host + CORS izni', target: 'https://api.app.com/v1', verdict: 'cors-ok',
+        text: '<code>api.app.com</code> farklı bir host, yani cross-origin. Ancak sunucu yanıtında <code>Access-Control-Allow-Origin: https://app.com</code> gönderdi. Tarayıcı bu rızayı görüp scriptin yanıtı okumasına <b>izin verir</b>.',
+        term: ['cross-origin + ACAO eşleşti', '→ CORS izni: oku serbest'] },
+      { pc: [4,5], title: 'Farklı origin, izin yok: engel', target: 'https://evil.com/steal', verdict: 'cross',
+        text: '<code>evil.com</code> cross-origin ve yanıtında CORS başlığı yok. İstek gidebilir ama tarayıcı yanıtı <b>scriptten saklar</b> — JS gövdeyi okuyamaz. Veri sızıntısı engellenir.',
+        term: ['cross-origin, ACAO yok', '→ yanıt scriptten gizli'] },
+      { pc: [6,7], title: 'Şema farkı da origin\'i bozar', target: 'http://app.com/x', verdict: 'cross',
+        text: '<code>http</code> ile <code>https</code> farklı şemalardır; host aynı olsa bile bunlar <b>farklı origin</b>\'dir. SOP burada da okumayı reddeder. Bu, karışık içerik (mixed content) saldırılarını da zorlaştırır.',
+        term: ['http ≠ https → farklı origin', '→ oku: reddedildi'] }
+    ],
+    render: function (s, el, u) {
+      var vmap = {
+        'same': { c: 'same', t: 'same-origin · oku OK' },
+        'cors-ok': { c: 'same', t: 'CORS izinli · oku OK' },
+        'cross': { c: 'cross', t: 'cross-origin · oku ENGEL' }
+      };
+      var v = vmap[s.verdict] || vmap.cross;
+      var html = '<div class="origin">' +
+        '<div class="o"><span class="url">sayfa: https://app.com</span><span class="verdict same">origin</span></div>' +
+        '<div class="o"><span class="url">' + u.esc(s.target || '—') + '</span><span class="verdict ' + v.c + '">' + v.t + '</span></div>' +
+        '</div>';
+      var why = '';
+      if (s.verdict === 'same') why = '<b>aynı origin</b>: şema+host+port birebir eşleşti.';
+      else if (s.verdict === 'cors-ok') why = '<b>CORS</b>: sunucu Access-Control-Allow-Origin ile rıza verdi.';
+      else why = '<b>reddedildi</b>: cross-origin ve sunucu rızası (CORS) yok.';
+      el.innerHTML = html + '<div class="decision">' + why + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: origin, rıza ve katmanlı savunma',
+    html: `<p class="lead">Lab'daki okuma kararı hikâyenin iskeleti; asıl ayrıntı origin'in nasıl tanımlandığında, SOP'un neyi serbest bıraktığında (ve bunun CSRF'i nasıl doğurduğunda), CORS'un rızayı hangi başlıklarla pazarlık ettiğinde, çerez-SameSite-CSP katmanlarının birbirini nasıl tamamladığında ve Spectre sonrası izolasyonda saklı. Bu bölüm o katmanı WHATWG/W3C standartları ve MDN dokümanları seviyesinde açar; tanımlar Türkçe özetlenmiştir.</p>
+
+<h3>1. Origin: web'in güven birimi</h3>
+<p>Web'de güvenin birimi sunucu ya da alan adı değil, <strong>origin</strong>'dir: şema (scheme), host ve port üçlüsü. İki kaynak ancak bu üçü birebir aynıysa same-origin sayılır. Yol (path), sorgu (query) ve fragment origin'e dahil <em>değildir</em> — yani <code>https://a.com/x</code> ile <code>https://a.com/y</code> aynı origin'dir.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">şema (scheme)</span><span class="nm">https</span></div>
+  <div class="bitcell k"><span class="r">host</span><span class="nm">app.example.com</span></div>
+  <div class="bitcell k"><span class="r">port</span><span class="nm">443</span></div>
+  <div class="bitcell"><span class="r">yol / sorgu</span><span class="nm">dahil değil</span></div>
+  <span class="legend">Üçü birden eşleşirse same-origin; biri bile farklıysa cross-origin. https varsayılan portu 443, http için 80'dir.</span>
+</div>
+<p>Dikkat edilmesi gereken bir incelik: <strong>origin</strong> ile <strong>site</strong> farklı granülerliklerdir. "Site" kaydedilebilir alan adıdır (eTLD+1, ör. <code>example.com</code>); <code>a.example.com</code> ile <code>b.example.com</code> farklı <em>origin</em> ama aynı <em>site</em>'tir. Bu ayrım kritiktir: CORS origin düzeyinde çalışır, SameSite çerezleri ise site düzeyinde. Ayrıca sandbox'lı iframe, <code>data:</code> URL'leri ve <code>file:</code> kaynakları çoğu zaman <strong>opak (opaque) origin</strong> taşır — origin'leri "null"dur ve hiçbir şeyle eşleşmez.</p>
+<div class="manpage src-spec"><div class="ref">RFC 6454 · The Web Origin Concept — §3-4</div><p>İki URI, ancak ve ancak şema, host ve port bileşenleri aynıysa aynı origin'e aittir. Belge, origin'i güven sınırı olarak tanımlar ve bazı kaynaklara (ör. sandbox'lı içerik) hiçbir origin ile eşleşmeyen, küresel olarak benzersiz bir "opaque" origin atanabileceğini belirtir. Origin karşılaştırması tam eşleşmedir; alt alan adları otomatik olarak güvenilmez.</p></div>
+
+<h3>2. SOP neyi kısar, neyi serbest bırakır — ve CSRF neden buradan doğar</h3>
+<p>Same-origin policy bir "her şey yasak" kuralı değil, hedefli bir <em>okuma</em> kısıtıdır. Asıl kafa karıştıran — ve pek çok açığın kökü olan — nokta, nelerin serbest bırakıldığıdır:</p>
+<div class="deflist">
+<div><dt>Serbest: gönderme (write)</dt><dd>Bir form ya da <code>&lt;img&gt;</code> cross-origin istek <em>gönderebilir</em> ve tarayıcı o origin'e ait çerezleri de ekler. Yanıt okunamaz ama istek sunucuya ulaşıp bir yan etki yaratabilir — <strong>CSRF</strong>'in (cross-site request forgery) temeli tam olarak budur.</dd></div>
+<div><dt>Serbest: gömme (embed)</dt><dd>Script, resim, stil, font, iframe cross-origin yüklenebilir. Web'in bileştirilebilirliği (mashup, CDN) bu izne dayanır; ama gömülen içeriğin programatik içeriğine erişim kısıtlıdır (ör. cross-origin bir <code>&lt;img&gt;</code>'in pikselleri bir canvas üzerinden okunamaz — "tainted canvas").</dd></div>
+<div><dt>Serbest: üst düzey gezinme (navigation)</dt><dd>Bir sayfa başka origin'e yönlendirebilir / link verebilir. <code>window.opener</code> ilişkisi ise bir sızıntı yüzeyidir (bkz. COOP).</dd></div>
+<div><dt>Kısıtlı: okuma (read)</dt><dd>Başka origin'in yanıt gövdesini, DOM'unu, <code>localStorage</code>'ını veya çerezini JS ile okumak — SOP'un asıl engellediği budur.</dd></div>
+</div>
+<p>Bu asimetri bilinçli bir tasarımdır: web, farklı kaynakların birbirini gömebildiği için işler. Ama "yazmaya izin var, okumaya yok" kuralı, kurbanın oturumunu kullanan sahte istekleri (CSRF) mümkün kılar. Çözüm SOP'u sıkmak değil, isteğin kaynağını doğrulamaktır: SameSite çerezleri, CSRF token'ları ve <code>Origin</code>/<code>Referer</code> başlığı denetimi.</p>
+<div class="manpage src-docs"><div class="ref">MDN · Same-origin policy</div><p>SOP, bir origin'den yüklenen belgenin ya da scriptin başka bir origin'in kaynağıyla nasıl etkileşebileceğini kısıtlar; temel amaç potansiyel olarak kötü niyetli belgeleri yalıtmaktır. Cross-origin <em>yazma</em> (bağlantı, yönlendirme, form gönderimi) genellikle serbest; cross-origin <em>gömme</em> genellikle serbest; cross-origin <em>okuma</em> ise tipik olarak engellidir — CORS bu okuma kısıtını denetimli biçimde gevşetmenin yoludur.</p></div>
+
+<h3>3. document.domain: terk edilen kaçış kapısı</h3>
+<p>Tarihsel olarak, aynı üst alan adını paylaşan iki sayfa (<code>a.example.com</code> ve <code>b.example.com</code>) ikisi de <code>document.domain = "example.com"</code> yazarak birbirini same-origin sayabiliyordu. Bu kolaylık tehlikelidir: tek bir alt alanın ele geçirilmesi, aynı üst alana açılmış tüm sayfaları riske atar. Bu yüzden mekanizma artık <strong>kullanımdan kaldırılmıştır (deprecated)</strong>; cross-origin izolasyon (COOP/COEP) açıkken tümüyle devre dışıdır ve tarayıcılar varsayılan davranışı kapatmaya yönelmiştir. Modern eşdeğeri, denetimli mesajlaşma için <code>postMessage</code>'dır.</p>
+
+<h3>4. CORS: SOP'u güvenle gevşetmek</h3>
+<p>Gerçek uygulamalar meşru biçimde başka origin'lerle konuşur (API, CDN). CORS (cross-origin resource sharing), okuma kısıtını <em>sunucunun rızasıyla</em> gevşetir. İki tür istek vardır:</p>
+<div class="deflist">
+<div><dt>Basit (simple) istek</dt><dd>Metot GET/HEAD/POST; yalnızca güvenli-listedeki başlıklar (Accept, Accept-Language, Content-Language, Content-Type) ve Content-Type şu üçünden biri: <code>application/x-www-form-urlencoded</code>, <code>multipart/form-data</code>, <code>text/plain</code>. Bunlar önceden sorulmadan gönderilir; tarayıcı yalnızca yanıttaki ACAO'ya bakıp okumaya izin verir ya da vermez.</dd></div>
+<div><dt>Preflight'lı istek</dt><dd>Özel başlık, <code>application/json</code> gibi bir Content-Type veya PUT/DELETE/PATCH gibi bir metot varsa tarayıcı önce bir <strong>OPTIONS preflight</strong> gönderir: <code>Access-Control-Request-Method</code> ve <code>Access-Control-Request-Headers</code> ile "şunu yapabilir miyim?" diye sorar. Sunucu izni verirse asıl istek gider.</dd></div>
+</div>
+<p>Sunucunun yanıttaki rıza başlıkları:</p>
+<div class="deflist">
+<div><dt>Access-Control-Allow-Origin (ACAO)</dt><dd>Yanıtı okuyabilecek origin. Tam origin değeri ya da joker <code>*</code>. Kimlik bilgili isteklerde <code>*</code> yasaktır.</dd></div>
+<div><dt>Access-Control-Allow-Credentials</dt><dd><code>true</code> ise tarayıcı çerez/kimlik içeren isteğin yanıtını scripte açar. Bununla birlikte ACAO somut bir origin olmak <em>zorundadır</em>.</dd></div>
+<div><dt>Access-Control-Allow-Methods / -Headers</dt><dd>Preflight yanıtında izin verilen metotları ve özel başlıkları beyan eder.</dd></div>
+<div><dt>Access-Control-Max-Age</dt><dd>Preflight sonucunun kaç saniye önbelleğe alınacağı — her istekten önce OPTIONS tekrarını önler.</dd></div>
+<div><dt>Access-Control-Expose-Headers</dt><dd>Varsayılan olarak scripte yalnızca birkaç "güvenli" yanıt başlığı görünür; bununla ek başlıklar açılır.</dd></div>
+</div>
+<p>Neden <code>Access-Control-Allow-Origin: *</code> ile <code>Access-Control-Allow-Credentials: true</code> birlikte yasak? Çünkü bu kombinasyon, <em>herhangi</em> bir sitenin, kurbanın çerezleriyle kimlik doğrulanmış yanıtı okumasına izin verirdi — CORS'un tüm amacını tersine çevirir. Spec bu yüzden joker + kimlik bilgisini birlikte reddeder; sunucu, güvendiği origin'i somut olarak yansıtmak zorundadır.</p>
+<div class="manpage src-docs"><div class="ref">WHATWG · Fetch — CORS protocol</div><p>CORS, cross-origin bir isteğin yanıtının scripte açılıp açılmayacağını sunucunun denetlemesini sağlar. Basit olmayan istekler önce bir preflight OPTIONS isteğiyle sorulur; sunucu izin verilen origin, metot ve başlıkları beyan eder. Kimlik bilgili (credentialed) isteklerde joker <code>*</code> kullanılamaz — origin açıkça yansıtılmalı ve <code>Access-Control-Allow-Credentials</code> ayrıca verilmelidir. Bu kısıt, "herkese açık + çerezli" yanlış yapılandırmasını önlemek içindir.</p></div>
+
+<h3>5. Çerezler ve SameSite: CSRF'in panzehiri</h3>
+<p>SOP cross-origin <em>yazmaya</em> izin verdiği ve tarayıcı bu isteklere çerezleri otomatik eklediği için, çerezin ne zaman gönderileceğini kısıtlamak CSRF'e karşı en doğrudan savunmadır. Bunu <code>Set-Cookie</code> üzerindeki nitelikler yapar:</p>
+<div class="deflist">
+<div><dt>SameSite=Strict</dt><dd>Çerez yalnızca aynı siteden gelen isteklerde gönderilir; başka bir siteden gelen her istekte (üst düzey gezinme dahil) atlanır. En sıkı, ama kullanıcı bir dış linkle gelince oturum "düşmüş" görünebilir.</dd></div>
+<div><dt>SameSite=Lax</dt><dd>Modern tarayıcılarda varsayılan. Çerez, güvenli metotlu (GET) <em>üst düzey gezinmelerde</em> gönderilir; ama cross-site alt-kaynak isteklerinde ve cross-site POST'larda gönderilmez. CSRF'in klasik "gizli form POST" vektörünü büyük ölçüde keser.</dd></div>
+<div><dt>SameSite=None</dt><dd>Çerez tüm cross-site isteklerde gönderilir (üçüncü taraf bağlamı). Yalnızca <code>Secure</code> ile birlikte kabul edilir.</dd></div>
+<div><dt>Secure</dt><dd>Çerez yalnızca HTTPS üzerinden gönderilir — düz HTTP'de ağdan sızmaz.</dd></div>
+<div><dt>HttpOnly</dt><dd>Çerez <code>document.cookie</code> ile JS'ten okunamaz. Bir XSS açığı olsa bile oturum çerezinin çalınmasını zorlaştırır (bkz. [[browser-xss]]).</dd></div>
+<div><dt>__Host- / __Secure- önekleri</dt><dd><code>__Host-</code> öneki çerezi Secure + Path=/ + Domain'siz olmaya zorlar (alt alan adları yazamaz); <code>__Secure-</code> öneki Secure şartı koyar. Çerez sabitleme (fixation) ve alt alan ele geçirmesine karşı sertleştirme.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">MDN · Set-Cookie — SameSite</div><p>SameSite niteliği, çerezin cross-site isteklerde gönderilip gönderilmeyeceğini belirler ve bir miktar CSRF koruması sağlar. <code>Strict</code> çerezi yalnızca çerezin ait olduğu siteden gelen isteklerde gönderir; <code>Lax</code> buna ek olarak kullanıcı dış bir siteden çereze ait siteye gezindiğinde de gönderir; <code>None</code> tüm bağlamlarda gönderir ama <code>Secure</code> niteliğini gerektirir. Açıkça belirtilmediğinde modern tarayıcılar Lax gibi davranır.</p></div>
+
+<h3>6. CSP: saldırı yüzeyini daraltan katman</h3>
+<p>Content Security Policy, SOP'tan bağımsız ikinci bir settir. Bir HTTP başlığıyla (<code>Content-Security-Policy</code>) sayfa, kaynakların nereden yüklenebileceğini ve hangi scriptlerin çalışabileceğini beyan eder. Asıl değeri, bir XSS açığı <i>bulunsa bile</i> enjekte edilmiş scriptin çalışmasını zorlaştırmasıdır — açığı kapatmaz, <em>etkisini</em> sınırlar.</p>
+<div class="deflist">
+<div><dt>default-src</dt><dd>Diğer <code>*-src</code> direktifleri için geri-düşüş (fallback) kaynak listesi. İyi bir başlangıç: <code>default-src 'self'</code> ya da <code>'none'</code>.</dd></div>
+<div><dt>script-src</dt><dd>Scriptin hangi kaynaklardan yükleneceğini ve inline scriptin çalışıp çalışmayacağını kısıtlar. XSS savunmasının kalbi budur.</dd></div>
+<div><dt>'unsafe-inline' / 'unsafe-eval'</dt><dd>Sırasıyla inline scripti ve <code>eval</code>'i açar — ikisi de CSP'nin XSS korumasını büyük ölçüde boşa çıkarır. Hedef, bunları <em>kapalı</em> tutmaktır.</dd></div>
+<div><dt>nonce-... / hash (sha256-...)</dt><dd>Yalnızca sunucunun her yanıtta ürettiği tahmin edilemez bir nonce'u taşıyan ya da hash'i bilinen inline scriptin çalışmasına izin verir. Saldırganın enjekte ettiği script bu işareti taşımaz.</dd></div>
+<div><dt>'strict-dynamic'</dt><dd>Güveni, nonce'lu bir scriptin yüklediği scriptlere yayar ve host allow-list'ini yok sayar. Modern, allow-list'ten daha dayanıklı CSP yaklaşımının temeli.</dd></div>
+<div><dt>object-src 'none' / base-uri 'none'</dt><dd>Plugin tabanlı ve <code>&lt;base&gt;</code> enjeksiyonu tabanlı atlatmaları kapatan, sık unutulan sertleştirmeler.</dd></div>
+<div><dt>report-uri / report-to · Report-Only</dt><dd>İhlalleri bir uç noktaya raporlar. <code>Content-Security-Policy-Report-Only</code> ile politika zorlanmadan önce üretimde ölçülebilir.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">W3C · Content Security Policy Level 3</div><p>CSP, bir güvenlik açığını kapatmaktan çok, açığın etkisini sınırlamayı hedefler: inline script ve <code>eval</code> kapatılıp script kaynakları nonce/hash ile allow-list'e bağlandığında, klasik enjeksiyon tabanlı XSS büyük ölçüde etkisizleşir. CSP tek başına yeterli savunma değildir — girdi doğrulama ve çıktı kodlamanın yerine geçmez — ama katmanlı savunmanın güçlü bir halkasıdır. Bir sonraki modül bu enjeksiyon açığını (XSS) ve CSP'nin onu nasıl kestiğini ayrıntılandırır: [[browser-xss]].</p></div>
+
+<h3>7. Clickjacking: frame-ancestors ve X-Frame-Options</h3>
+<p>Saldırgan sayfanı görünmez bir iframe içine alıp üstüne sahte bir arayüz koyarak kullanıcının farkında olmadan senin siten üzerinde işlem yapmasını sağlayabilir — <strong>clickjacking</strong>. Savunma, sayfanın kimler tarafından çerçevelenebileceğini kısıtlamaktır:</p>
+<div class="deflist">
+<div><dt>X-Frame-Options</dt><dd>Eski başlık: <code>DENY</code> (hiç çerçevelenemez) ya da <code>SAMEORIGIN</code> (yalnızca kendi origin'in). Tek bir değere izin verir; <code>ALLOW-FROM</code> artık desteklenmez.</dd></div>
+<div><dt>CSP frame-ancestors</dt><dd>Modern ve esnek karşılığı: <code>frame-ancestors 'none' | 'self' | &lt;kaynak listesi&gt;</code>. Birden çok origin'e izin verebilir ve X-Frame-Options'ın yerini alır.</dd></div>
+</div>
+
+<h3>8. Cross-origin isolation: Spectre sonrası COOP/COEP/CORP</h3>
+<p>SOP'un okuma engeli bir <em>yazılım</em> kuralıdır; 2018'deki <strong>Spectre</strong> sınıfı spekülatif yürütme saldırıları, aynı süreçte duran cross-origin verinin yan-kanalla okunabileceğini gösterdi (bkz. [[browser-engine]]). Tarayıcılar iki yönde yanıt verdi: origin/site sınırını süreç sınırına taşıyan <strong>site isolation</strong> (bkz. [[browser-arch]]) ve yüksek çözünürlüklü zamanlayıcılar ile <code>SharedArrayBuffer</code>'ın geçici olarak kısıtlanması. İkincisini geri açmak için sayfa kendini "cross-origin isolated" ilan etmek zorundadır:</p>
+<div class="deflist">
+<div><dt>Cross-Origin-Opener-Policy (COOP)</dt><dd><code>same-origin</code> ile sayfa, farklı origin'li açan/açtığı pencerelerden (<code>window.opener</code>) koparılır; cross-pencere XS-Leak yüzeyini kapatır.</dd></div>
+<div><dt>Cross-Origin-Embedder-Policy (COEP)</dt><dd><code>require-corp</code> ile sayfa, yalnızca açıkça izin veren (CORP ya da CORS taşıyan) cross-origin kaynakları yükleyebilir.</dd></div>
+<div><dt>Cross-Origin-Resource-Policy (CORP)</dt><dd>Bir kaynağın kimler tarafından gömülebileceğini beyan eder: <code>same-origin</code>, <code>same-site</code> ya da <code>cross-origin</code>.</dd></div>
+</div>
+<p>COOP: same-origin + COEP: require-corp birlikte verildiğinde <code>self.crossOriginIsolated</code> doğru olur ve tarayıcı <code>SharedArrayBuffer</code> ile yüksek çözünürlüklü <code>performance.now()</code>'u yeniden açar. Yani bu başlıklar bir özelliği "satın almanın" bedelidir: izolasyonu kanıtla, güçlü aracı geri al.</p>
+<div class="manpage src-docs"><div class="ref">web.dev · Cross-origin isolation (COOP & COEP)</div><p>Spectre sonrası <code>SharedArrayBuffer</code> gibi güçlü özellikler yalnızca "cross-origin isolated" sayfalarda etkindir. Bir sayfa COOP <code>same-origin</code> ve COEP <code>require-corp</code> göndererek bu durumu elde eder; o zaman <code>self.crossOriginIsolated</code> <code>true</code> döner. COEP, sayfanın yüklediği her cross-origin kaynağın CORP ya da CORS ile açıkça izin vermesini şart koşar; aksi halde kaynak engellenir.</p></div>
+
+<h3>9. Taşıma katmanı güveni: HSTS ve mixed content</h3>
+<p>Şema origin'in parçası olduğundan, <code>https</code>'ten <code>http</code>'ye düşmek yalnızca "aynı site" değil, güvenlik açısından başka bir dünyadır: düz HTTP ortadaki adam (MITM) tarafından okunup değiştirilebilir. İki mekanizma bu düşüşü engeller:</p>
+<div class="deflist">
+<div><dt>HSTS (Strict-Transport-Security)</dt><dd>Sunucu <code>Strict-Transport-Security: max-age=...; includeSubDomains</code> göndererek tarayıcıya "bu alana bir süre yalnızca HTTPS ile bağlan" der; SSL-stripping saldırısını kapatır. <code>preload</code> ile alan, tarayıcılara gömülü listeye eklenebilir.</dd></div>
+<div><dt>Mixed content</dt><dd>HTTPS bir sayfanın HTTP alt-kaynak yüklemesi. Aktif karışık içerik (script, iframe) engellenir; pasif içerik (resim) kısıtlanır veya yükseltilir. CSP <code>upgrade-insecure-requests</code> direktifi http bağlantılarını otomatik https'e çevirir.</dd></div>
+</div>
+<p>Aynı "taşımaya güven" problemi mobil uygulamalarda sertifika sabitleme (pinning) olarak karşımıza çıkar — tarayıcı dışı istemcilerde origin güveninin nasıl kurulduğu ayrı bir konudur: [[offensive-mobile-app]].</p>
+
+<h3>10. Yanlış yapılandırma = açık</h3>
+<p>Bu mekanizmalar yanlış kurulduğunda koruma değil, risk olur:</p>
+<ul>
+<li><code>Access-Control-Allow-Origin: *</code> ile kimlik bilgisi dönen bir API — ya da gelen <code>Origin</code> başlığını sorgusuz yansıtan bir sunucu — CORS'u tümüyle anlamsızlaştırır ve kullanıcı verisini herkese açar.</li>
+<li>Çok gevşek bir CSP (<code>'unsafe-inline'</code> ya da <code>script-src *</code>) XSS savunmasını kâğıt üstünde bırakır.</li>
+<li>SameSite'siz oturum çerezi, klasik CSRF vektörünü açık tutar.</li>
+<li>Eksik HSTS, ilk ziyaretteki SSL-stripping'e kapı aralar.</li>
+</ul>
+<p>Bir sonraki modülde tam da bu mekanizmaların en çok sınandığı açığı — enjeksiyon tabanlı XSS'i — ve CSP'nin onu nasıl kestiğini inceliyoruz: [[browser-xss]].</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir fetch()\'in güvenlik karar zinciri',
+    html: '<p class="prose">Bir sayfadaki script <code>fetch()</code> çağırdığında, yanıt scripte açılana kadar tarayıcı (istemci tarafı) ve sunucu arasında bir dizi kontrol işler. Sıra, cross-origin bir JSON API isteği için şöyledir:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CSP kontrolü</span><span class="where">tarayıcı · istek öncesi</span><p>Tarayıcı, hedef URL\'nin sayfanın CSP\'sine (ör. <code>connect-src</code>) uyup uymadığına bakar. İzin yoksa istek hiç gönderilmeden engellenir — ağ trafiği bile oluşmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Origin hesaplama + same-origin testi</span><span class="where">tarayıcı</span><p>İsteğin origin\'i (şema+host+port) sayfanınkiyle karşılaştırılır. Aynıysa istek serbest gider ve yanıt kısıtsız okunur; zincir burada biter. Farklıysa cross-origin yoluna girilir ve isteğe <code>Origin</code> başlığı eklenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Preflight gerekli mi?</span><span class="where">tarayıcı</span><p>İstek "basit" değilse (ör. <code>Content-Type: application/json</code> ya da PUT/DELETE) tarayıcı önce bir OPTIONS preflight gönderir; <code>Access-Control-Request-Method</code> ve <code>-Headers</code> ile niyetini bildirir.</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · tarayıcı → sunucu (sunucu rızayı beyan eder)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Preflight yanıtı doğrulanır</span><span class="where">tarayıcı · sunucu yanıtı üzerinde</span><p>Sunucunun <code>Access-Control-Allow-Origin/-Methods/-Headers</code> yanıtı, istenen origin ve metodu kapsıyorsa asıl istek gönderilir; kapsamıyorsa istek hiç yapılmadan CORS hatasıyla düşer. Basit isteklerde bu adım atlanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Yanıt açma kararı (ACAO + credentials)</span><span class="where">tarayıcı · asıl yanıt üzerinde</span><p>Asıl yanıt gelir. Tarayıcı <code>Access-Control-Allow-Origin</code>\'ın sayfanın origin\'iyle eşleşip eşleşmediğine bakar. Kimlik bilgili istekte ACAO somut olmalı ve <code>Access-Control-Allow-Credentials: true</code> bulunmalıdır. Geçerse gövde scripte açılır; geçmezse tarayıcı yanıtı saklar (opak) ve <code>fetch</code> bir ağ hatası olarak reddolur — istek sunucuya ulaşmış olsa bile.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Önemli ayrım: CORS\'un engellediği şey isteğin <em>gitmesi</em> değil, yanıtın <em>okunmasıdır</em>. Bu yüzden CORS tek başına CSRF\'e karşı koruma değildir — yan etki yaratan istek yine gider. CSRF savunması SameSite çerezleri ve token\'lardır; CORS ise veri sızıntısını (okuma) engeller.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Bir sitenin güvenlik başlıklarını çek', p: 'Yanıt başlıkları bir sitenin güven duruşunu özetler: CSP, HSTS, çerçeveleme ve çerez politikası. <code>curl -I</code> yalnızca başlıkları ister (HEAD).',
+        shells: [
+          { label: 'terminal', copy: 'curl -sI https://github.com | grep -iE "content-security|strict-transport|x-frame|set-cookie"', pre: '<span class="c">$</span> curl -sI https://github.com \\\n    | grep -iE "content-security|strict-transport|x-frame|set-cookie"' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '<span class="y">content-security-policy:</span> default-src \'none\'; script-src ...\n<span class="y">strict-transport-security:</span> max-age=31536000; includeSubdomains; preload\n<span class="y">x-frame-options:</span> deny\n<span class="y">set-cookie:</span> _foo=...; path=/; secure; httponly; <span class="g">samesite=lax</span>\n<span class="c"># değerler siteye ve zamana göre değişir; yapı aynıdır</span>' }
+        ] },
+      { h3: '2. CORS\'u Origin başlığıyla yokla', p: 'Sahte bir <code>Origin</code> göndererek sunucunun CORS rızasını incele. Herkese açık bir API genelde <code>Access-Control-Allow-Origin: *</code> döner (kimlik bilgisiz olduğu için güvenli).',
+        shells: [
+          { label: 'terminal', copy: 'curl -s -D - -o /dev/null -H "Origin: https://evil.example" https://api.github.com/ | grep -i access-control', pre: '<span class="c">$</span> curl -s -D - -o /dev/null \\\n    -H "Origin: https://evil.example" \\\n    https://api.github.com/ | grep -i access-control' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '<span class="y">access-control-allow-origin:</span> <span class="hi">*</span>\n<span class="y">access-control-expose-headers:</span> ETag, Link, ...\n<span class="c"># \'*\' + kimlik bilgisi OLMADIĞI için bu güvenli.</span>\n<span class="c"># Aynı yanıtı kimlik bilgisiyle açmak isteseydi \'*\' yasak olurdu.</span>' }
+        ] },
+      { h3: '3. Preflight (OPTIONS) isteğini tetikle', p: 'Basit olmayan bir metot (PUT) için tarayıcının göndereceği preflight\'ı elle taklit et. Sunucunun izin verdiği metot ve başlıklar yanıtta görünür.',
+        shells: [
+          { label: 'terminal', copy: 'curl -s -X OPTIONS -D - -o /dev/null -H "Origin: https://app.example" -H "Access-Control-Request-Method: PUT" https://api.github.com/', pre: '<span class="c">$</span> curl -s -X OPTIONS -D - -o /dev/null \\\n    -H "Origin: https://app.example" \\\n    -H "Access-Control-Request-Method: PUT" \\\n    https://api.github.com/' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '<span class="y">access-control-allow-origin:</span> *\n<span class="y">access-control-allow-methods:</span> GET, POST, PATCH, PUT, DELETE\n<span class="y">access-control-allow-headers:</span> Authorization, Content-Type, ...\n<span class="y">access-control-max-age:</span> 86400\n<span class="c"># sunucu izin vermezse bu başlıklar gelmez; tarayıcı asıl isteği yapmaz.</span>' }
+        ] },
+      { h3: '4. Set-Cookie\'nin SameSite\'ını oku', p: 'Oturum çerezlerinin CSRF duruşunu belirleyen nitelikleri gör: <code>SameSite</code>, <code>Secure</code>, <code>HttpOnly</code>. Modern oturum çerezleri tipik olarak üçünü de taşır.',
+        shells: [
+          { label: 'terminal', copy: 'curl -sI https://github.com | grep -i "^set-cookie"', pre: '<span class="c">$</span> curl -sI https://github.com | grep -i "^set-cookie"' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '<span class="y">set-cookie:</span> _gh_sess=...; path=/; <span class="g">secure</span>; <span class="g">httponly</span>; <span class="g">samesite=lax</span>\n<span class="c"># secure  → yalnızca https, httponly → JS okuyamaz (XSS sertleştirme)</span>\n<span class="c"># samesite=lax → cross-site POST\'ta gönderilmez (CSRF sertleştirme)</span>' }
+        ] },
+      { h3: '5. Katı bir CSP nasıl görünür?', p: 'Aşağıdaki, nonce + strict-dynamic temelli modern bir politikanın iskeletidir. <code>\'unsafe-inline\'</code> yok; yalnızca sunucunun işaretlediği scriptler çalışır. Bu bir komut değil, hedef politikanın şeklidir.',
+        shells: [
+          { label: 'örnek · katı CSP (HTTP yanıt başlığı)', pre: '<span class="y">Content-Security-Policy:</span>\n  default-src <span class="g">\'self\'</span>;\n  script-src <span class="g">\'nonce-r4nd0m\'</span> <span class="g">\'strict-dynamic\'</span>;\n  object-src <span class="g">\'none\'</span>;\n  base-uri <span class="g">\'none\'</span>;\n  frame-ancestors <span class="g">\'none\'</span>;\n  report-to csp-endpoint\n<span class="c"># inline &lt;script&gt; yalnızca nonce=\'r4nd0m\' taşıyorsa çalışır;</span>\n<span class="c"># enjekte edilen script bu nonce\'u bilemez → etkisizleşir.</span>' }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'https://a.com ile https://a.com:8443 same-origin midir?', opts: ['Evet, host aynı', 'Hayır, port farklı', 'Yalnızca HTTP\'de'], answer: 'Hayır, port farklı',
+        ok: 'Doğru. Origin = şema + host + port; üçü de eşleşmeli. Port farkı origin\'i bozar.', no: 'İpucu: origin üç bileşenden oluşur — şema, host ve port.' },
+      { q: 'Bir API neden aynı anda hem Access-Control-Allow-Origin: * hem de kimlik bilgisi (credentials) döndüremez?', opts: ['Performans düşer', 'Herhangi bir sitenin, kurbanın oturumuyla kimlik doğrulanmış yanıtı okumasına yol açardı', 'Tarayıcılar * desteklemez'], answer: 'Herhangi bir sitenin, kurbanın oturumuyla kimlik doğrulanmış yanıtı okumasına yol açardı',
+        ok: 'Doğru. Joker + çerez, her origin\'e kimlikli yanıtı açardı; spec bu yüzden ikisini birlikte reddeder. Kimlik bilgili istekte origin somut yansıtılmalıdır.', no: 'İpucu: \'*\' "herkes" demek; buna çerezli yanıt eklenirse ne olur?' },
+      { q: 'SameSite=Lax oturum çerezi hangi saldırıyı zorlaştırır?', opts: ['XSS', 'CSRF', 'SQL enjeksiyonu'], answer: 'CSRF',
+        ok: 'Doğru. Lax, cross-site POST ve alt-kaynak isteklerinde çerezi göndermez; CSRF\'in sahte-istek vektörünü keser.', no: 'İpucu: çerezin cross-site isteklerde gönderilmesini kısıtlamak hangi saldırıya karşıdır?' },
+      { q: 'İyi kurulmuş bir CSP bir XSS açığına karşı ne yapar?', opts: ['Açığı tamamen kapatır', 'Açık kalsa bile enjekte scriptin çalışmasını zorlaştırıp etkisini sınırlar', 'Hiçbir şey'], answer: 'Açık kalsa bile enjekte scriptin çalışmasını zorlaştırıp etkisini sınırlar',
+        ok: 'Doğru. CSP katmanlı savunmadır; girdi doğrulamanın yerine geçmez ama inline/enjekte scripti engelleyerek etkiyi kısar.', no: 'İpucu: CSP açığın kökünü değil, etkisini sınırlar.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tarayıcı Modül 3', title: 'DOM, XSS ve istemci-tarafı saldırı yüzeyi', desc: 'Reflected/stored/DOM XSS nasıl doğar, CSP ve çıktı kodlama onu nasıl keser.' },
+  sources: [
+    { href: 'https://www.rfc-editor.org/rfc/rfc6454', text: 'RFC 6454 — The Web Origin Concept', note: 'origin tanımı (birincil)' },
+    { href: 'https://developer.mozilla.org/en-US/docs/Web/Security/Same-origin_policy', text: 'MDN — Same-origin policy', note: 'neyi kısar/serbest' },
+    { href: 'https://fetch.spec.whatwg.org/#http-cors-protocol', text: 'WHATWG Fetch — CORS protocol', note: 'preflight + rıza' },
+    { href: 'https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Set-Cookie/SameSite', text: 'MDN — SameSite cookies', note: 'Lax/Strict/None' },
+    { href: 'https://www.w3.org/TR/CSP3/', text: 'W3C — Content Security Policy Level 3', note: 'nonce/hash/direktifler' },
+    { href: 'https://web.dev/articles/coop-coep', text: 'web.dev — Cross-origin isolation', note: 'COOP/COEP/SharedArrayBuffer' },
+    { href: 'https://www.rfc-editor.org/rfc/rfc6797', text: 'RFC 6797 — HTTP Strict Transport Security', note: 'HSTS' }
+  ],
+  pageTitle: 'Web güven modeli: SOP, CORS, CSP'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

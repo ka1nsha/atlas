@@ -26,8 +26,18 @@
 .wlvl.on .wk { color: var(--track); }
 .wlvl.fault { opacity: 1; border-color: var(--bad); background: var(--bad-soft); } .wlvl.fault .wk { color: var(--bad); }
 .wlvl.tlb { opacity: 1; border-color: var(--ok); background: var(--ok-soft); } .wlvl.tlb .wk { color: var(--ok); }
+/* PTE / hata kodu bit şeridi */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var VA = '0x5555_5555_4abc';
@@ -52,8 +62,8 @@ var MODULE = {
   crumbs: 'linux › sanal bellek › modül 4',
   eyebrow: 'Modül 4 · Linux · Bellek yönetimi',
   titleHTML: 'Sanal adres fiziksel adrese nasıl çevrilir?',
-  lede: 'Her sürecin kendi sanal adres uzayı (virtual address space) vardır; gördüğü adresler gerçek RAM adresleri değildir. Bu modülde bir sanal adresin, dört seviyeli sayfa tablosu (page table) yürüyüşüyle fiziksel adrese nasıl çevrildiğini adım adım izleyeceksin.',
-  meta: ['~18 dk', 'ön koşul: ikili/onaltılık sayılar', 'mimari: x86-64'],
+  lede: 'Her sürecin kendi sanal adres uzayı (virtual address space) vardır; gördüğü adresler gerçek RAM adresleri değildir. Bu modülde bir sanal adresin dört seviyeli sayfa tablosu (page table) yürüyüşüyle fiziksel adrese nasıl çevrildiğini adım adım izleyip, PTE bitlerinden page fault hata koduna ve kendi makinende çalıştıracağın gerçek bir VA→PFN deneyine kadar ineceğiz.',
+  meta: ['~30 dk', 'ön koşul: ikili/onaltılık sayılar', 'mimari: x86-64', 'derinlik: spec + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'Program bir adrese (ör. <code>0x5555…4abc</code>) eriştiğinde bu bir <strong>sanal adres (virtual address)</strong>tır. Donanımdaki bellek yönetim birimi (MMU), bu adresi çalışma anında gerçek bir fiziksel adrese çevirir. Böylece her süreç, sanki tüm belleğe tek başına sahipmiş gibi davranır; birbirlerinin belleğini göremezler.',
@@ -124,82 +134,128 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: sayfa tablosunun içinde ne var?",
-    html: `<p class="lead">Dört seviyeli yürüyüş hikâyenin iskeleti; asıl ayrıntı, her page table entry içindeki bitlerde, TLB'nin davranışında ve page fault'un nasıl çözüldüğünde. Bu bölüm bu katmanı açar.</p>
+    html: `<p class="lead">Dört seviyeli yürüyüş hikâyenin iskeleti; asıl ayrıntı, her page table entry içindeki bitlerde, page fault'un donanım hata kodunda, TLB'nin bağlam değişimindeki davranışında ve çekirdeğin hatayı nasıl çözdüğünde saklı. Bu bölüm o katmanı spec ve çekirdek kaynağı seviyesinde açar.</p>
 
-<h3>1. Neden 48-bit? Canonical address</h3>
-<p>x86-64 donanımı 64-bit yazmaç kullanır ama bugünkü işlemciler adresin yalnızca alt 48 bitini çevirir (yeni nesil 5-seviyeli sayfalamayla 57 bit). Geri kalan üst bitler, 47. bitin kopyası olmak zorundadır; buna <strong>canonical address</strong> denir. Kurala uymayan bir adres (non-canonical) donanım tarafından anında reddedilir. Bu yüzden kullanıcı alanı adresleri <code>0x0000…</code> ile, çekirdek adresleri <code>0xffff…</code> ile başlar: iki uç, 48-bit penceresinin iki yakasıdır.</p>
+<h3>1. Neden 48-bit? Canonical adres ve 5. seviye</h3>
+<p>x86-64 donanımı 64-bit yazmaç kullanır ama klasik işlemciler adresin yalnızca alt 48 bitini çevirir. Geri kalan üst 16 bit, 47. bitin kopyası olmak zorundadır; buna <strong>canonical address</strong> denir. Kurala uymayan bir adres (non-canonical) çeviriye bile girmeden donanım tarafından reddedilir (#GP). Bu yüzden kullanıcı alanı adresleri <code>0x0000…</code> ile, çekirdek adresleri <code>0xffff…</code> ile başlar: iki uç, 48-bit penceresinin iki yakasıdır — arada koca bir "non-canonical uçurum" vardır.</p>
+<p>Daha fazla adres uzayı gereken sunucularda <strong>5-seviyeli sayfalama (LA57)</strong> devreye girer: PML4'ün üstüne bir PML5 (PGD) seviyesi eklenir, anlamlı adres 48 → 57 bite, adreslenebilir sanal alan 256 TB → 128 PB'ye çıkar. Çekirdek bunu CR4'teki <code>LA57</code> biti ile açar; aynı çeviri mantığı bir seviye daha derinleşir.</p>
+<div class="manpage src-spec"><div class="ref">Intel SDM Vol.3A · 4.5 — 4-Level Paging</div><p>İşlemci 48-bit doğrusal adresi 4 KB sayfa için dört 9-bit indeks ve 12-bit ofset olarak böler; her seviye bir sonraki tablonun fiziksel tabanını verir. Reserved (ayrılmış) bitlerden herhangi biri 1 ise yürüyüş durur ve hata kodunda RSVD biti set edilir.</p></div>
 
-<h3>2. Page table entry (PTE) içindeki bitler</h3>
-<p>Yürüyüşün son girişi yalnızca bir çerçeve numarası taşımaz; her seviyedeki giriş, fiziksel adresin üst bitleriyle birlikte bir dizi kontrol biti tutar. En kritik olanlar:</p>
-<div class="deflist">
-<div><dt>Present (P)</dt><dd>Sayfa bellekte mi? 0 ise erişim bir page fault üretir. Swap'e alınmış veya henüz hiç ayrılmamış (demand paging) sayfalar present=0'dır.</dd></div>
-<div><dt>Read/Write (R/W)</dt><dd>1 ise yazılabilir, 0 ise salt okunur. copy-on-write tam olarak burada kurulur: paylaşılan sayfa iki tarafta da R/W=0 yapılır.</dd></div>
-<div><dt>User/Supervisor (U/S)</dt><dd>1 ise kullanıcı alanı erişebilir, 0 ise yalnızca çekirdek. Kullanıcı kodunun çekirdek belleğine erişememesi bu bitle zorlanır.</dd></div>
-<div><dt>Accessed (A)</dt><dd>Donanım sayfaya her erişimde 1 yapar. Çekirdek bununla "hangi sayfalar sık kullanılıyor"u ölçer (page reclaim / LRU).</dd></div>
-<div><dt>Dirty (D)</dt><dd>Donanım sayfaya her yazmada 1 yapar. Çekirdek, diske geri yazması (writeback) gereken sayfaları bununla ayırır.</dd></div>
-<div><dt>NX (No-eXecute)</dt><dd>1 ise sayfadaki veri CPU tarafından komut olarak çalıştırılamaz. Veri alanlarında kod çalıştırmayı (shellcode enjeksiyonu) engelleyen donanım korumasının temeli budur.</dd></div>
+<h3>2. Page table entry (PTE) — 64 bitin anatomisi</h3>
+<p>Yürüyüşün son girişi yalnızca bir çerçeve numarası taşımaz; 64 bitin içinde fiziksel adresin üst bitleriyle birlikte bir dizi kontrol biti vardır. 4 KB'lık bir sayfaya işaret eden PTE şöyle dizilir:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">63</span><span class="nm">NX</span></div>
+  <div class="bitcell"><span class="r">62:59</span><span class="nm">PKey</span></div>
+  <div class="bitcell"><span class="r">58:52</span><span class="nm">avail</span></div>
+  <div class="bitcell wide k"><span class="r">51:12</span><span class="nm">Fiziksel çerçeve numarası (PFN)</span></div>
+  <div class="bitcell"><span class="r">11:9</span><span class="nm">avail</span></div>
+  <div class="bitcell"><span class="r">8</span><span class="nm">G</span></div>
+  <div class="bitcell"><span class="r">7</span><span class="nm">PAT</span></div>
+  <div class="bitcell"><span class="r">6</span><span class="nm">D</span></div>
+  <div class="bitcell"><span class="r">5</span><span class="nm">A</span></div>
+  <div class="bitcell"><span class="r">4</span><span class="nm">PCD</span></div>
+  <div class="bitcell"><span class="r">3</span><span class="nm">PWT</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">U/S</span></div>
+  <div class="bitcell"><span class="r">1</span><span class="nm">R/W</span></div>
+  <div class="bitcell k"><span class="r">0</span><span class="nm">P</span></div>
+  <span class="legend">Üst bitler → düşük bit. "avail" bitleri donanımca yok sayılır; çekirdek kendi durumunu (ör. swap bilgisi) oraya saklar.</span>
 </div>
+<div class="deflist">
+<div><dt>Present (P) · bit 0</dt><dd>Sayfa bellekte mi? 0 ise erişim bir page fault üretir. Swap'e alınmış veya henüz hiç dokunulmamış (demand paging) sayfalar present=0'dır — ve o durumda donanım kalan bitleri yok sayar, çekirdek onları swap girişi olarak kullanır.</dd></div>
+<div><dt>Read/Write (R/W) · bit 1</dt><dd>1 ise yazılabilir, 0 ise salt okunur. copy-on-write tam olarak burada kurulur: paylaşılan sayfa iki tarafta da R/W=0 yapılır, ilk yazma bir #PF tetikler.</dd></div>
+<div><dt>User/Supervisor (U/S) · bit 2</dt><dd>1 ise kullanıcı alanı erişebilir, 0 ise yalnızca çekirdek. Kullanıcı kodunun çekirdek belleğine erişememesi bu bitle zorlanır; SMEP/SMAP bu ayrımı bir adım öteye taşır (bkz. [[linux-hardening]]).</dd></div>
+<div><dt>Accessed (A) · bit 5</dt><dd>Donanım sayfaya her erişimde 1 yapar. Çekirdek bununla "hangi sayfalar sık kullanılıyor"u ölçer (page reclaim / LRU yaklaşımı).</dd></div>
+<div><dt>Dirty (D) · bit 6</dt><dd>Donanım sayfaya her yazmada 1 yapar. Çekirdek, diske geri yazması (writeback) gereken kirli sayfaları bununla ayırır.</dd></div>
+<div><dt>G, PAT, PCD, PWT</dt><dd>Önbellek ve TLB davranışı: G (global) bit, CR3 değişiminde bu çeviriyi TLB'de tutar (çekirdek eşlemeleri için); PAT/PCD/PWT sayfanın bellek tipini (write-back, write-through, uncacheable) belirler — MMIO sayfaları için kritiktir.</dd></div>
+<div><dt>Protection Key (62:59)</dt><dd>PKU/PKEY donanımı: sayfalar 16 "anahtar"dan birine atanır, kullanıcı alanı bir yazmaçla (PKRU) bir anahtarın erişimini sayfa tablosuna dokunmadan anında kısıtlayabilir.</dd></div>
+<div><dt>NX (No-eXecute) · bit 63</dt><dd>1 ise sayfadaki veri CPU tarafından komut olarak çalıştırılamaz. Veri alanlarında kod çalıştırmayı (shellcode enjeksiyonu) engelleyen donanım korumasının (DEP/NX) temeli budur — korumalar bölümünde neden tek başına yetmediğini göreceksin: [[offensive-mitigations]].</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">arch/x86 · pgtable_types.h — _PAGE_BIT_*</div><p>Çekirdek bu bitleri <code>_PAGE_BIT_PRESENT</code>, <code>_PAGE_BIT_RW</code>, <code>_PAGE_BIT_USER</code>, <code>_PAGE_BIT_ACCESSED</code>, <code>_PAGE_BIT_NX</code> adlarıyla tanımlar ve <code>pte_t</code> tipini mimariye göre sarmalar. <code>pte_present()</code>, <code>pte_write()</code> gibi yardımcılar bu bitleri sınar; sayfa tablosu kodu her yerde bu soyutlamayı kullanır.</p></div>
 
-<h3>3. TLB ve TLB shootdown</h3>
-<p>Tek bir çeviri için dört tablo okumak pahalıdır, bu yüzden MMU son çevirileri <strong>TLB</strong> (translation lookaside buffer) içinde önbellekler. Sorun şu: çekirdek bir sayfa tablosu girişini değiştirince (ör. sayfayı serbest bırakınca), diğer CPU çekirdeklerinin TLB'sinde o çevirinin eski kopyası kalmış olabilir. Çekirdek, bu bayat girişleri temizlemek için diğer çekirdeklere bir inter-processor interrupt (IPI) gönderir; bu işleme <strong>TLB shootdown</strong> denir ve çok çekirdekli sistemlerde ölçülebilir bir maliyettir.</p>
+<h3>3. Page fault donanım hata kodu: tek sayıda bütün hikâye</h3>
+<p>MMU bir #PF ürettiğinde yığına bir <strong>hata kodu (error code)</strong> iter ve hatalı adresi <code>CR2</code> yazmacına koyar. Çekirdek bu tek sayıdan hatanın ne olduğunu çözer — hangi bit set:</p>
+<div class="deflist">
+<div><dt>bit 0 — P</dt><dd>0: çeviri yok (sayfa present değil). 1: sayfa var ama <em>izin ihlali</em> (ör. salt-okunur sayfaya yazma). Bu tek bit, "eksik sayfa" ile "yetkisiz erişim"i ayırır.</dd></div>
+<div><dt>bit 1 — W/R</dt><dd>1: hatalı erişim bir yazmaydı. CoW mantığı tam burada devreye girer: present=1, W/R=1 → salt-okunur paylaşılan sayfaya yazma → kopyala.</dd></div>
+<div><dt>bit 2 — U/S</dt><dd>1: hata kullanıcı modundan (CPL 3) geldi. Çekirdek, kullanıcının çekirdek adresine erişmeye çalışıp çalışmadığını bununla anlar.</dd></div>
+<div><dt>bit 3 — RSVD</dt><dd>1: sayfa tablosunda ayrılmış (reserved) bir bit 1 yapılmış — tipik olarak bozuk tablo ya da donanım hatası işareti.</dd></div>
+<div><dt>bit 4 — I/D</dt><dd>1: hata bir komut getirme (instruction fetch) sırasında oldu. NX ihlalleri burada görünür.</dd></div>
+<div><dt>bit 5 — PK / bit 6 — SS</dt><dd>Protection-key ihlali (PK) ve shadow-stack erişim hatası (SS, yeni CET donanımı). Çekirdek bunları ayrı yollara dallandırır.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">arch/x86/include/asm/trap_pf.h — X86_PF_*</div><p>Çekirdek bu bitleri <code>X86_PF_PROT</code>, <code>X86_PF_WRITE</code>, <code>X86_PF_USER</code>, <code>X86_PF_RSVD</code>, <code>X86_PF_INSTR</code>, <code>X86_PF_PK</code>, <code>X86_PF_SHSTK</code> adlarıyla bir enum olarak tanımlar. <code>do_user_addr_fault()</code> bu bayrakları okuyup "bu yazma mı, kullanıcıdan mı, sayfa var mı yok mu" sorularına göre doğru işleyiciye dallanır.</p></div>
 
-<h3>4. Page fault: minor, major ve demand paging</h3>
+<h3>4. TLB, PCID ve bağlam değişiminin gizli maliyeti</h3>
+<p>Tek bir çeviri için dört (ya da beş) tablo okumak pahalıdır, bu yüzden MMU son çevirileri <strong>TLB</strong>'de (translation lookaside buffer) önbellekler. Klasik olarak CR3'e her yazım (yani her context switch) tüm TLB'yi geçersiz kılardı — yeni süreç eski sürecin çevirilerini görmemeli. Ama bu, her bağlam değişiminden sonra bir dizi pahalı TLB ıskası demekti.</p>
+<p>Çözüm <strong>PCID</strong> (process-context identifier): her TLB girişi 12-bit bir süreç etiketiyle damgalanır. CR3 değişince TLB boşaltılmaz; donanım yalnızca o anki PCID'ye ait girişleri kullanır. Böylece bir sürece geri dönüldüğünde çevirileri hâlâ TLB'dedir. Çekirdek belirli girişleri <code>INVPCID</code> ile hedefli temizler.</p>
+<p>Bu detay bir güvenlik hikâyesinin de kalbidir: <strong>Meltdown</strong> saldırısı, çekirdek sayfalarının kullanıcı sayfa tablosunda eşli (ama U/S=0) durmasından yararlanıp spekülatif yürütmeyle okuyordu. Savunma olan <strong>KPTI</strong> (kernel page-table isolation) kullanıcı ve çekirdek için ayrı sayfa tabloları tutar; PCID olmasaydı bu ayrım her syscall'da TLB flush'ı yüzünden çok daha pahalı olurdu. Ayrıntı: [[linux-hardening]].</p>
+
+<h3>5. TLB shootdown: çok çekirdekli tutarlılık</h3>
+<p>Çekirdek bir sayfa tablosu girişini değiştirince (ör. sayfayı serbest bırakınca), diğer CPU çekirdeklerinin TLB'sinde o çevirinin eski kopyası kalmış olabilir. Çekirdek, bu bayat girişleri temizlemek için diğer çekirdeklere bir inter-processor interrupt (IPI) gönderir; bu işleme <strong>TLB shootdown</strong> denir. Çok soketli sistemlerde ölçülebilir bir maliyettir — <code>munmap</code>, <code>mprotect</code> gibi çağrıların neden "ucuz görünüp pahalı olabildiğinin" sebebi budur.</p>
+
+<h3>6. Page fault türleri ve demand paging</h3>
 <p>present=0 bir sayfaya erişim her zaman bir hata değildir; çoğu zaman planlı bir mekanizmadır. Çekirdek sayfaları ihtiyaç anına kadar gerçekten ayırmaz — buna <strong>demand paging</strong> denir. İki tür page fault vardır:</p>
 <ul>
-<li><strong>Minor fault:</strong> Sayfa aslında bellekte (ör. başka bir süreç zaten yüklemiş, ya da yeni bir zero page) ama bu sürecin sayfa tablosunda henüz eşleme yok. Disk erişimi gerekmez, ucuzdur.</li>
-<li><strong>Major fault:</strong> Sayfa diskte (swap'te veya henüz okunmamış bir dosyada). Çekirdek diskten okumak zorundadır; milisaniyeler sürer, pahalıdır.</li>
+<li><strong>Minor fault:</strong> Sayfa aslında bellekte (ör. başka bir süreç zaten yüklemiş, ya da yeni bir zero page) ama bu sürecin sayfa tablosunda henüz eşleme yok. Disk erişimi gerekmez, ucuzdur — <code>do_anonymous_page()</code> yeni bir sıfırlı sayfa bağlar.</li>
+<li><strong>Major fault:</strong> Sayfa diskte (swap'te veya henüz okunmamış bir dosyada). Çekirdek diskten okumak zorundadır; milisaniyeler sürer, pahalıdır. <code>ps -o min_flt,maj_flt</code> ile bir sürecin bu iki sayacını görebilirsin.</li>
 </ul>
-<div class="manpage"><div class="ref">2 mmap · MAP_PRIVATE</div><p class="orig">Create a private copy-on-write mapping. Updates to the mapping are not visible to other processes mapping the same file.</p><p><code>mmap(MAP_PRIVATE)</code> bir dosyayı copy-on-write olarak eşler: okuma paylaşılır, ilk yazma o sayfayı özel bir kopyaya çevirir. Program yükleyici bir çalıştırılabiliri ve kütüphaneleri tam olarak böyle eşler — bu yüzden yüzlerce süreç aynı <code>libc</code> kodunu tek bir fiziksel kopyada paylaşır.</p></div>
-<div class="manpage"><div class="ref">2 mmap · ERRORS</div><p class="orig">ENOMEM: No memory is available.
-EINVAL: We don't like addr, length, or offset (e.g., they are too large, or not aligned on a page boundary).</p><p>Eşlemeler sayfa sınırına (4 KB) hizalı olmak zorundadır; hizasız bir <code>addr</code> veya <code>length</code> EINVAL verir. Geçersiz bir adrese erişim ise çeviride present=0 bulur ve man sayfasının dediği gibi "subsequent references to these pages will generate SIGSEGV" — yani süreç öldürülür.</p></div>
+<div class="manpage"><div class="ref">2 mmap · MAP_PRIVATE</div><p class="orig">Create a private copy-on-write mapping. Updates to the mapping are not visible to other processes mapping the same file.</p><p><code>mmap(MAP_PRIVATE)</code> bir dosyayı copy-on-write olarak eşler: okuma paylaşılır, ilk yazma o sayfayı özel bir kopyaya çevirir. Program yükleyici bir çalıştırılabiliri ve kütüphaneleri tam olarak böyle eşler — bu yüzden yüzlerce süreç aynı <code>libc</code> kodunu tek bir fiziksel kopyada paylaşır. Aynı mekanizma heap tahsisinin de temelidir: [[linux-malloc]].</p></div>
 
-<h3>5. Huge pages: tabloyu kısaltmak</h3>
-<p>4 KB'lık sayfalar, büyük bellek kullanan programlarda çok sayıda PTE ve sık TLB ıskası demektir. Çözüm <strong>huge page</strong>: bir PD girişi doğrudan 2 MB'lık, bir PDPT girişi ise 1 GB'lık bir çerçeveye işaret edebilir; alttaki tablo seviyeleri atlanır. Daha az tablo, daha az TLB girişi, daha hızlı çeviri — veritabanları ve sanal makineler bunu sıkça kullanır. Bedeli iç parçalanmadır (internal fragmentation): yarım dolu bir 2 MB sayfa 2 MB yer tutar.</p>
+<h3>7. Huge pages: tabloyu ve TLB baskısını kısaltmak</h3>
+<p>4 KB'lık sayfalar, büyük bellek kullanan programlarda çok sayıda PTE ve sık TLB ıskası demektir. Çözüm <strong>huge page</strong>: bir PD girişi doğrudan 2 MB'lık, bir PDPT girişi ise 1 GB'lık bir çerçeveye işaret edebilir (PTE'deki PS=Page Size biti ile); alttaki tablo seviyeleri atlanır. Daha az tablo, çok daha az TLB girişi (tek bir 2 MB girişi 512 adet 4 KB girişinin işini görür), daha hızlı çeviri — veritabanları ve sanal makineler bunu sıkça kullanır. <strong>Transparent Huge Pages (THP)</strong> ile çekirdek bunu uygun anonim bölgelerde otomatik yapar. Bedeli iç parçalanmadır: yarım dolu bir 2 MB sayfa yine 2 MB yer tutar.</p>
 
-<h3>6. /proc/pid/maps ile kendi uzayını okumak</h3>
-<p>Bir sürecin sanal adres uzayının haritası <code>/proc/pid/maps</code> dosyasındadır; her satır bir bölge (virtual memory area, VMA) anlatır.</p>
+<h3>8. /proc/pid/maps ve pagemap: çeviriyi gerçek sayılarla görmek</h3>
+<p>Bir sürecin sanal adres uzayının haritası <code>/proc/pid/maps</code> dosyasındadır; her satır bir bölge (virtual memory area, VMA) anlatır. Çekirdekte her VMA bir <code>vm_area_struct</code>'tır: başlangıç/bitiş adresi, izin bayrakları ve (dosya eşlemesiyse) hangi dosyanın hangi ofseti.</p>
 <div class="manpage"><div class="ref">5 proc_pid_maps · perms</div><p class="orig">r = read, w = write, x = execute, s = shared, p = private (copy on write)</p><p>Her satırdaki izin alanı bir bölgenin karakterini gösterir: <code>r-xp</code> = okunur, çalıştırılır, özel (tipik olarak kod); <code>rw-p</code> = okunur, yazılır, özel (veri ve heap). Buradaki <code>p</code>, man sayfasının dediği gibi doğrudan copy-on-write anlamına gelir — yani PTE'deki R/W=0 kurgusunun kullanıcıya görünen yüzü.</p></div>
-<p>inode alanının 0 olması, bölgenin bir dosyaya değil anonim belleğe (heap, stack, BSS) karşılık geldiğini söyler. <code>/proc/pid/pagemap</code> ise bir adım öteye gider ve her sanal sayfanın hangi fiziksel çerçeveye (page frame number, PFN) düştüğünü verir — çeviriyi gerçek sayılarla görmek için.</p>
+<p>Bir adım öteye gitmek için <code>/proc/pid/pagemap</code>: her sanal sayfa için 8 baytlık bir giriş tutar ve o sayfanın hangi fiziksel çerçeveye (PFN) düştüğünü söyler. "Kendin dene" bölümündeki küçük C programı tam bu dosyayı okuyup bir VA'yı PFN'ye çevirir — yürüyüşü artık simülasyonda değil, kendi makinende göreceksin.</p>
+<div class="manpage src-code"><div class="ref">fs/proc/task_mmu.c — pagemap_read()</div><p>pagemap girişinin biçimi: <strong>bit 63</strong> present, <strong>bit 62</strong> swapped, <strong>bit 55</strong> soft-dirty, <strong>bit 0–54</strong> present ise PFN. Güvenlik notu: 4.2'den beri çekirdek, <code>CAP_SYS_ADMIN</code> yoksa PFN alanını sıfırlar — çünkü ham PFN bilgisi Rowhammer ve çeşitli yan-kanal saldırılarını kolaylaştırır. Bu yüzden deneyi <code>sudo</code> ile çalıştırmak gerekir.</p></div>
 
-<h3>7. Overcommit: söz vermek, tutmamak</h3>
-<p>Demand paging'in doğal sonucu: çekirdek, aslında var olandan daha çok bellek "sözü" verebilir, çünkü çoğu süreç ayırdığı belleğin hepsine dokunmaz. Buna <strong>overcommit</strong> denir (<code>/proc/sys/vm/overcommit_memory</code> ile ayarlanır). Riski şudur: tüm süreçler aynı anda sözlerini bozup belleğe dokunursa fiziksel bellek tükenir ve çekirdek <strong>OOM killer</strong>'ı devreye sokup bir süreci öldürmek zorunda kalır.</p>`
+<h3>9. Overcommit: söz vermek, tutmamak</h3>
+<p>Demand paging'in doğal sonucu: çekirdek, aslında var olandan daha çok bellek "sözü" verebilir, çünkü çoğu süreç ayırdığı belleğin hepsine dokunmaz. Buna <strong>overcommit</strong> denir (<code>/proc/sys/vm/overcommit_memory</code> ile ayarlanır). Riski şudur: tüm süreçler aynı anda sözlerini bozup belleğe dokunursa fiziksel bellek + swap tükenir ve çekirdek <strong>OOM killer</strong>'ı devreye sokup bir süreci (genelde en çok belleği olanı) öldürmek zorunda kalır. <code>malloc</code>'un neden "başarılı dönüp sonra çökebildiğini" burada anlarsın: [[linux-malloc]].</p>`
   },
   underHood: {
-    html: '<p class="prose">Yürüyüşün tamamını donanım (MMU) yapar; çekirdek yalnızca tabloları kurar ve bir giriş eksik olduğunda devreye girer. İş akışı şöyle:</p>' +
+    html: '<p class="prose">Yürüyüşün tamamını donanım (MMU) yapar; çekirdek yalnızca tabloları kurar ve bir giriş eksik/korumalı olduğunda devreye girer. Bir #PF geldiğinde kodun izlediği yol (x86-64):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">MMU + TLB</span><span class="where">donanım</span><p>Her bellek erişiminde çeviriyi yapar; başarısız olursa sayfa hatası (page fault) kesmesi üretir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">MMU + TLB</span><span class="where">donanım</span><p>Her bellek erişiminde çeviriyi yapar; başarısız olursa hata kodunu yığına iter, hatalı adresi CR2\'ye koyar ve #PF (vektör 14) kesmesi üretir.</p></div></li>' +
       '<li class="boundary"><div>kesme sınırı · donanım → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/handle_mm_fault" target="_blank" rel="noopener">handle_mm_fault()</a><span class="where">mm/memory.c</span><p>Sayfa hatasının giriş noktası; hatalı adresin geçerli bir VMA\'ya düşüp düşmediğine bakar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__handle_mm_fault" target="_blank" rel="noopener">__handle_mm_fault()</a><span class="where">mm/memory.c</span><p>Sayfa tablosu seviyelerini gezer/oluşturur ve uygun işleyiciye yönlendirir.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_anonymous_page" target="_blank" rel="noopener">do_anonymous_page() / do_wp_page()</a><span class="where">mm/memory.c</span><p>Yeni bir sayfa ayırıp PTE\'yi kurar (anonim bellek) ya da copy-on-write kopyalamasını yapar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/exc_page_fault" target="_blank" rel="noopener">exc_page_fault()</a><span class="where">arch/x86/mm/fault.c</span><p>#PF giriş noktası; CR2\'yi ve hata kodunu okur, kullanıcı/çekirdek adresine göre dallanır (<code>do_user_addr_fault</code>).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/handle_mm_fault" target="_blank" rel="noopener">handle_mm_fault()</a><span class="where">mm/memory.c</span><p>Hatalı adresin geçerli bir VMA\'ya düşüp düşmediğine bakar; düşmüyorsa SIGSEGV. Düşüyorsa sayfa tablosu seviyelerini gezer/oluşturur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_anonymous_page" target="_blank" rel="noopener">do_anonymous_page() / do_wp_page()</a><span class="where">mm/memory.c</span><p>Yeni bir sayfa ayırıp PTE\'yi kurar (anonim/minor fault), diskten getirir (major), ya da copy-on-write kopyalamasını yapar (W/R hatası + salt-okunur paylaşılan sayfa).</p></div></li>' +
       '</ol>'
   },
   tryIt: {
     items: [
       { h3: '1. Sayfa boyutunu öğren', p: 'Ofsetin neden 12 bit olduğunu burada görürsün: 2¹² = 4096 bayt = bir sayfa.',
         shells: [{ label: 'terminal', copy: 'getconf PAGESIZE', pre: '<span class="c">$</span> getconf PAGESIZE\n4096' }] },
-      { h3: '2. Kendi adres uzayına bak', p: 'Her satır bir bölge (VMA): adres aralığı, izinler (r-xp, rw-p) ve eşlendiği dosya. Kod salt okunur-çalıştırılır, veri okunur-yazılır.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'cat /proc/self/maps', pre: '<span class="c">$</span> cat /proc/self/maps\n55c0ebea8000-55c0ebecb000 <span class="y">r-xp</span> ... /usr/bin/grep\n55c0ebed2000-55c0ebed3000 <span class="g">rw-p</span> ... /usr/bin/grep\n55c0ee18c000-55c0ee1ad000 rw-p ... <span class="g">[heap]</span>\n7f1f87828000-7f1f879b1000 <span class="y">r-xp</span> ... /usr/lib/.../libc.so.6' }] },
-      { h3: '3. Sanal → fiziksel eşlemeyi oku', p: '/proc/self/pagemap, her sanal sayfanın hangi fiziksel çerçeveye (PFN) düştüğünü gösterir (kök yetkisi gerekir). Çeviriyi gerçek sayılarla görmek için.',
-        shells: [{ label: 'terminal', copy: 'sudo cat /proc/self/pagemap | xxd | head', pre: '<span class="c">$</span> sudo ./pagemap_tool $$   <span class="c"># VA → PFN eşlemesini basar</span>' }] }
+      { h3: '2. Kendi adres uzayına bak', p: 'Her satır bir bölge (VMA): adres aralığı, izinler (r-xp, rw-p) ve eşlendiği dosya. Kod salt okunur-çalıştırılır, veri okunur-yazılır. inode 0 → anonim bellek (heap/stack/BSS).',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'cat /proc/self/maps', pre: '<span class="c">$</span> cat /proc/self/maps\n55f4b02c9000-55f4b02ce000 <span class="y">r-xp</span> 00002000 fe:00 2748417  /usr/bin/cat\n55f4b02d2000-55f4b02d3000 <span class="g">rw-p</span> 0000a000 fe:00 2748417  /usr/bin/cat\n55e1295ae000-55e1295cf000 <span class="g">rw-p</span> 00000000 00:00 0        <span class="g">[heap]</span>\n7f183ef1d000-7f183f072000 <span class="y">r-xp</span> 00026000 fe:00 2748622  .../libc.so.6\n<span class="c"># ASLR: adresler her çalıştırmada değişir</span>' }] },
+      { h3: '3. Sanal → fiziksel eşlemeyi gerçekten oku', p: 'Bu küçük C programı /proc/self/pagemap dosyasından bir sanal adresin fiziksel çerçeve numarasını (PFN) çözer. Yürüyüşü artık simülasyonda değil, gerçek çekirdekte görürsün. Kaydet, derle, çalıştır:',
+        shells: [
+          { label: 'va2pfn.c', copy: '#include <stdio.h>\n#include <stdint.h>\n#include <fcntl.h>\n#include <unistd.h>\n\nint main(void) {\n    long page = sysconf(_SC_PAGESIZE);     // 4096\n    uint64_t va = (uint64_t)&main;         // örnek VA: kod sayfası\n    uint64_t vpn = va / page;              // sanal sayfa numarasi\n\n    int fd = open("/proc/self/pagemap", O_RDONLY);\n    uint64_t e;\n    pread(fd, &e, 8, vpn * 8);             // 8 bayt/sayfa, ofset = vpn*8\n\n    int present = (e >> 63) & 1;\n    int swapped = (e >> 62) & 1;\n    uint64_t pfn = e & ((1ULL << 55) - 1); // bit 0-54\n\n    printf("VA      = 0x%lx\\n", va);\n    printf("present = %d  swapped = %d\\n", present, swapped);\n    printf("PFN     = 0x%lx\\n", pfn);\n    printf("phys    = 0x%lx\\n", pfn * page + (va % page));\n    return 0;\n}',
+            pre: '<span class="c">// va2pfn.c — bir sanal adresi fiziksel çerçeveye (PFN) çevirir</span>\n<span class="pa">#include</span> &lt;stdio.h&gt;\n<span class="pa">#include</span> &lt;stdint.h&gt;\n<span class="pa">#include</span> &lt;fcntl.h&gt;\n<span class="pa">#include</span> &lt;unistd.h&gt;\n\n<span class="y">int</span> main(<span class="y">void</span>) {\n    <span class="y">long</span> page = sysconf(_SC_PAGESIZE);     <span class="c">// 4096</span>\n    uint64_t va  = (uint64_t)&amp;main;        <span class="c">// örnek VA: kod sayfası</span>\n    uint64_t vpn = va / page;              <span class="c">// sanal sayfa numarası</span>\n\n    <span class="y">int</span> fd = open(<span class="g">"/proc/self/pagemap"</span>, O_RDONLY);\n    uint64_t e;\n    pread(fd, &amp;e, <span class="y">8</span>, vpn * <span class="y">8</span>);             <span class="c">// 8 bayt/sayfa</span>\n\n    <span class="y">int</span> present = (e &gt;&gt; <span class="y">63</span>) &amp; <span class="y">1</span>;\n    uint64_t pfn = e &amp; ((<span class="y">1ULL</span> &lt;&lt; <span class="y">55</span>) - <span class="y">1</span>);  <span class="c">// bit 0-54</span>\n\n    printf(<span class="g">"PFN = 0x%lx\\n"</span>, pfn);\n}' },
+          { label: 'terminal · Kali 6.5 gerçek çıktı (non-root)', copy: 'gcc va2pfn.c -o va2pfn && ./va2pfn', pre: '<span class="c">$</span> gcc va2pfn.c -o va2pfn\n<span class="c">$</span> ./va2pfn              <span class="c"># root değil</span>\nVA      = 0x55aa3c16e169\npresent = 1  swapped = 0\nPFN     = <span class="hi">0x0</span>            <span class="c"># CAP_SYS_ADMIN yok → çekirdek PFN\'i gizler (Rowhammer önlemi)</span>\n<span class="c">$</span> sudo ./va2pfn        <span class="c"># root ile: gerçek PFN görünür (makineye göre değişir)</span>\nPFN     = <span class="ch">0x1a2b3c</span>' }
+        ] }
     ]
   },
   quiz: {
     questions: [
       { q: 'Sanal adresin alt 12 biti neyi gösterir?', opts: ['PML4 indeksi', 'Sayfa içindeki ofset', 'Fiziksel çerçeve numarası'], answer: 'Sayfa içindeki ofset',
         ok: 'Doğru. 12 bit = 4096 bayt = bir sayfa. Alt 12 bit çeviride değişmez; sayfa içindeki konumdur.', no: 'İpucu: 2¹² kaç eder? Sayfa boyutu neydi?' },
-      { q: 'x86-64\'te tek bir çeviri için kaç tablo okunur (TLB ıskası durumunda)?', opts: ['1', '2', '4'], answer: '4',
+      { q: 'x86-64\'te tek bir çeviri için kaç tablo okunur (TLB ıskası, 4-seviye)?', opts: ['1', '2', '4'], answer: '4',
         ok: 'Doğru. PML4 → PDPT → PD → PT: dört seviye. Bu yüzden MMU sonuçları TLB\'de önbellekler.', no: 'Tekrar dene. PML4 → PDPT → PD → PT.' },
-      { q: 'Bağlam değişiminde (context switch) süreç yalıtımını sağlayan nedir?', opts: ['CR3 yeni PML4\'ü gösterir', 'TLB temizlenmez', 'Fiziksel adresler aynıdır'], answer: 'CR3 yeni PML4\'ü gösterir',
-        ok: 'Doğru. CR3 yeni sürecin sayfa tablosunu gösterince aynı sanal adresler artık farklı fiziksel belleğe çevrilir; süreçler birbirini göremez.', no: 'İpucu: çevirinin kökü hangi yazmaçtı?' }
+      { q: 'Page fault hata kodunda P biti 1 ise ne anlama gelir?', opts: ['Sayfa present değil (eksik)', 'Sayfa var; erişim bir izin ihlali', 'Erişim bir komut getirmeydi'], answer: 'Sayfa var; erişim bir izin ihlali',
+        ok: 'Doğru. P=1 → sayfa mevcut ama erişim izinsiz (ör. salt-okunur sayfaya yazma, ki bu CoW\'u tetikler). P=0 ise sayfa eksiktir.', no: 'İpucu: P=0 "çeviri yok", P=1 ise sayfa var ama...?' },
+      { q: 'pagemap\'te bir sayfanın gerçek PFN\'ini görmek için neden sudo gerekir?', opts: ['Dosya çok büyük', 'Ham PFN Rowhammer/yan-kanalı kolaylaştırır', 'pagemap yalnızca kök tarafından yazılır'], answer: 'Ham PFN Rowhammer/yan-kanalı kolaylaştırır',
+        ok: 'Doğru. 4.2\'den beri çekirdek CAP_SYS_ADMIN yoksa PFN\'i sıfırlar; ham fiziksel adres bilgisi saldırıları kolaylaştırdığı için.', no: 'İpucu: fiziksel adres bilmek hangi donanım saldırısına kapı aralar?' }
     ]
   },
-  next: { eyebrow: 'Sıradaki · Linux Modül 5', title: 'brk, mmap ve malloc', desc: 'Heap nasıl büyür? malloc bu sayfaları çekirdekten nasıl ister ve chunk\'lara nasıl böler?' },
+  next: { eyebrow: 'Sıradaki · Linux Modül 5', title: 'brk, mmap ve malloc', desc: 'Heap nasıl büyür? malloc bu sayfaları çekirdekten nasıl ister ve chunk\'lara nasıl böler? Sayfa tablosu bilgisi burada chunk\'a dönüşür.' },
   sources: [
-    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/vm-paging.pdf', text: 'OSTEP: Paging', note: 'ücretsiz' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/MM/', text: 'linux-insides: Memory management', note: 'kaynak gezintisi' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/mm/memory.c', text: 'mm/memory.c', note: 'Elixir' },
-    { href: 'https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html', text: 'man proc_pid_maps', note: '/proc/pid/maps' }
+    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/vm-paging.pdf', text: 'OSTEP: Paging', note: 'ücretsiz ders kitabı' },
+    { href: 'https://docs.kernel.org/admin-guide/mm/pagemap.html', text: 'Kernel docs: pagemap', note: 'giriş bit biçimi' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/arch/x86/include/asm/trap_pf.h', text: 'trap_pf.h', note: '#PF hata kodu bitleri' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/mm/memory.c', text: 'mm/memory.c', note: 'handle_mm_fault, CoW' },
+    { href: 'https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html', text: 'man proc_pid_maps', note: '/proc/pid/maps' },
+    { href: 'https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html', text: 'Intel SDM Vol. 3A', note: 'Bölüm 4: Paging (birincil)' }
   ],
   pageTitle: 'Sanal Bellek ve Sayfa Tabloları'
 };

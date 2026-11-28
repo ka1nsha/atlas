@@ -1,0 +1,272 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Dinamik analiz: debugger iç yapısı</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.mem { display: grid; gap: 4px; font-family: var(--f-mono); font-size: 12.5px; }
+.mem .b { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 10px; background: var(--surface); display: flex; justify-content: space-between; gap: 10px; transition: border-color .15s, background .15s; }
+.mem .b.hot { border-color: var(--track); background: var(--track-soft); }
+.mem .b.bp { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.mem .b span { color: var(--muted); }
+.who { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.who .p { border: 1.5px solid var(--line); border-radius: 10px; padding: 9px 11px; background: var(--surface); text-align: center; opacity: .5; transition: opacity .15s, border-color .15s; }
+.who .p.on { opacity: 1; border-color: var(--track); }
+.who .p b { font-size: 13px; } .who .p span { display: block; font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+/* DR7 / bayt şeridi görseli (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'reverse',
+  crumbs: 'tersine mühendislik › dinamik analiz › modül 4',
+  eyebrow: 'Modül 4 · Tersine mühendislik',
+  titleHTML: 'Debugger içeride ne yapıyor? <code>ptrace</code>, INT3, single-step',
+  lede: 'Bir breakpoint koyduğunda gerçekte ne oluyor? Debugger\'lar sihir değil; işletim sisteminin verdiği birkaç ilkel (primitive) üzerine kuruludur. Bu modül Linux\'ta debugger\'ın temelini — ptrace, yazılım breakpoint\'i (0xCC), single-step ve watchpoint — makine seviyesinde açıklar.',
+  meta: ['~30 dk', 'ön koşul: assembly okuma, süreç/sinyal kavramı', 'platform: Linux x86-64', 'derinlik: man + çekirdek kaynağı + deney'],
+  intuition: {
+    paras: [
+      'Dinamik analiz programı <b>çalışırken</b> incelemektir: durdur, register ve belleğe bak, bir komut ilerle, değeri değiştir, devam et. Bunu mümkün kılan şey, bir sürecin (debugger) başka bir süreci (hedef) gözetlemesine ve kontrol etmesine izin veren bir çekirdek arayüzüdür. Linux\'ta bu arayüz <b><code>ptrace</code></b>\'tir; macOS\'ta Mach exception\'ları ve <code>task_for_pid</code> benzer rolü oynar.',
+      'Bir <b>yazılım breakpoint\'i</b> şaşırtıcı derecede basittir: debugger, durmak istediğin adresteki orijinal baytı saklar ve yerine tek baytlık bir <code>INT3</code> komutu (<code>0xCC</code>) yazar. CPU oraya gelince bir kesme (trap) üretir, çekirdek bunu debugger\'a bildirir, debugger da kontrolü eline alır. Devam ederken orijinal baytı geri koyar, tek adım atar ve breakpoint\'i tekrar kurar. "Breakpoint" dediğin şey, bu bayt değiş-tokuşundan ibarettir.'
+    ],
+    ideas: [
+      { b: 'ptrace = gözetleme hakkı', span: 'Bir süreç ptrace ile başka bir sürece bağlanır; durdurma, register/bellek okuma-yazma ve sinyal yakalama bu arayüzden gelir.' },
+      { b: 'INT3 = 0xCC', span: 'Yazılım breakpoint, hedef bellekteki bir baytı 0xCC ile değiştirmektir; CPU oraya gelince trap üretir.' },
+      { b: 'Donanım watchpoint', span: 'Bir veriye erişimi yakalamak için CPU\'nun debug register\'ları kullanılır; bellek değiştirmeden "bu adrese yazılırsa dur" denir.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir breakpoint baytı nasıl değiş-tokuş edilir?',
+    intro: 'Debugger bir adrese breakpoint koyup programı orada durdurduğunda baytlar ve kontrol nasıl el değiştirir? Adım adım izle.',
+    codeLabel: 'hedef bellekteki komut',
+    cmd: '(debugger ↔ hedef süreç)',
+    foot: 'Baytlar örnektir. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">; hedefteki fonksiyon</span>' },
+      { t: '0x1140: 55        push rbp' },
+      { t: '0x1141: 48 89 e5  mov rbp, rsp' },
+      { t: '0x1144: e8 .. call hesapla   <span class="c">← buraya bp</span>' },
+      { t: '0x1149: 89 45 fc  mov [rbp-4], eax' }
+    ],
+    steps: [
+      { pc: [2,3,4], title: 'Breakpoint koy', who: 0, bp: false, hot: '0x1144',
+        text: 'Debugger <code>0x1144</code>\'e breakpoint ister. Önce oradaki <b>orijinal baytı (<code>0xE8</code>) saklar</b>, sonra yerine <code>0xCC</code> (INT3) yazar — ptrace\'in <code>POKETEXT</code> yeteneğiyle hedef belleği değiştirir.',
+        term: ['orijinal bayt saklandı: 0xE8', '0x1144 ← 0xCC (INT3) yazıldı'] },
+      { pc: [2,3], title: 'Program çalışır', who: 1, bp: true, hot: '0x1140',
+        text: 'Debugger <code>PTRACE_CONT</code> ile hedefi devam ettirir. CPU komutları normal işler: push, mov… breakpoint\'li adrese doğru ilerliyor.',
+        term: ['PTRACE_CONT → hedef çalışıyor', 'push rbp; mov rbp,rsp ...'] },
+      { pc: [4], title: 'INT3 tetiklenir', who: 0, bp: true, hot: '0x1144',
+        text: 'CPU <code>0x1144</code>\'teki <code>0xCC</code>\'ye gelir ve bir <b>trap (SIGTRAP)</b> üretir. Çekirdek hedefi durdurur ve debugger\'ı uyandırır — <code>waitpid</code> döner. Kontrol artık debugger\'da; register ve belleği okuyabilir.',
+        term: ['INT3 → SIGTRAP', 'çekirdek: hedef durdu, debugger uyandı', 'rip = 0x1145 (INT3 sonrası)'] },
+      { pc: [4], title: 'Onar, tek adım at, geri kur', who: 0, bp: false, hot: '0x1144',
+        text: 'Devam etmek için debugger: (1) <code>0x1144</code>\'e orijinal <code>0xE8</code>\'i geri yazar, (2) <code>rip</code>\'i geri alıp <b>tek adım</b> (<code>PTRACE_SINGLESTEP</code>) ile o komutu gerçek hâliyle çalıştırır, (3) sonra <code>0xCC</code>\'yi tekrar koyar. Böylece breakpoint bir sonraki geçişte de çalışır. Kullanıcı bunların hiçbirini görmez.',
+        term: ['0x1144 ← 0xE8 (geri)', 'single-step: call çalıştı', '0x1144 ← 0xCC (tekrar kur)'] }
+    ],
+    render: function (s, el, u) {
+      var rows = [
+        { a: '0x1140', c: '55  push rbp' },
+        { a: '0x1141', c: '48 89 e5  mov rbp,rsp' },
+        { a: '0x1144', c: s.bp ? 'CC  (INT3) ← bp' : 'e8  call hesapla' },
+        { a: '0x1149', c: '89 45 fc  mov [rbp-4],eax' }
+      ];
+      var mem = rows.map(function (r) {
+        var cls = 'b' + (r.a === '0x1144' && s.bp ? ' bp' : (r.a === s.hot ? ' hot' : ''));
+        return '<div class="' + cls + '"><span>' + r.a + '</span><b>' + u.esc(r.c) + '</b></div>';
+      }).join('');
+      var who = '<div class="who"><div class="p' + (s.who === 0 ? ' on' : '') + '"><b>Debugger</b><span>' +
+        (s.who === 0 ? 'kontrol onda: bayt yaz, register oku' : 'bekliyor (waitpid)') + '</span></div>' +
+        '<div class="p' + (s.who === 1 ? ' on' : '') + '"><b>Hedef süreç</b><span>' +
+        (s.who === 1 ? 'çalışıyor (PTRACE_CONT)' : 'durduruldu (SIGTRAP)') + '</span></div></div>';
+      el.innerHTML = '<p class="lab-label">Hedef bellek</p><div class="mem">' + mem + '</div>' + who;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: debugger hangi ilkellerin üstünde durur?',
+    html: `<p class="lead">Lab\'daki bayt değiş-tokuşu hikâyenin iskeleti; asıl ayrıntı tek bir sistem çağrısında (<code>ptrace</code>), onu süren SIGTRAP + <code>waitpid</code> döngüsünde, donanımın debug register\'larında ve programın "izleniyor muyum?" sorusunu nasıl sorduğunda saklı. Bu bölüm o katmanı man sayfası ve çekirdek kaynağı seviyesinde açar. Her teknik savunma gözüyle anlatılır: anti-debug, bir programın bütünlüğünü koruma çabasıdır; analistin işi onu kavramaktır, silahlandırmak değil.</p>
+
+<h3>1. ptrace(2): tek çağrı, bir sürü istek</h3>
+<p>Linux\'ta bütün yerel debugger\'ların (gdb, lldb, strace) tabanında tek bir sistem çağrısı vardır: <code>ptrace(request, pid, addr, data)</code>. İlk argüman ne istediğini söyler; geri kalan üçü isteğe göre anlam değiştirir. İki süreç arasında bir <strong>tracer–tracee</strong> (izleyen–izlenen) ilişkisi kurar ve bu ilişki bir sürecin başka bir sürecin yürütmesini durdurmasına, register ve belleğini okuyup yazmasına izin verir. Temel istekler:</p>
+<div class="deflist">
+<div><dt>PTRACE_TRACEME</dt><dd>Çocuk kendini izlenmeye açar; genelde <code>fork</code> sonrası, <code>execve</code> öncesi çağrılır. Bundan sonra çocuğa gelen her sinyal ebeveyni (tracer) durdurup haberdar eder.</dd></div>
+<div><dt>PTRACE_ATTACH / PTRACE_SEIZE</dt><dd>Zaten çalışan bir sürece sonradan bağlanmak. ATTACH hedefe bir SIGSTOP yollar (davranışı değiştirir); daha yeni SEIZE sinyal enjekte etmeden bağlanır ve daha zengin seçenekler sunar. Bir süreç aynı anda yalnızca <em>tek</em> bir tracer\'a sahip olabilir — anti-debug\'ın dayanağı budur.</dd></div>
+<div><dt>PTRACE_PEEKTEXT / PTRACE_POKETEXT</dt><dd>Hedefin adres uzayından bir makine kelimesi okuma/yazma. Yazılım breakpoint\'i yerleştirmek (0xCC yazmak) ve belleği incelemek bununla olur. Toplu okuma için yavaştır; bu yüzden modern araçlar <code>/proc/pid/mem</code> veya <code>process_vm_readv</code> tercih eder.</dd></div>
+<div><dt>PTRACE_GETREGS / PTRACE_SETREGS / PTRACE_GETREGSET</dt><dd>Register setini okuma/yazma. <code>rip</code>\'i geri almak, bir dönüş değerini kurcalamak, kayan nokta/SIMD durumunu görmek bu yolla olur. GETREGSET mimariden bağımsız biçimdir (<code>NT_PRSTATUS</code> gibi "note" tipleriyle; ARM64 yalnızca bunu destekler).</dd></div>
+<div><dt>PTRACE_CONT / PTRACE_SINGLESTEP / PTRACE_SYSCALL</dt><dd>Devam ettir; tek komut çalıştırıp tekrar dur; ya da bir sonraki syscall giriş/çıkışında dur. Üçü de tracee\'yi çalıştırır, fark durma koşulundadır. CONT\'a bir sinyal numarası verilerek bekleyen sinyal hedefe iletilebilir veya yutulabilir.</dd></div>
+<div><dt>PTRACE_POKEUSER / PTRACE_PEEKUSER</dt><dd>Çekirdekteki <code>USER</code> alanına erişim: register\'ların yanında <strong>debug register\'ları (DR0–DR7)</strong> da buradadır. Donanım breakpoint/watchpoint tam olarak bu istekle kurulur.</dd></div>
+</div>
+<div class="manpage src-posix"><div class="ref">2 ptrace · DESCRIPTION</div><p class="orig">The ptrace() system call provides a means by which one process (the "tracer") may observe and control the execution of another process (the "tracee"), and examine and change the tracee's memory and registers.</p><p>Man sayfasının açılış cümlesi işin tamamını özetler: gözlemlemek (durdur, oku), kontrol etmek (devam ettir, tek adımla) ve değiştirmek (register/bellek yaz). Bir debugger\'ın yaptığı her şey bu üç fiilin birleşimidir. ptrace bir <strong>sinyal + <code>wait</code></strong> protokolü üzerinden çalışır: tracee her durduğunda tracer onu <code>waitpid</code> ile "toplar".</p></div>
+
+<h3>2. SIGTRAP + waitpid: tracer\'ın ana döngüsü</h3>
+<p>ptrace\'i anlamanın anahtarı, bir debugger\'ın aslında bir <strong>olay döngüsü</strong> olduğunu görmektir. Tracee ne zaman dursa (breakpoint, single-step, syscall, ya da herhangi bir sinyal), çekirdek onu <code>TASK_TRACED</code> durumuna sokar, tracer\'a bir <code>SIGCHLD</code> gönderir ve tracer\'ın <code>waitpid()</code> çağrısını döndürür. Tracer, dönen durum kelimesini çözümleyip ne olduğunu anlar:</p>
+<ul>
+<li><code>WIFSTOPPED(status)</code> doğruysa tracee bir sinyalle durdu; <code>WSTOPSIG(status)</code> hangi sinyal olduğunu verir. Yazılım breakpoint ve single-step <strong>SIGTRAP</strong> olarak görünür.</li>
+<li>Tracer registerları/belleği okur, işini yapar, sonra <code>PTRACE_CONT</code> ile devam ettirir ve tekrar <code>waitpid</code>\'e döner. Döngü budur.</li>
+<li>Bir SIGTRAP olmayan sinyal geldiğinde (ör. hedef gerçekten SIGSEGV aldı) tracer buna karar verir: sinyali hedefe iletir mi (<code>PTRACE_CONT, SIGSEGV</code>) yoksa yutar mı? Bu "sinyal enjeksiyonu", debugger\'ın hedefin sinyal akışına ortak olmasıdır — ayrıntısı [[linux-signals]] modülünde.</li>
+</ul>
+<p>INT3\'ün neden tam da SIGTRAP ürettiğini donanımda görmek için: <code>0xCC</code> baytı #BP istisnasını (vektör 3) tetikler, çekirdek bunu kullanıcı modundan geldiğinde bir SIGTRAP\'e çevirir ve izlenen süreçte sinyal, kullanıcı alanına hiç ulaşmadan tracer\'a raporlanır.</p>
+<div class="manpage src-code"><div class="ref">kernel/signal.c — ptrace_stop()</div><p>İzlenen bir süreç sinyal işlemeye girdiğinde (<code>get_signal</code> → <code>ptrace_signal</code>) çekirdek <code>ptrace_stop()</code> çağırır: tracee <code>TASK_TRACED</code> yapılır, tracer uyandırılır ve tracee, tracer bir <code>PTRACE_CONT/SINGLESTEP</code> gönderene kadar uyur. Yani "program breakpoint\'te durdu" dediğimiz an, çekirdekte bu fonksiyonun içinde bir uyku (schedule) halidir.</p></div>
+
+<h3>3. Yazılım breakpoint: 0xCC dansının tamamı</h3>
+<p>Lab bir breakpoint\'in dört adımını gösterdi; burada neden her adımın şart olduğunu açalım. <code>INT3</code> komutu <strong>tek baytlıktır</strong> (<code>0xCC</code>); bu kritik, çünkü hedefteki herhangi bir komutun ilk baytını, o komutun uzunluğunu bilmeye gerek kalmadan ezebilir. Breakpoint\'li adrese gelen CPU bir trap üretir.</p>
+<ol>
+<li><strong>Kur:</strong> debugger orijinal baytı <code>PEEKTEXT</code> ile okur, saklar, yerine <code>POKETEXT</code> ile <code>0xCC</code> yazar.</li>
+<li><strong>Vur:</strong> CPU <code>0xCC</code>\'ye gelir → SIGTRAP → tracer durur. Ama <code>rip</code> artık INT3\'ten <em>bir sonraki</em> baytı gösterir (INT3 işlendi), bu yüzden debugger <code>rip</code>\'i bir geri alır.</li>
+<li><strong>Onar ve geç:</strong> orijinal bayt geri yazılır, komut <code>PTRACE_SINGLESTEP</code> ile gerçek hâliyle bir kez çalıştırılır.</li>
+<li><strong>Yeniden kur:</strong> breakpoint bir sonraki geçişte de çalışsın diye <code>0xCC</code> tekrar yazılır, sonra <code>PTRACE_CONT</code>.</li>
+</ol>
+<p>Bu yüzden yazılım breakpoint\'i <strong>sınırsız sayıda</strong> konabilir ama bir bedeli vardır: hedefin kod belleğini değiştirir. Kendi baytlarını okuyan (checksum/self-integrity) programlar bunu fark eder; salt-okunur (RX) sayfalara yazmak için debugger\'ın sayfayı geçici yazılabilir yapması gerekir. Statik analizle (disassembly) breakpoint koyacağın yeri bulmak bu modülün kardeşidir: [[reverse-static]].</p>
+<div class="manpage src-book"><div class="ref">Reversing (Eilam) / How Debuggers Work — paraphrase</div><p>Klasik tersine mühendislik kaynakları breakpoint\'i bir "bayt yaması" olarak tanımlar: analiz aracı, akışı kesmek istediği noktaya mimarinin trap komutunu (x86\'da INT3) yerleştirir ve orijinali saklar. Vurgulanan ders, breakpoint\'in sihirli bir çekirdek nesnesi değil, kodun kendisinde yapılan geçici ve geri alınabilir bir değişiklik olduğudur — bu yüzden tespit edilebilir ve bu yüzden onarım şarttır.</p></div>
+
+<h3>4. Donanım breakpoint ve watchpoint: DR0–DR7</h3>
+<p>0xCC belleği kirletir; bazen de istediğin şey bir <em>komutta</em> değil bir <em>veride</em> durmaktır: "bu değişken ne zaman değişti?". Her ikisinin cevabı CPU\'nun <strong>debug register\'larıdır</strong>. x86-64\'te dört adres slotu ve iki kontrol yazmacı vardır:</p>
+<div class="deflist">
+<div><dt>DR0–DR3</dt><dd>Dört lineer adres slotu. Her biri bir breakpoint/watchpoint adresini tutar — bu yüzden donanım breakpoint sayısı tipik olarak <strong>4 ile sınırlıdır</strong>.</dd></div>
+<div><dt>DR6 — durum</dt><dd>Hangi slotun tetiklendiğini söyleyen "debug status". İstisna geldiğinde B0–B3 bitlerinden hangisi set ise o slot vurdu demektir.</dd></div>
+<div><dt>DR7 — kontrol</dt><dd>Asıl beyin: her slotu etkinleştirir (local/global enable), her slot için <em>erişim tipi</em> (çalıştırma / yazma / okuma-yazma) ve <em>uzunluk</em> (1/2/4/8 bayt) belirler.</dd></div>
+</div>
+<p>DR7\'nin alan düzeni — bir watchpoint\'in gerçekte nasıl kurulduğu buradadır:</p>
+<div class="bitstrip">
+  <div class="bitcell wide sec"><span class="r">31:16</span><span class="nm">LEN3·RW3 … LEN0·RW0 (her slot için uzunluk + erişim tipi)</span></div>
+  <div class="bitcell"><span class="r">13</span><span class="nm">GD</span></div>
+  <div class="bitcell"><span class="r">9</span><span class="nm">GE</span></div>
+  <div class="bitcell"><span class="r">8</span><span class="nm">LE</span></div>
+  <div class="bitcell k"><span class="r">7</span><span class="nm">G3</span></div>
+  <div class="bitcell k"><span class="r">6</span><span class="nm">L3</span></div>
+  <div class="bitcell k"><span class="r">5</span><span class="nm">G2</span></div>
+  <div class="bitcell k"><span class="r">4</span><span class="nm">L2</span></div>
+  <div class="bitcell k"><span class="r">3</span><span class="nm">G1</span></div>
+  <div class="bitcell k"><span class="r">2</span><span class="nm">L1</span></div>
+  <div class="bitcell k"><span class="r">1</span><span class="nm">G0</span></div>
+  <div class="bitcell k"><span class="r">0</span><span class="nm">L0</span></div>
+  <span class="legend">Alt 8 bit (k): her slotun local/global enable\'ı. Üst 16 bit (sec): RWi = 00 çalıştır · 01 yazma · 11 okuma-yazma; LENi = 00 1B · 01 2B · 11 4B · 10 8B. GD biti debug register\'lara erişimin kendisini yakalar.</span>
+</div>
+<p>RWi alanı <code>00</code> ise o slot bir <strong>donanım breakpoint</strong>\'tir (adres çalıştırılınca durur); <code>01</code>/<code>11</code> ise bir <strong>watchpoint</strong>\'tir (adrese yazılınca / okunup-yazılınca durur). Belleği hiç değiştirmediği için checksum kontrollerine görünmez ve salt-okunur kodda çalışır; karşılığında sayısı azdır. ptrace tarafında bunlar <code>PTRACE_POKEUSER</code> ile <code>USER</code> alanındaki <code>u_debugreg[]</code> dizisine yazılarak kurulur.</p>
+<div class="manpage src-docs"><div class="ref">GDB — break / hbreak / watch / rwatch / awatch</div><p>GDB\'de <code>break</code> yazılım breakpoint\'i (0xCC), <code>hbreak</code> donanım breakpoint\'i (DR slotu) kurar. Veri için: <code>watch ifade</code> yazmada, <code>rwatch</code> okumada, <code>awatch</code> her ikisinde durur ve mümkünse donanım watchpoint kullanır. GDB donanım slotu bittiğinde "yazılım watchpoint"e düşebilir — bu, her komutta ifadeyi yeniden değerlendirmek demektir ve programı yüzlerce kat yavaşlatır; donanım watchpoint\'in değeri tam da bu farktır.</p></div>
+
+<h3>5. Single-step ve TF (trap flag)</h3>
+<p>Breakpoint\'i onarıp geçmek için gereken "tek komut çalıştır" yeteneği donanımda <strong>TF (trap flag)</strong> ile sağlanır: EFLAGS\'teki bu bit 1 yapılırsa CPU <em>her</em> komuttan sonra bir #DB (debug) istisnası üretir. <code>PTRACE_SINGLESTEP</code> çekirdeğe "tracee\'yi devam ettirirken TF\'yi set et" der; tracee bir komut çalıştırır, #DB → SIGTRAP → tracer tekrar durur. Böylece debugger kodu komut komut yürütebilir. Daha kaba taneli <code>PTRACE_SINGLEBLOCK</code> ise temel blok (basic block) sınırında durur — her dallanmada, her komutta değil.</p>
+<p>Single-step\'in bedeli performanstır: her komut bir tur çekirdek–tracer gidiş-gelişi demektir. Bu yüzden analist "şuraya kadar koş" (breakpoint) ile "burayı komut komut incele" (single-step) arasında sürekli geçiş yapar. Anti-debug kodu da bunu kullanır: adımlanan kod ölçülebilir derecede yavaştır, dolayısıyla iki komut arasında geçen zamanı (<code>rdtsc</code>) ölçmek bir debugger\'ı ele verebilir.</p>
+<div class="manpage src-code"><div class="ref">arch/x86 — user_enable_single_step()</div><p>Çekirdek single-step isteğini <code>user_enable_single_step()</code> ile karşılar: tracee\'nin kaydedilmiş bayrak register\'ında TF bitini set eder; komut çalışıp #DB gelince <code>user_disable_single_step()</code> onu geri temizler. Yani "tek adım" soyutlaması, kullanıcıya görünmeyen bir donanım bayrağının açılıp kapanmasından ibarettir.</p></div>
+
+<h3>6. Register ve belleği okumak/yazmak</h3>
+<p>Tracee durduğunda debugger iç durumunu görebilir. Register\'lar için <code>PTRACE_GETREGS</code> bir <code>struct user_regs_struct</code> doldurur (rax, rbx, …, rip, eflags); <code>SETREGS</code> ise geri yazar — bir fonksiyonun dönüş değerini değiştirmek ya da <code>rip</code>\'i başka yere "ışınlamak" tam olarak budur. Taşınabilir yol <code>PTRACE_GETREGSET</code> + <code>NT_PRSTATUS</code>\'tur; ARM64 gibi mimariler yalnızca bunu destekler.</p>
+<p>Bellek için üç yol vardır: (1) <code>PTRACE_PEEKTEXT/POKETEXT</code> — kelime kelime, yavaş; (2) <code>/proc/pid/mem</code> dosyasını <code>pread/pwrite</code> ile açmak — büyük bloklar için hızlı; (3) <code>process_vm_readv/writev</code> — tracee\'yi durdurmaya bile gerek kalmadan, tek syscall\'da iki adres uzayı arasında veri taşımak. Modern gdb bunların karışımını kullanır. Bütün bu erişimler sanal adres uzayı ve sayfa izinleriyle sınırlıdır — bir debugger okuyamadığı belleği yine okuyamaz.</p>
+<div class="manpage src-posix"><div class="ref">2 process_vm_readv · DESCRIPTION</div><p>Bu çağrılar, çağıran sürecin ("yerel") adres uzayı ile <code>pid</code> ile belirtilen sürecin ("uzak") adres uzayı arasında doğrudan veri taşır. Debugger\'lar hedefin belleğinden büyük yapıları (string tabloları, yığın çerçeveleri) ptrace\'in kelime-kelime darboğazına girmeden çekmek için bunu kullanır; erişim yine hedefi okuma yetkisine (<code>PTRACE_MODE_ATTACH</code> benzeri kontrol) tabidir.</p></div>
+
+<h3>7. Debugger olmadan izleme: strace ve ltrace</h3>
+<p>Her dinamik analiz interaktif debugger gerektirmez. <strong>strace</strong> bir programın yaptığı <em>sistem çağrılarını</em> (ve argüman/dönüş değerlerini) dökümler; perde arkasında <code>PTRACE_SYSCALL</code> (ya da hız için seccomp-BPF filtresi) kullanır: tracee her syscall\'ın girişinde ve çıkışında durur, strace register\'lardan numarayı ve argümanları okur, yazdırır, devam ettirir. Bir programın hangi dosyalara dokunduğunu, hangi ağ bağlantılarını açtığını anlamanın en hızlı yoludur; syscall arayüzünün kendisi [[linux-syscalls]] modülünde.</p>
+<p><strong>ltrace</strong> ise <em>kütüphane çağrılarını</em> (ör. <code>malloc</code>, <code>strcmp</code>, <code>getenv</code>) izler; bunu PLT girişlerine breakpoint koyarak ya da dinamik sembolleri kancalayarak yapar. Zararlı yazılım analizinde "program hangi kütüphane fonksiyonuyla ne yapıyor" sorusuna hızlı yanıt verir — ama birçok dağıtımda varsayılan kurulu değildir ve statik bağlı (statically linked) ikililerde işe yaramaz. İkisi de tek tek adımlamadan, programın <em>davranışını</em> gözlemlemenin yoludur; aynı felsefe sandbox tabanlı [[malware-dynamic]] analizinin temelidir.</p>
+<div class="manpage"><div class="ref">1 strace · -c</div><p><code>strace -c</code> her syscall\'ı tek tek basmak yerine bir <strong>özet tablo</strong> üretir: çağrı sayısı, harcanan zaman ve hata sayısı. Bir programın "neyle meşgul olduğunu" (çok mu <code>read</code> yapıyor, çok mu <code>futex</code> bekliyor) tek bakışta gösterir. Dezavantajı: ptrace her syscall\'da iki durak demektir, yani strace altında program belirgin biçimde yavaşlar — ölçüm, gözlemlenen sistemi değiştirir.</p></div>
+
+<h3>8. Dinamik ikili enstrümantasyon: Frida, Pin, DynamoRIO</h3>
+<p>ptrace güçlüdür ama her durakta çekirdek–tracer gidiş-gelişi pahalıdır ve komut komut analiz yavaştır. <strong>Dinamik ikili enstrümantasyon (DBI)</strong> farklı bir yaklaşım alır: hedefin koduna kendi analiz kodunu <em>dokur</em> ve doğrudan süreç içinde çalıştırır. <strong>Pin</strong> ve <strong>DynamoRIO</strong> kodu çalışma anında yeniden derler (JIT), araya "her komut/blok çalışınca şunu say/kaydet" kancaları ekler. <strong>Frida</strong> ise süreç içine bir ajan enjekte eder: <code>Interceptor</code> ile fonksiyon giriş/çıkışına JavaScript kanca iliştirmek, <code>Stalker</code> ile komut akışını izlemek, bellek okuyup yazmak mümkündür.</p>
+<p>Fark şudur: debugger "durdur, bak, devam et" ritmindeyken DBI "akışı hiç durdurmadan araya gir" mantığındadır — milyonlarca olayı düşük maliyetle toplayabilir. Mobil uygulama analizinin ve runtime kancanın merkezinde bu durur; silahlandırılmış kullanımı ve uygulamanın bunu nasıl tespit ettiği ayrı bir modülde ele alınır: [[offensive-instrumentation]].</p>
+<div class="manpage src-docs"><div class="ref">Frida — Interceptor &amp; Stalker</div><p>Frida belgeleri iki temel ilkeli ayırır: <code>Interceptor.attach(adres, {onEnter, onLeave})</code> bir fonksiyonun giriş ve çıkışına kanca koyar (argümanları/dönüşü görmek ve değiştirmek için); <code>Stalker</code> ise bir thread\'in çalıştırdığı her temel bloğu takip eder (kapsam/iz çıkarmak için). İkisi de ptrace breakpoint\'inden farklı olarak süreç içinde, durak maliyeti olmadan çalışır — bu yüzden "canlı davranışı" ölçekte toplamaya uygundur.</p></div>
+
+<h3>9. Anti-debugging ve tespiti (savunma çerçevesi)</h3>
+<p>Bir program izlendiğini anlamak isteyebilir — lisans koruması, hile önleme ya da zararlı yazılımın analizi zorlaştırması için. Analistin işi bu kontrolleri <em>tanımak</em>, böylece davranışı doğru yorumlamaktır. Başlıca teknikler ve neden çalıştıkları:</p>
+<div class="deflist">
+<div><dt>Self-attach (PTRACE_TRACEME)</dt><dd>Program kendi kendine <code>ptrace(PTRACE_TRACEME)</code> çağırır. Bir sürecin tek bir tracer\'ı olabildiği için, sonradan bağlanmak isteyen debugger <code>EPERM</code> alır. Basit ve yaygın; ama strace ile çağrının kendisi görünür.</dd></div>
+<div><dt>TracerPid taraması</dt><dd>Program <code>/proc/self/status</code> dosyasındaki <code>TracerPid</code> alanını okur: 0 değilse biri onu izliyor demektir. Çekirdeğin sağladığı doğrudan bir gözlemdir, kandırması zordur (yalanlamak için çekirdek/LD_PRELOAD müdahalesi gerekir).</dd></div>
+<div><dt>Zamanlama kontrolü</dt><dd>İki nokta arasında <code>rdtsc</code> ile geçen çevrimi ölçmek: single-step ya da breakpoint altında kod milyonlarca kat yavaşlar. Eşik aşılırsa "izleniyorum" sonucu çıkarılır. Donanım breakpoint bu ölçümlere daha az görünür.</dd></div>
+<div><dt>0xCC/breakpoint taraması</dt><dd>Program kendi kod baytlarını okuyup <code>0xCC</code> arar ya da bir checksum hesaplar. Yazılım breakpoint\'i belleği değiştirdiği için yakalanır — bu yüzden analist donanım breakpoint\'e geçer.</dd></div>
+</div>
+<p>Analistin karşı-oyunu yıkıcı değil, kavramsaldır: donanım breakpoint kullanmak (belleği kirletmez), <code>ptrace_scope</code> ve <code>TracerPid</code> yanıtlarını gözlemleyip kontrolleri haritalamak, ya da baştan DBI/emülasyona geçmek. Bu kedi-fare, [[malware-dynamic]] analizinin günlük gerçeğidir. Çekirdek tarafında kimin kime attach edebileceğini <strong>Yama LSM</strong> belirler:</p>
+<div class="manpage src-code"><div class="ref">kernel/ptrace.c — __ptrace_may_access() / Yama</div><p>Her attach girişimi <code>__ptrace_may_access()</code> denetiminden geçer; <code>/proc/sys/kernel/yama/ptrace_scope</code> değeri bunu sıkılaştırır: <strong>0</strong> klasik (aynı kullanıcı her sürece), <strong>1</strong> yalnızca ebeveyn-çocuk (çoğu masaüstü dağıtımın varsayılanı; bu yüzden rastgele bir sürece gdb ile attach "Operation not permitted" verir), <strong>2</strong> yalnızca <code>CAP_SYS_PTRACE</code>, <strong>3</strong> attach tümüyle kapalı. Güvenlik amacı: bir ele geçirilen sürecin kardeş süreçlerin belleğini (parola, anahtar) ptrace ile okumasını engellemek.</p></div>
+
+<h3>10. Core dump ve post-mortem analiz</h3>
+<p>Her analiz program çalışırken yapılmaz. Bir süreç ölümcül bir sinyalle (SIGSEGV, SIGABRT) çökerse çekirdek, o anki bellek ve register durumunu bir <strong>core dump</strong> dosyasına yazabilir. Bu dosya, çöküş anının donmuş bir fotoğrafıdır: gdb onu canlı süreç yerine yükleyip (<code>gdb prog core</code>) yığını geri izleyebilir (<code>bt</code>), register ve değişkenleri okuyabilir — ama artık <em>devam ettiremez</em>, çünkü canlı bir tracee yoktur. Buna <strong>post-mortem (ölüm sonrası) analiz</strong> denir ve çöküş anını yeniden üretmek zor olduğunda paha biçilmezdir.</p>
+<p>Core dump\'ın üretilip üretilmeyeceğini <code>ulimit -c</code> (kaynak sınırı) ve çekirdeğin <code>/proc/sys/kernel/core_pattern</code> ayarı belirler; birçok sistem core\'u bir yöneticiye (systemd-coredump, apport) borular. Dump formatı çalıştırılabilirle aynıdır — <strong>ELF</strong> — ama tipi <code>ET_CORE</code>\'dur ve içinde program segmentleri yerine bellek bölgelerinin anlık kopyaları ile register durumunu taşıyan <code>NT_PRSTATUS</code> "note"ları bulunur. Yani canlı ptrace ile <code>GETREGSET</code>\'ten okuduğun register seti ile core dosyasındaki register seti aynı biçimdedir; biri canlı, biri dondurulmuş.</p>
+<div class="manpage src-code"><div class="ref">fs/coredump.c — do_coredump()</div><p>Ölümcül sinyal işlenirken çekirdek <code>do_coredump()</code>\'a girer: kaynak sınırını ve <code>core_pattern</code>\'ı kontrol eder, bir ELF <code>ET_CORE</code> dosyası (veya boru) oluşturur, her bellek bölgesini ve thread register setlerini note olarak yazar. Güvenlik notu: setuid/ayrıcalıklı süreçlerin core\'u varsayılan olarak bastırılır, çünkü dump bellekteki sırları (anahtar, parola) diske düşürür.</p></div>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir breakpoint vuruşunun çekirdek yolculuğu',
+    html: '<p class="prose">Tracer\'ın <code>0x1144</code>\'e yazdığı <code>0xCC</code>\'ye tracee geldiğinde olanlar — donanım istisnasından tracer\'ın <code>waitpid</code>\'inin dönmesine kadarki yol (Linux x86-64). İlkel olarak, bir breakpoint vuruşu çekirdekte bir SIGTRAP teslimidir:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CPU</span><span class="where">donanım</span><p>Tracee <code>0x1144</code>\'teki <code>0xCC</code> baytını çalıştırır; bu INT3 komutudur ve #BP istisnasını (vektör 3) tetikleyerek çekirdeğe tuzağa düşer.</p></div></li>' +
+      '<li class="boundary"><div>istisna sınırı · donanım → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/exc_int3" target="_blank" rel="noopener">exc_int3()</a><span class="where">arch/x86/kernel/traps.c</span><p>#BP giriş noktası. Kullanıcı modundan geldiyse (kprobe değil) işi <code>do_trap</code>\'e devreder: bu bir kullanıcı breakpoint\'idir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_trap" target="_blank" rel="noopener">do_trap() → force_sig_fault()</a><span class="where">arch/x86/kernel/traps.c · kernel/signal.c</span><p>SIGTRAP sinyalini tracee\'nin sinyal durumuna koyar (<code>si_code = TRAP_BRKPT</code>). Henüz kimse durmadı; sinyal sadece kuyruğa girdi.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/get_signal" target="_blank" rel="noopener">get_signal() → ptrace_signal()</a><span class="where">kernel/signal.c</span><p>Tracee kullanıcı alanına dönmeden sinyalleri işler. İzlenen bir süreçte sinyal, kullanıcı handler\'ına gitmeden önce tracer\'a gösterilmek üzere yakalanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ptrace_stop" target="_blank" rel="noopener">ptrace_stop()</a><span class="where">kernel/signal.c</span><p>Tracee\'yi <code>TASK_TRACED</code> yapar, tracer\'ı uyandırır (ebeveyne <code>SIGCHLD</code>) ve tracee\'yi uyutur. "Program breakpoint\'te durdu" dediğimiz an tam burasıdır — bir <code>schedule()</code> uykusu.</p></div></li>' +
+      '<li class="boundary"><div>bildirim sınırı · çekirdek → tracer (debugger)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/wait_task_stopped" target="_blank" rel="noopener">wait_task_stopped()</a><span class="where">kernel/exit.c</span><p>Debugger\'ın <code>waitpid()</code>\'i döner; durum kelimesi "SIGTRAP ile durdu" (<code>WIFSTOPPED</code>) der. Kontrol artık debugger\'da.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ptrace_request" target="_blank" rel="noopener">arch_ptrace() / ptrace_request()</a><span class="where">arch/x86/kernel/ptrace.c · kernel/ptrace.c</span><p>Debugger şimdi iş görür: <code>PTRACE_GETREGS</code> ile <code>rip</code>\'i okur (bir geri alır), <code>PTRACE_POKETEXT</code> ile <code>0x1144</code>\'e orijinal <code>0xE8</code>\'i geri yazar, <code>PTRACE_SINGLESTEP</code> ile komutu çalıştırır, <code>0xCC</code>\'yi tekrar kurar ve <code>PTRACE_CONT</code> ile döngüye döner.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Dikkat: yürüyüşün tamamı bir <strong>sinyal protokolüdür</strong>. INT3 donanımda bir istisna, çekirdekte bir SIGTRAP, tracer\'da bir <code>waitpid</code> dönüşüdür. ATTACH, single-step ve syscall durakları da aynı <code>ptrace_stop</code> → <code>wait</code> yolundan geçer; yalnızca durağı tetikleyen olay değişir.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. gdb ile breakpoint, register ve tek adım', p: 'main\'e breakpoint koy, çalıştır, rip\'i oku. Perde arkasında tam da deepDive\'daki 0xCC değiş-tokuşu çalışıyor. -batch tüm komutları çalıştırıp çıkar.',
+        shells: [
+          { label: 'terminal', copy: 'gdb -batch -ex \'break main\' -ex run -ex \'info registers rip\' ./a.out', pre: '<span class="c">$</span> gdb -batch -ex <span class="g">\'break main\'</span> -ex run -ex <span class="g">\'info registers rip\'</span> ./a.out' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: '', pre: 'Breakpoint 1 at <span class="y">0x1151</span>: file prog.c, line 4.\n\nBreakpoint 1, main () at prog.c:4\n4           printf(<span class="g">"merhaba\\n"</span>);\nrip            <span class="y">0x555555555151</span>      <span class="y">0x555555555151</span> &lt;main+8&gt;\n<span class="c"># adresler PIE+ASLR yüzünden her çalıştırmada değişir</span>' }
+        ] },
+      { h3: '2. Donanım watchpoint: veri ne zaman değişti?', p: 'Bir değişkene watchpoint koy; yazıldığı an program dursun. GDB mümkünse DR slotu (donanım) kullanır — belleği hiç kirletmez.',
+        shells: [
+          { label: 'terminal', copy: 'gdb -batch -ex \'break main\' -ex run -ex \'watch global_sayac\' -ex continue ./a.out', pre: '<span class="c">$</span> gdb -batch -ex <span class="g">\'break main\'</span> -ex run \\\n      -ex <span class="g">\'watch global_sayac\'</span> -ex continue ./a.out' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: '', pre: 'Hardware watchpoint 2: global_sayac\n\nHardware watchpoint 2: global_sayac\n\nOld value = <span class="y">0</span>\nNew value = <span class="y">1</span>\nmain () at prog.c:7\n7           global_sayac++;\n<span class="c"># "Hardware" ibaresi DR slotunun kullanıldığını gösterir</span>' }
+        ] },
+      { h3: '3. strace -c: syscall davranışının özeti', p: 'strace perde arkasında PTRACE_SYSCALL (ya da seccomp-BPF) kullanır: program her syscall\'da durur, strace argüman/dönüşü okur. -c ise tek tek basmak yerine özet tablo verir.',
+        shells: [
+          { label: 'terminal', copy: 'strace -c ls', pre: '<span class="c">$</span> strace -c ls' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: '', pre: '% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ----------------\n  0.00    0.000000           0        12           read\n  0.00    0.000000           0        24           mmap\n  0.00    0.000000           0         8         6 openat\n  0.00    0.000000           0         3           write\n  ...\n------ ----------- ----------- --------- --------- ----------------\n100.00    0.000000                   ~90        ~8 total\n<span class="c"># satırlar/sayılar sisteme ve dosya sayısına göre değişir</span>' }
+        ] },
+      { h3: '4. ltrace: kütüphane çağrılarını izle', p: 'ltrace syscall yerine libc/kütüphane çağrılarını (PLT breakpoint\'leriyle) gösterir. Not: birçok dağıtımda kurulu değildir ve statik bağlı ikililerde çalışmaz.',
+        shells: [
+          { label: 'terminal', copy: 'ltrace ./a.out', pre: '<span class="c">$</span> ltrace ./a.out\n<span class="c"># yoksa: sudo apt install ltrace  (ya da dnf/pacman)</span>' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: '', pre: 'puts(<span class="g">"merhaba"</span>)                          = 8\n+++ exited (status 0) +++\n<span class="c"># compiler printf("merhaba\\n")\'i puts\'a çevirmiş olabilir</span>' }
+        ] },
+      { h3: '5. İzleniyor muyum? TracerPid ve ptrace_scope', p: 'Anti-debug\'ın iki gözlemi: /proc/self/status\'taki TracerPid (0 değilse biri izliyor) ve Yama\'nın ptrace_scope değeri (kimin attach edebileceğini sınırlar). Savunma gözüyle: bir program bu dosyaları okuyarak kendini korur.',
+        shells: [
+          { label: 'terminal', copy: 'grep TracerPid /proc/self/status; cat /proc/sys/kernel/yama/ptrace_scope', pre: '<span class="c">$</span> grep TracerPid /proc/self/status\n<span class="c">$</span> cat /proc/sys/kernel/yama/ptrace_scope' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: '', pre: 'TracerPid:\t<span class="y">0</span>            <span class="c"># 0 → şu an izlenmiyor</span>\n<span class="y">1</span>                        <span class="c"># Yama: yalnızca ebeveyn attach edebilir (çoğu masaüstü varsayılanı)</span>\n\n<span class="c"># aynısını izleyici altında: değer değişir</span>\n<span class="c">$</span> strace -f sh -c <span class="g">\'grep TracerPid /proc/self/status\'</span>\nTracerPid:\t<span class="hi">31542</span>         <span class="c"># artık strace\'in pid\'i → izleniyor</span>' }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Bir yazılım breakpoint\'i (0xCC) gerçekte nedir?', opts: ['CPU\'nun özel bir komutu çağırması', 'Hedef bellekteki orijinal baytın saklanıp yerine INT3 (0xCC) yazılması', 'Programın yavaşlatılması'], answer: 'Hedef bellekteki orijinal baytın saklanıp yerine INT3 (0xCC) yazılması',
+        ok: 'Doğru. CPU 0xCC\'ye gelince trap üretir; debugger kontrolü alır. Devam ederken orijinal bayt geri konur.', no: 'İpucu: breakpoint bir bayt değiş-tokuşudur.' },
+      { q: 'Donanım watchpoint\'in yazılım breakpoint\'ine göre ayırt edici gücü nedir?', opts: ['Sınırsız sayıda olabilmesi', 'Belleği değiştirmeden veri erişimini (okuma/yazma) yakalayabilmesi', 'Daha hızlı olması'], answer: 'Belleği değiştirmeden veri erişimini (okuma/yazma) yakalayabilmesi',
+        ok: 'Doğru. CPU debug register\'larını kullanır; "bu değişken ne zaman değişti?" sorusunu yanıtlar. Sayısı donanımla sınırlıdır.', no: 'İpucu: watchpoint veriye erişimi yakalar ve belleği değiştirmez.' },
+      { q: 'Linux\'ta klasik bir anti-debugging hilesi nedir?', opts: ['Belleği şifrelemek', 'Programın kendisi ptrace(PTRACE_TRACEME) çağırıp tek izleyici slotunu kullanması', 'Çok thread açmak'], answer: 'Programın kendisi ptrace(PTRACE_TRACEME) çağırıp tek izleyici slotunu kullanması',
+        ok: 'Doğru. Bir süreç yalnızca bir kez izlenebildiği için, sonradan bağlanan debugger EPERM alır. Program ayrıca /proc/self/status\'taki TracerPid\'i de okuyabilir.', no: 'İpucu: bir süreç aynı anda kaç izleyiciye izin verir?' },
+      { q: 'Tek adım (single-step) donanım düzeyinde neyle gerçekleşir?', opts: ['Her komuttan sonra #DB üreten TF (trap flag) bitiyle', 'Belleğe 0xCC yazarak', 'Bir zamanlayıcı kesmesiyle'], answer: 'Her komuttan sonra #DB üreten TF (trap flag) bitiyle',
+        ok: 'Doğru. PTRACE_SINGLESTEP, EFLAGS\'teki TF bitini set eder; CPU her komuttan sonra bir #DB (debug) istisnası → SIGTRAP üretir. Breakpoint\'i onarıp geçmek bunu gerektirir.', no: 'İpucu: EFLAGS\'te hangi bit "her komuttan sonra tuzağa düş" der?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tersine mühendislik Modül 5', title: 'Apple platformunda LLDB ve DTrace', desc: 'LLDB\'nin komut modeli, Python köprüsü ve DTrace ile sistem geneli izleme.' },
+  sources: [
+    { href: 'https://man7.org/linux/man-pages/man2/ptrace.2.html', text: 'man 2 ptrace', note: 'debugger ilkelleri (birincil)' },
+    { href: 'https://eli.thegreenplace.net/2011/01/23/how-debuggers-work-part-1', text: 'How Debuggers Work (Bendersky)', note: 'INT3 / breakpoint ayrıntısı' },
+    { href: 'https://eli.thegreenplace.net/2011/01/27/how-debuggers-work-part-2-breakpoints', text: 'How Debuggers Work — Part 2', note: '0xCC değiş-tokuşu' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/ptrace.c', text: 'kernel/ptrace.c', note: 'ptrace_request, __ptrace_may_access' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/signal.c', text: 'kernel/signal.c', note: 'ptrace_stop, get_signal' },
+    { href: 'https://sourceware.org/gdb/current/onlinedocs/gdb/', text: 'GDB kılavuzu', note: 'break/hbreak/watch' },
+    { href: 'https://man7.org/linux/man-pages/man2/process_vm_readv.2.html', text: 'man 2 process_vm_readv', note: 'hızlı bellek okuma' },
+    { href: 'https://www.kernel.org/doc/Documentation/admin-guide/LSM/Yama.rst', text: 'Kernel docs: Yama', note: 'ptrace_scope değerleri' },
+    { href: 'https://frida.re/docs/javascript-api/', text: 'Frida JS API', note: 'Interceptor / Stalker' },
+    { href: 'https://nostarch.com/advanced-apple-debugging-reverse-engineering', text: 'Advanced Apple Debugging & RE', note: 'LLDB derinliği (kitap)' }
+  ],
+  pageTitle: 'Dinamik analiz: debugger iç yapısı'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

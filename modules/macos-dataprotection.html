@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>iOS Data Protection ve dosya şifreleme</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.keys { display: grid; gap: 7px; margin-top: 4px; }
+.keys .k { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.keys .k.hot { border-color: var(--track); background: var(--track-soft); }
+.keys .k b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.keys .k span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.keys .k .wrap { display: inline-block; font-size: 10.5px; font-family: var(--f-mono); color: var(--muted); margin-left: 6px; }
+.state2 { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.state2 b { color: var(--track); } .state2 .lk { color: #c2410c; }
+/* derinlemesine: anahtar hiyerarşisi / kilit-durumu bit şeridi (linux-vm .bitstrip deseninden) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'macos',
+  crumbs: 'macos › Data Protection › modül 30',
+  eyebrow: 'Modül 30 · macOS/iOS · Güvenlik',
+  titleHTML: 'iOS Data Protection: dosyayı parolaya bağlamak',
+  lede: 'Bir iPhone çalındığında, cihaz kilitliyse verinin okunamaması gerekir. Apple\'ın Data Protection mekanizması bunu, her dosyayı ayrı bir anahtarla şifreleyip o anahtarları kullanıcının parolasına ve donanıma zincirleyerek sağlar. Bu modül, anahtar hiyerarşisinin nasıl kurulduğunu, kilitli bir cihazın neden "şifreli bir tuğla" olduğunu ve "ilk açılıştan önce/sonra" (BFU/AFU) ayrımının neden bu kadar önemli olduğunu gösterir.',
+  meta: ['~28 dk', 'ön koşul: SEP, kriptografi temelleri', 'kaynak: Apple Platform Security · Levin — OS Internals', 'derinlik: Apple belgeleri + kamuya açık araştırma + deney (macOS)'],
+  ethic: '<b>Not.</b> Bu modül Data Protection\'ın <i>tasarımını</i> ve savunma özelliğini anlatır; bir cihazı açmanın yolunu değil. Kilit durumu (BFU/AFU) ve adli (forensic) çıkarımlar, "verinin neden ve ne zaman korunduğunu" göstermek için kavramsal olarak ele alınır — amaç, geliştiricinin veriyi doğru sınıfla işaretlemesini ve kullanıcının güçlü parolayı neden önemsemesi gerektiğini anlamaktır.',
+  intuition: {
+    paras: [
+      'Diskin tamamını tek bir anahtarla şifrelemek (full-disk encryption) yeterli değildir: o anahtar cihaz açıkken bellekte durur ve kilit ekranı arkasındaki veri de dahil her şey erişilebilir olur. Apple\'ın yaklaşımı daha incedir — <b>her dosya kendi anahtarıyla</b> şifrelenir ve bu dosya anahtarları, bir <b>sınıf anahtarına</b> (class key) sarılır (wrap). Sınıf anahtarı da kullanıcının parolasından ve donanım sırrından türetilen anahtarlara zincirlenir. Böylece "veriye erişim", "doğru parola + bu donanım + uygun kilit durumu" koşullarına bağlanır.',
+      'Zincirin tabanında <b>donanım</b> vardır: her cihaza özel, yazılımın asla okuyamadığı bir UID anahtarı ve <b>Secure Enclave</b> (SEP). Kullanıcı parolası tek başına zayıftır (4-6 hane), ama parola bu donanım UID\'siyle "örgülenir" (entangle) ve türetme SEP içinde, donanım hızında yapılır. Bu yüzden parolayı kaba kuvvetle denemek ancak <i>o cihazın</i> SEP\'inde mümkündür ve SEP her yanlış denemeden sonra gecikme dayatır. Sonuç: veri hem şifreli hem de pratikte parola olmadan açılamaz.'
+    ],
+    ideas: [
+      { b: 'Dosya başına anahtar', span: 'Her dosya ayrı rastgele anahtarla şifrelenir. Bu anahtar, dosyanın "koruma sınıfına" ait bir sınıf anahtarıyla sarılır.' },
+      { b: 'Koruma sınıfı = ne zaman erişilebilir', span: 'Sınıf, dosyanın hangi kilit durumunda açılabileceğini belirler: hep, ilk açılıştan sonra, yalnızca kilit açıkken.' },
+      { b: 'Parola + donanım örgüsü', span: 'Parola donanım UID\'siyle örgülenip SEP\'te türetilir; kaba kuvvet yalnızca o cihazda, gecikme dayatılarak mümkün.' }
+    ]
+  },
+  lab: {
+    heading: 'Anahtar hiyerarşisini ve kilidi izle',
+    intro: 'Kullanıcı parolasını girdiğinde bir dosyanın nasıl açıldığını adımla. Sonra cihaz kilitlendiğinde hangi anahtarın bellekten silindiğini ve verinin neden erişilemez olduğunu gör.',
+    codeLabel: 'anahtar zinciri',
+    cmd: 'unlock → derive → unwrap → read',
+    foot: 'Basitleştirilmiş model. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// donanım: UID anahtarı (yazılım okuyamaz) + SEP</span>' },
+      { t: 'parola + UID → (SEP içinde türet) → passcode key' },
+      { t: 'passcode key → class key\'i aç (unwrap)' },
+      { t: 'class key → dosya anahtarını aç' },
+      { t: 'dosya anahtarı → dosyayı çöz (AES)' },
+      { t: '<span class="c">// cihaz kilitlenince:</span>' },
+      { t: 'class key bellekten silinir → dosya kilitli' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Parola + donanım örgüsü', hot: ['uid','pass'],
+        text: 'Kullanıcı parolası tek başına kullanılmaz; cihaza özel, yazılımın okuyamadığı <b>donanım UID anahtarıyla</b> örgülenir ve türetme <b>SEP</b> içinde yapılır. Sonuç, <i>passcode key</i>\'dir. Bu örgü sayesinde parola denemeleri yalnızca o cihazın SEP\'inde yapılabilir ve her yanlış denemeye gecikme dayatılır — başka makineye kopyalanıp hızlıca kırılamaz.',
+        term: ['parola ⊕ UID → (SEP) → passcode key', 'kaba kuvvet: yalnızca bu cihazda + gecikmeli'] },
+      { pc: [3], title: 'Sınıf anahtarını aç', hot: ['pass','class'],
+        text: 'Passcode key, dosyanın koruma sınıfına ait <b>class key</b>\'i açar (unwrap). Class key\'ler bir <b>keybag</b>\'de sarılı tutulur. Doğru parola olmadan class key açılamaz; yani zincirin bu halkası parolaya bağlıdır.',
+        term: ['passcode key → class key (unwrap)', 'class key keybag\'de sarılı'] },
+      { pc: [4,5], title: 'Dosya anahtarı → veri', hot: ['class','file'],
+        text: 'Açılan class key, dosyanın kendi rastgele <b>dosya anahtarını</b> açar; o da dosya içeriğini <b>AES</b> ile çözer. Zincir tamamdır: donanım → parola → sınıf → dosya. Her dosya ayrı anahtar taşıdığı için bir anahtarın açığa çıkması yalnızca o dosyayı etkiler.',
+        term: ['class key → dosya anahtarı → AES çöz', 'dosya başına yalıtım'] },
+      { pc: [6,7], title: 'Kilit: anahtar bellekten silinir', hot: ['class'], locked: true,
+        text: 'Cihaz kilitlendiğinde, "yalnızca kilit açıkken" (Complete) sınıfının <b>class key\'i bellekten silinir</b>. Dosyanın şifreli içeriği diskte durur ama onu çözecek anahtar artık yoktur — veri, parola yeniden girilene dek matematiksel olarak erişilemezdir. "İlk açılıştan sonra" (AfterFirstUnlock) gibi sınıflar ise arka plan işleri için yeniden kilitlemede anahtarı tutar; sınıf seçimi bu dengeyi belirler.',
+        term: ['kilit → Complete class key silindi', 'şifreli veri diskte ama anahtar yok', '→ parola olmadan erişilemez'] }
+    ],
+    render: function (s, el, u) {
+      var hot = s.hot || [];
+      var ks = [
+        { id: 'uid', b: 'Donanım UID + SEP', s: 'cihaza özel, yazılım okuyamaz — zincirin tabanı' },
+        { id: 'pass', b: 'passcode key', s: 'parola ⊕ UID, SEP içinde türetildi', wrap: '← örgü' },
+        { id: 'class', b: 'class key (koruma sınıfı)', s: s.locked ? 'KİLİTLİ: bellekten silindi' : 'keybag\'de sarılı; passcode key açar', wrap: '← unwrap' },
+        { id: 'file', b: 'dosya anahtarı', s: 'dosya başına rastgele; AES ile içeriği çözer', wrap: '← unwrap' }
+      ];
+      var html = ks.map(function (k) {
+        var on = hot.indexOf(k.id) >= 0;
+        var lockedCls = (k.id === 'class' && s.locked) ? ' bad' : '';
+        return '<div class="k' + (on ? ' hot' : '') + '"><b>' + k.b + '</b><span>' + u.esc(k.s) + (k.wrap ? '<span class="wrap">' + k.wrap + '</span>' : '') + '</span></div>';
+      }).join('');
+      var line = s.locked
+        ? '<span class="lk">kilitli:</span> Complete sınıfının anahtarı yok → şifreli veri açılamaz.'
+        : 'zincir: <b>donanım → parola → sınıf → dosya</b>. Her halka bir öncekine bağlı.';
+      el.innerHTML = '<div class="keys">' + html + '</div><div class="state2">' + line + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: dosyayı parolaya ve donanıma bağlamak',
+    html: `<p class="lead">Lab, zincirin iskeletini gösterdi: donanım → parola → sınıf → dosya. Asıl ayrıntı, bu zincirin her halkasının <em>nasıl</em> kurulduğunda, anahtarların kilit durumuna göre ne zaman bellekte bulunduğunda ve "cihazı ele geçirdim" senaryosunda hangi verinin neden korunduğunda saklı. Bu bölüm Apple Platform Security kılavuzuna ve Levin'in OS Internals çalışmasına dayanır; Data Protection\'ın iOS tarafı büyük ölçüde kapalıdır (SEP içinde yürür), bu yüzden bazı ayrıntılar kamuya açık araştırmadan gelir ve açıkça işaretlenir.</p>
+
+<h3>1. Koruma sınıfları: ne zaman erişilebilir?</h3>
+<p>Data Protection\'ın kalbi, her dosyaya bir <b>koruma sınıfı</b> atamaktır; sınıf, o dosyanın <em>class key</em>\'inin hangi kilit durumunda bellekte tutulacağını belirler. Böylece güvenlik ile kullanılabilirlik arasındaki denge dosya bazında ayarlanır. API tarafında bunlar <code>NSFileProtection</code> sabitleridir:</p>
+<div class="deflist">
+<div><dt>Complete (NSFileProtectionComplete)</dt><dd>En güçlü. Dosya yalnızca cihaz kilidi açıkken erişilebilir; cihaz kilitlenince sınıf anahtarı bellekten silinir (Apple: kilitten kısa süre sonra). En hassas kullanıcı verisi için.</dd></div>
+<div><dt>Protected Unless Open (CompleteUnlessOpen)</dt><dd>Kilitliyken yeni açılamaz, ama <em>zaten açık</em> bir dosya kilitlenince de yazılmaya devam edebilir. Bunu asimetrik kripto (bir kerelik anahtar anlaşması) ile yapar: cihaz kilitliyken bile dosya oluşturulup <em>yazılabilir</em>, ama geri okumak için kilit açılmalıdır. Arka planda indirilen veri (ör. kilitliyken gelen posta eki) için.</dd></div>
+<div><dt>Protected Until First User Authentication (CompleteUntilFirstUserAuthentication)</dt><dd><b>Varsayılan sınıf.</b> İlk açılıştan sonra sınıf anahtarı bellekte kalır ve cihaz yeniden <em>kilitlense</em> bile yeniden başlatmaya (reboot) kadar silinmez. Çoğu uygulama verisinin varsayılanı — masaüstü tam-disk şifrelemesinin davranışına benzer. "İlk açılıştan sonra verinin çoğu neden okunabilir" sorusunun cevabı budur (bkz. §5).</dd></div>
+<div><dt>No Protection (NSFileProtectionNone)</dt><dd>Yine şifrelidir ama yalnızca UID\'den türeyen anahtara bağlıdır, parolaya değil; anahtarı effaceable storage\'da tutulur. Cihaz açık olduğu sürece (kilitliyken de) erişilebilir. En zayıf sınıf — ama "uzaktan sil" yine çalışır, çünkü anahtar silinebilir alandadır.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Data Protection</div><p class="orig">Data Protection is controlled on a per-file basis by assigning each file to a class</p><p>Data Protection dosya bazında denetlenir: her dosya bir sınıfa atanır ve erişilebilirlik, o sınıfın anahtarının (class key) açık olup olmamasına bağlıdır. Erişilebilirlik farkı, veriyi şifreleyen algoritmada değil, <em>anahtarın ne zaman bellekte tutulduğunda</em>dır.</p></div>
+
+<h3>2. Anahtar hiyerarşisi: UID → parola → sınıf → dosya</h3>
+<p>Data Protection kavramsal olarak iç içe geçmiş sarmalardan (wrap) oluşan bir <b>anahtar hiyerarşisidir</b>. Tabanda donanım, tepede tek bir dosya vardır; her halka bir alttakini şifreler. Diziliş (tabandan içeriğe doğru):</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">taban · donanım</span><span class="nm">UID key (fused, SEP)</span></div>
+  <div class="bitcell"><span class="r">+ parola örgüsü</span><span class="nm">passcode key</span></div>
+  <div class="bitcell"><span class="r">sınıf başına</span><span class="nm">class key (keybag\'de)</span></div>
+  <div class="bitcell wide k"><span class="r">dosya başına</span><span class="nm">per-file key (256-bit, rastgele)</span></div>
+  <div class="bitcell sec"><span class="r">içerik</span><span class="nm">dosya (AES)</span></div>
+  <span class="legend">Sağdan sola "sarar": per-file key dosyayı şifreler → class key, per-file key\'i sarar → passcode key, class key\'i sarar → passcode key, parola ⊕ UID\'den türetilir. UID, AES Engine dışına hiç çıkmaz.</span>
+</div>
+<div class="deflist">
+<div><dt>UID key</dt><dd>Çipe özgü, donanıma gömülü (fused) kök anahtar; SEP\'in AES Engine\'i içinde yaşar, yazılımca okunamaz — sepOS bile. Zincirin "bu cihaz" çıpası. Ayrıntısı: [[macos-sep]].</dd></div>
+<div><dt>passcode key</dt><dd>Kullanıcı parolasının UID ile örgülenip SEP içinde türetilmesiyle elde edilir (§3). Parolaya bağlı class key\'leri açan anahtar.</dd></div>
+<div><dt>class key</dt><dd>Bir koruma sınıfının anahtarı. Keybag\'de sarılı durur; kilit durumuna göre açılır veya silinir (§1, §5). SEP içinde SKS (Secure Key Services) yönetir.</dd></div>
+<div><dt>per-file key</dt><dd>Her dosyaya özel, oluşturulurken üretilen rastgele 256-bit anahtar; dosya içeriğini donanım AES Engine\'i ile şifreler. Diskte, dosyanın metadata\'sında sınıf anahtarıyla sarılı (wrapped) tutulur.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Data Protection</div><p class="orig">Every time a file on the data volume is created, Data Protection creates a new 256-bit key</p><p>Veri biriminde her dosya oluşturulduğunda Data Protection yeni bir 256-bit per-file anahtar üretir ve bunu donanım AES Engine\'ine verir; dosya flash\'a yazılırken bu anahtarla şifrelenir. Per-file anahtarın kendisi de dosyanın sınıf anahtarıyla sarılır. Şifreleme modu cihaz nesline göre değişir (AES-XTS/AES-CBC) — bu modülde ayrıntısına girilmez.</p></div>
+
+<h3>3. Parola örgüsü (entanglement) ve türetme</h3>
+<p>4-6 haneli bir parola, tek başına zayıftır: saldırgan diski kopyalayıp milyarlarca denemeyi kendi sunucu çiftliğinde <em>çevrimdışı</em> (offline) yapabilseydi, saniyeler içinde kırılırdı. Data Protection bunu iki tasarım kararıyla engeller:</p>
+<p><b>(1) Örgü (entangle):</b> parola, cihazın UID\'siyle karıştırılır ve türetme <em>yalnızca</em> SEP içinde yapılabilir. UID çipten çıkmadığı için, parola denemesi başka bir makineye taşınamaz — ancak <em>o cihazın</em> SEP\'inde yürür. Bu, "offline kırma"yı "online, tek cihazlık kırma"ya indirger. <b>(2) Yavaşlatma:</b> türetmede büyük bir iterasyon sayısı kullanılır; sayı, tek bir denemenin donanımda yaklaşık 80 milisaniye sürmesine göre ayarlanmıştır. Böylece 6 rakamlık bir parolanın tüm olasılıklarını denemek bile donanım hızında onlarca saat alır — ve araya SEP\'in gecikme dayatması girer (§7).</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Parolalar (Passcodes)</div><p class="orig">the passcode is entangled with the device's UID, so brute-force attempts must be performed on the device under attack.</p><p>Parola cihazın UID\'siyle örgülendiği için kaba kuvvet denemeleri yalnızca saldırıya uğrayan cihazın <em>üzerinde</em> yapılabilir. İterasyon sayısı, tek bir denemenin yaklaşık 80 ms sürmesini sağlayacak biçimde ayarlanmıştır; bu da deneme hızına donanımsal bir tavan koyar. (Tam iterasyon sayısı ve zamanlama cihaz nesline göre değişir.)</p></div>
+
+<h3>4. Keybag\'ler: sınıf anahtarlarının yaşadığı yer</h3>
+<p>Sınıf anahtarları doğrudan dosyaların yanında durmaz; <b>keybag</b> adı verilen, içinde sarılı class key\'leri taşıyan yapılarda toplanır. Farklı senaryolar farklı keybag ister:</p>
+<div class="deflist">
+<div><dt>User (sistem) keybag</dt><dd>Cihazın normal çalışmasındaki sınıf anahtarlarını tutar; kullanıcı parolasıyla (passcode key üzerinden) açılır. Günlük erişimin keybag\'i budur.</dd></div>
+<div><dt>Device keybag</dt><dd>Cihaza bağlı (kullanıcıya değil) verinin anahtarlarını tutar — birden çok kullanıcılı/paylaşımlı senaryolarda ve sistemin parola olmadan çalışması gereken kısımları için.</dd></div>
+<div><dt>Backup keybag</dt><dd>Şifreli yedek alındığında oluşturulur; yedekteki veri, cihazın anahtarlarıyla değil yedeğe özgü anahtarlarla (kullanıcının yedek parolasından türeyen) korunur. Böylece yedek başka cihaza geri yüklenebilir.</dd></div>
+<div><dt>Escrow keybag</dt><dd>Güvenilen bir bilgisayarla eşleşmede (ör. masaüstü senkronizasyonu), cihazın kilidini kullanıcı her seferinde parola girmeden açabilmesi için saklanan sınırlı yetkili anahtar kümesi.</dd></div>
+<div><dt>iCloud Backup keybag</dt><dd>iCloud yedeği için backup keybag\'e benzer; yedeklenen sınıf anahtarları, kurtarmaya izin verecek biçimde (asimetrik) korunur.</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Levin · OS Internals — Data Protection keybag\'leri (paraphrase)</div><p>Çalışma, keybag\'i Data Protection\'ın "anahtar deposu" olarak tanımlar: sınıf anahtarları burada sarılı tutulur ve hangi keybag\'in kullanıldığı (cihaz, yedek, escrow) verinin hangi parola/anahtarla açılabileceğini belirler. Kritik gözlem, verinin kendisi hiç kopyalanmadan, yalnızca onu açan anahtarların farklı keybag\'lerde farklı biçimde sarılarak farklı senaryolara taşınabilmesidir. — Bu özet kavramsaldır; birebir alıntı değildir.</p></div>
+
+<h3>5. Kilit durumu: BFU ve AFU</h3>
+<p>Data Protection\'ın en önemli güvenlik özelliği, class key\'lerin cihaz kilitlendiğinde <b>bellekten silinmesidir</b> (evict). Bu yüzden cihazın <em>fiziksel</em> durumu, verinin okunabilirliğini doğrudan belirler. İki temel durum vardır:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">Complete</span><span class="nm">anahtar YOK (silindi)</span></div>
+  <div class="bitcell sec"><span class="r">UnlessOpen</span><span class="nm">yeni açılamaz</span></div>
+  <div class="bitcell k"><span class="r">UntilFirstUnlock</span><span class="nm">anahtar VAR</span></div>
+  <div class="bitcell k"><span class="r">None</span><span class="nm">anahtar VAR</span></div>
+  <span class="legend">Durum: cihaz kilitli ama en az bir kez açılmış (AFU). Complete anahtarı silinmiştir; varsayılan sınıf (UntilFirstUnlock) hâlâ açıktır. BFU durumunda (reboot sonrası, hiç açılmamış) bu iki yeşil kutu da kırmızı olurdu — parolaya bağlı anahtarların neredeyse hiçbiri bellekte değildir.</span>
+</div>
+<div class="deflist">
+<div><dt>BFU — Before First Unlock</dt><dd>Cihaz yeniden başlatıldı ve kullanıcı parolayı <em>henüz bir kez bile</em> girmedi. Parolaya bağlı class key\'lerin hiçbiri bellekte değildir; dolayısıyla parolaya bağlı verinin neredeyse tamamı şifrelidir — işletim sisteminin kendisi bile çözemez. En güçlü koruma durumu budur.</dd></div>
+<div><dt>AFU — After First Unlock</dt><dd>Kullanıcı açılıştan sonra parolayı en az bir kez girdi. Varsayılan sınıfın (UntilFirstUnlock) anahtarı artık bellektedir ve cihaz yeniden kilitlense bile reboot\'a kadar orada kalır. Bu yüzden uygulama verisinin çoğu, cihaz kilitli olsa da teknik olarak çözülebilir durumdadır — yalnızca Complete sınıfındaki veri yine kapalıdır.</dd></div>
+</div>
+<p>Savunma açısından ders nettir: gerçekten hassas bir veriyi <code>Complete</code> ile işaretlersen, o veri yalnızca ekran açıkken erişilebilir — kilitli bir cihazda, cihazı fiziksel olarak elinde tutan biri için bile kapalıdır. Adli (forensic) araçların "cihaz kilitliyken ne kadarını alabildiği" tam da bu BFU/AFU ayrımına ve sınıf seçimine bağlıdır; bu modül bunu savunan tarafın kararı olarak ele alır. [[macos-sep]], bu anahtarları parola olmadan açtırmayan donanımsal hattı anlatır.</p>
+
+<h3>6. Effaceable storage ve kriptografik imha</h3>
+<p>Zincirin en tabanındaki bazı anahtarlar, depolamada <b>effaceable storage</b> denen, hızlı ve güvenilir biçimde <em>silinebilen</em> özel bir flash alanında tutulur. Buradaki fikir, "tüm içeriği sil" komutunu bir kriptografik imhaya (crypto-shredding) indirgemektir: diskteki yüz gigabaytı üzerine yazmak saatler sürerdi; bunun yerine yalnızca bu küçük anahtar alanı silinir. Anahtar gidince, diskteki tüm şifreli veri <em>anında</em> ve geri döndürülemez biçimde erişilemez olur — çünkü artık onu çözecek hiçbir şey yoktur.</p>
+<p>Bu, iki özelliğin neden "anında" çalıştığını açıklar: <b>uzaktan silme</b> (remote wipe / "Find My" üzerinden) ve "<b>10 yanlış denemede verileri sil</b>" (Erase Data). İkisi de terabaytlarca veriyle değil, birkaç kilobaytlık anahtar malzemesiyle uğraşır. Matematiksel güvence operasyonel bir güvenceye dönüşür: veri "silindi" demek, "anahtarı yok edildi" demektir.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Effaceable Storage / Data Protection</div><p>Apple\'ın belgesi, effaceable storage\'ı anahtar malzemesini doğrudan ele alıp güvenilir biçimde silmek için ayrılmış bir depolama olarak tanımlar; "tüm içeriği sil" bu anahtarları yok ederek diskteki şifreli veriyi kriptografik olarak erişilemez kılar. Böylece imha, veriyi değil onu açan anahtarı hedefler ve neredeyse anlıktır. APFS\'in bu altyapıyla ilişkisi: [[macos-fs]].</p></div>
+
+<h3>7. SEP ve anti-brute-force: deneme kısıtlama + anti-replay</h3>
+<p>Örgü ve 80 ms\'lik türetme, hızı donanıma bağlar; ama asıl frene SEP basar. Her yanlış parola denemesinden sonra SEP giderek artan bir <b>gecikme</b> (escalating delay) dayatır — örneğin birkaç denemeden sonra 1 dakika, sonra 5, 15, 60 dakika gibi (tam değerler cihaza göre değişir). Kritik nokta: bu gecikmeyi ana işletim sistemi değil, <em>SEP</em> zorlar. Ana çekirdek tümüyle ele geçse bile deneme hızını artıramaz, çünkü sayma ve bekletme SEP içinde yürür.</p>
+<p>Peki saldırgan deneme sayacını geri saramaz mı (replay)? SEP, sayaç gibi kritik durumu bir <b>anti-replay</b> mekanizmasıyla korur: yeni cihazlarda ayrı bir güvenli depolama bileşeni ve monotonik sayaç/nonce ile desteklenir; böylece eski bir durumu "geri oynatarak" deneme hakkı sıfırlanamaz. Kullanıcının açtığı "10 yanlışta sil" ayarı da (§6) bu sayaca bağlanır. Bu katmanın tam ayrıntısı [[macos-sep]] modülündedir.</p>
+<div class="manpage src-book"><div class="ref">Levin · OS Internals — Data Protection ↔ SEP (paraphrase)</div><p>Çalışma, Data Protection\'ın Secure Enclave ile ayrılmaz biçimde çalıştığını vurgular: parola doğrulama, anahtar türetme ve deneme sayacı SEP içinde yürütülür; ana işlemci (ve onu ele geçiren saldırgan) ham anahtarları hiçbir zaman görmez. Böylece çekirdek tümüyle düşse bile parolaya bağlı veri doğrudan okunamaz — saldırgan hâlâ SEP\'in dayattığı gecikmeyle sınırlıdır. Data Protection ile SEP birlikte, "cihazı fiziksel olarak ele geçirdim" senaryosunda son hattı oluşturur. — Bu özet kavramsaldır.</p></div>
+
+<h3>8. FileVault: macOS\'ta birim düzeyi şifreleme</h3>
+<p>iOS dosya-başına sınıf modeli kullanırken, macOS <b>FileVault</b> ile <em>birim</em> (volume) düzeyinde şifreler. "Tam disk şifreleme" denen şey, pratikte Data volume\'un APFS şifrelemesidir: birimi şifreleyen bir volume anahtarı (VEK) vardır ve bu anahtar, kullanıcı parolasından ve donanımdan türeyen bir anahtarla (KEK) sarılır. Apple Silicon ve T2\'li Mac\'lerde bu anahtar yönetimi yine SEP tarafından yapılır — yani KEK türetme ve sarma, iOS\'taki passcode örgüsünün masaüstü karşılığıdır.</p>
+<p>Fark şudur: iOS\'ta her dosyanın ayrı anahtarı ve kilit-durumuna duyarlı sınıfı varken, FileVault\'ta birim açıldıktan sonra tüm Data volume erişilebilir olur (daha kaba taneli bir model). Ortak nokta, anahtarın donanıma (SEP) bağlanması ve parolasız offline kırmanın engellenmesidir. FileVault\'un APFS tarafındaki yeri ve Signed System Volume ile ilişkisi: [[macos-fs]].</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · FileVault (Mac)</div><p>Apple\'ın belgesine göre FileVault, Mac\'teki veri birimini şifreler; birim anahtarı donanıma bağlanan bir anahtarla sarılır ve Apple Silicon/T2\'de anahtar işlemleri Secure Enclave tarafından yürütülür. iOS\'un dosya-başına Data Protection\'ı ile aynı güven köküne (donanım + SEP) dayanır, ama tanecik birim düzeyindedir.</p></div>
+
+<h3>9. Yedekler, escrow ve iCloud</h3>
+<p>Veri cihazdan çıktığında (yedek, senkronizasyon, iCloud) anahtar hiyerarşisi de onunla birlikte "taşınmalı" ama güvenlik bozulmamalıdır. Çözüm, class key\'leri farklı keybag\'lerde yeniden sarmaktır (§4):</p>
+<div class="deflist">
+<div><dt>Şifreli yerel yedek</dt><dd>Backup keybag ile korunur: sınıf anahtarları cihazın UID\'sine değil, kullanıcının <em>yedek parolasına</em> bağlanır. Böylece yedek başka cihaza geri yüklenebilir — ama ancak yedek parolasıyla.</dd></div>
+<div><dt>Escrow (güvenilen bilgisayar)</dt><dd>Eşleşmede saklanan escrow keybag, günlük senkronizasyonda kullanıcıyı her seferinde parola girmekten kurtarır; yetkisi sınırlıdır ve cihaz-bilgisayar güven ilişkisine bağlıdır.</dd></div>
+<div><dt>iCloud yedeği</dt><dd>iCloud Backup keybag, yedeklenen sınıf anahtarlarını kurtarmaya izin verecek biçimde korur. (iCloud\'un uçtan uca şifrelenen kısımları ve "Advanced Data Protection" ayrı bir konudur; bu modül yerel Data Protection\'a odaklanır.)</dd></div>
+</div>
+<p>Buradaki tasarım dersi, §4\'ün somut hâlidir: veri hiç yeniden şifrelenmeden, yalnızca onu açan <em>anahtarlar</em> farklı bağlamlara (farklı parola/donanım) yeniden sarılarak taşınır. Anahtar hiyerarşisi, verinin taşınabilirliği ile güvenliğini aynı anda yönetmenin yoludur.</p>
+
+<h3>10. Savunan taraf için çıkarımlar</h3>
+<p>Bütün zincir tek bir pratik tavsiyeye bağlanır. Uygulama geliştiren biri için: gerçekten hassas veriyi mümkün olan en güçlü sınıfla (tercihen <code>Complete</code>) işaretle; anahtarların ve çözülmüş verinin bellekte kalma süresini en aza indir; varsayılan sınıfın (UntilFirstUnlock) AFU durumunda okunabilir olduğunu unutma. Kullanıcı için: parolanın uzunluğu, 80 ms\'lik donanım gecikmesiyle çarpıldığında güvenliği üstel biçimde artırır — 6 hane yerine alfasayısal uzun bir parola, kaba kuvveti pratikte imkânsız kılar.</p>
+<p>Sistem tarafında Data Protection yalnız durmaz: güvenli açılış zinciri ([[macos-secureboot]]) çalışan kodun bütünlüğünü, SEP ([[macos-sep]]) anahtarların gizliliğini, APFS ([[macos-fs]]) ise şifrelemenin dosya sistemine gömülü olmasını sağlar. Aynı "veriyi donanıma ve kullanıcıya bağla" fikrinin Android\'deki karşılığı (File-Based Encryption, Keystore, StrongBox) için: [[android-crypto]]. Her katman diğerinin varsayımını ayakta tutar; Data Protection bu sacayağının "gizlilik" ayağının kullanıcı verisine değen yüzüdür.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Lab zincirin mantığını gösterdi. Burada gerçek bir <strong>dosya açma → anahtar açma</strong> yolunu, ana işlemci (AP) ile SEP arasındaki güven sınırıyla birlikte izleyelim. Kritik gözlem: per-file anahtar hiçbir adımda ana belleğe (çekirdeğe) düşmez; AP yalnızca <em>düz metni</em> görür. <code>Complete</code> sınıfı bir dosyayı, cihaz kilidi açıkken açıyoruz:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">open("/var/mobile/photo.jpg")</span><span class="where">uygulama → BSD/VFS</span><p>Uygulama şifreli bir dosyayı açmak ister. Dosya <code>Complete</code> sınıfında: ancak ekran açıkken erişilebilir. VFS, APFS\'in vnode katmanına iner.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">APFS: sarılı per-file anahtarı oku</span><span class="where">apfs.kext · dosya metadata</span><p>Çekirdek dosyanın metadata\'sından <em>sarılı (wrapped)</em> per-file anahtarı okur. Ama onu kendisi açamaz — çözecek donanım/sınıf anahtarı onda değildir.</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · ana işlemci ↛ SEP (mailbox)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SKS: sınıf anahtarı açık mı?</span><span class="where">sepOS · Secure Key Services</span><p>SEP\'in keystore\'u, Complete sınıfının class key\'inin şu an bellekte olup olmadığına bakar. Cihaz kilitliyse anahtar silinmiştir → istek reddedilir (veri erişilemez). Açıksa devam.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AES Engine: unwrap zinciri</span><span class="where">SEP · donanım</span><p>UID\'den türeyen anahtarla class key, class key ile de per-file anahtar açılır. Ham anahtarlar AES Engine\'in <em>içinde</em> kalır; sepOS yazılımı bile göremez.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AES Engine: dosyayı çöz</span><span class="where">SEP · donanım</span><p>Çözülmüş per-file anahtarıyla dosya içeriği aynı donanım bloğunda AES ile çözülür. Anahtar dışarı çıkmadan, yalnızca veri akışı çözülür.</p></div></li>' +
+      '<li class="boundary"><div>mailbox · SEP → ana işlemci (yalnızca sonuç)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">düz metin uygulamaya döner</span><span class="where">çekirdek → uygulama</span><p>AP yalnızca çözülmüş veriyi alır — per-file anahtarı asla. Çekirdekte keyfi-okuma açığı olsa bile sızdıracak anahtar ana bellekte yoktur. Kilitliyse bu yol 4. adımda durur.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Aynı ilke iki yönden görünür: <em>kilit açık</em> → zincir SEP içinde tamamlanır, AP düz metni alır; <em>kilit kapalı (Complete)</em> → class key bellekte olmadığı için zincir hiç kurulamaz, dosya "şifreli bir tuğla" olarak kalır. Data Protection\'ın güvenlik özelliği tam da bu 4. adımdaki "hayır"dır.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Dosya koruma sınıflarını incele (iOS/macOS · API)', p: 'Apple\'ın NSFileProtection belgesinde dört sınıfı ve anlamlarını oku. Bir uygulamanın bir dosyayı hangi sınıfla işaretlediği, o dosyanın kilit durumuna göre erişilebilirliğini doğrudan belirler.',
+        shells: [{ label: 'tarayıcı', copy: 'https://developer.apple.com/documentation/foundation/nsfileprotectiontype', pre: 'developer.apple.com — NSFileProtectionType\nComplete · CompleteUnlessOpen\nCompleteUntilFirstUserAuthentication (varsayılan) · None' }] },
+      { h3: '2. Apple Platform Security — Data Protection (kavramsal)', p: 'Anahtar hiyerarşisinin ve keybag\'lerin resmî anlatımını oku. Modüldeki UID → parola → sınıf → dosya zincirini birincil kaynaktan takip et.',
+        shells: [{ label: 'tarayıcı', copy: 'https://support.apple.com/guide/security/data-protection-overview-secf6276da8a/web', pre: 'support.apple.com/guide/security\n→ "Data Protection"  (per-file key, class, keybag)' }] },
+      { h3: '3. FileVault durumu (yalnızca macOS)', p: 'macOS\'ta birim şifrelemenin (FileVault) açık olup olmadığını gör; iOS\'un dosya-başına sınıf modeliyle karşılaştır. iOS tarafı opaktır ve terminalden incelenemez — bu yüzden deney macOS merkezlidir.',
+        shells: [{ label: 'terminal · macOS', copy: 'fdesetup status', pre: '<span class="c">$</span> fdesetup status\nFileVault is On.\n<span class="c"># macOS: birim düzeyi (VEK/KEK, SEP ile sarılı)</span>\n<span class="c"># iOS: dosya düzeyi sınıflar (Complete, AFU, ...)</span>' }] },
+      { h3: '4. Keychain erişilebilirlik sınıfları (iOS/macOS · kavramsal)', p: 'Keychain öğeleri de Data Protection sınıflarına paralel "erişilebilirlik" sabitleriyle korunur. Bu sabitler, bir sırrın hangi kilit durumunda okunabileceğini seçer — tıpkı dosya sınıfları gibi. Altındaki anahtar işi SEP içinde olur.',
+        shells: [{ label: 'kavramsal · Security framework', copy: 'kSecAttrAccessibleWhenUnlocked', pre: '<span class="c">#</span> keychain öğesi erişilebilirliği (dosya sınıflarının karşılığı)\nkSecAttrAccessibleWhenUnlocked              <span class="c"># ~ Complete (kilit açıkken)</span>\nkSecAttrAccessibleAfterFirstUnlock          <span class="c"># ~ AFU (ilk açılıştan sonra)</span>\nkSecAttrAccessibleWhenPasscodeSetThisDeviceOnly  <span class="c"># parola varsa, yalnız bu cihaz</span>' }] },
+      { h3: '5. Düşün: BFU vs AFU — saldırgan ne alabilir? (kavramsal)', p: 'Cihazı fiziksel olarak ele geçiren biri, verinin ne kadarına ulaşabilir? Cevap, cihazın kilit durumuna ve dosyaların sınıfına bağlıdır. Bu, Data Protection\'ın savunma özelliğini özetler.',
+        shells: [{ label: 'cevap', pre: '<span class="c">#</span> BFU (reboot sonrası, hiç açılmamış):\n<span class="c">#</span>   parolaya bağlı anahtarların çoğu bellekte DEĞİL →\n<span class="c">#</span>   verinin neredeyse tamamı şifreli; OS bile çözemez. En güçlü durum.\n<span class="c">#</span>\n<span class="c">#</span> AFU (bir kez açılmış, sonra kilitli):\n<span class="c">#</span>   varsayılan sınıf (UntilFirstUnlock) anahtarı bellekte →\n<span class="c">#</span>   uygulama verisinin çoğu teknik olarak çözülebilir.\n<span class="c">#</span>   AMA Complete sınıfı yine kapalı → en hassas veri korunur.\n<span class="c">#</span>\n<span class="c">#</span> Ders: hassas veriyi Complete ile işaretle; güçlü parola kullan.' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'iOS neden tam-disk yerine dosya başına anahtar kullanır?', opts: ['Daha hızlı olduğu için', 'Her dosyayı ayrı anahtarla şifreleyip o anahtarları koruma sınıfına ve parolaya bağlayabilmek için — kilit durumuna göre ince denetim', 'Yer kazanmak için'], answer: 'Her dosyayı ayrı anahtarla şifreleyip o anahtarları koruma sınıfına ve parolaya bağlayabilmek için — kilit durumuna göre ince denetim',
+        ok: 'Doğru. Sınıf, dosyanın hangi kilit durumunda açılacağını belirler.', no: 'İpucu: kilit ekranı arkasındaki veriyi de korumak.' },
+      { q: 'Parola neden yalnızca o cihazda kaba kuvvetle denenebilir?', opts: ['Parola şifreli olduğu için', 'Parola, yazılımın okuyamadığı donanım UID\'siyle örgülenip SEP içinde türetilir; SEP ayrıca denemelere gecikme dayatır', 'İnternet gerektiği için'], answer: 'Parola, yazılımın okuyamadığı donanım UID\'siyle örgülenip SEP içinde türetilir; SEP ayrıca denemelere gecikme dayatır',
+        ok: 'Doğru. Örgü (entangle) + SEP gecikmesi, offline hızlı kırmayı engeller.', no: 'İpucu: parola donanıma bağlanır.' },
+      { q: 'Effaceable storage anında silmeyi nasıl mümkün kılar?', opts: ['Tüm diski üzerine yazarak', 'Tüm veriyi değil, zincirin tabanındaki küçük anahtar alanını siler; anahtar gidince şifreli veri kriptografik olarak erişilemez olur', 'Diski fiziksel olarak çıkararak'], answer: 'Tüm veriyi değil, zincirin tabanındaki küçük anahtar alanını siler; anahtar gidince şifreli veri kriptografik olarak erişilemez olur',
+        ok: 'Doğru. Bu yüzden remote wipe ve "10 yanlışta sil" anında çalışır.', no: 'İpucu: veriyi değil, anahtarı sil.' },
+      { q: 'BFU (ilk açılıştan önce) durumu neden AFU\'dan daha güçlü korur?', opts: ['Ekran daha karanlık olduğu için', 'BFU\'da parolaya bağlı class key\'lerin neredeyse hiçbiri bellekte değildir; AFU\'da ise varsayılan sınıfın anahtarı yüklenmiştir', 'BFU\'da disk fiziksel olarak kilitlidir'], answer: 'BFU\'da parolaya bağlı class key\'lerin neredeyse hiçbiri bellekte değildir; AFU\'da ise varsayılan sınıfın anahtarı yüklenmiştir',
+        ok: 'Doğru. AFU\'da UntilFirstUnlock anahtarı reboot\'a kadar bellekte kalır, bu yüzden verinin çoğu çözülebilir; BFU\'da o anahtar bile yoktur. Complete sınıfı her iki durumda kilitliyken kapalıdır.', no: 'İpucu: "ilk açılış" sınıf anahtarlarını belleğe yükler. Reboot sonrası, açılmadan önce bellekte ne var?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · macOS Modül 31', title: 'macOS kod enjeksiyonu ve dylib hijacking', desc: 'DYLD_INSERT_LIBRARIES, dylib hijack ve bunları kesen hardened runtime, library validation, SIP.' },
+  sources: [
+    { href: 'https://support.apple.com/guide/security/data-protection-overview-secf6276da8a/web', text: 'Apple Platform Security — Data Protection', note: 'resmî anahtar hiyerarşisi, per-file key, sınıflar (birincil)' },
+    { href: 'https://support.apple.com/guide/security/face-id-touch-id-passcodes-sec067eb0c9e/web', text: 'Apple Platform Security — Face ID, Touch ID & parola', note: 'örgü (entangle), ~80 ms türetme, deneme kısıtlama' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security — kılavuz', note: 'keybag\'ler, effaceable storage, FileVault bölümleri' },
+    { href: 'https://developer.apple.com/documentation/foundation/nsfileprotectiontype', text: 'NSFileProtectionType', note: 'koruma sınıfları API' },
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — *OS Internals Cilt III', note: 'Data Protection, keybag, SEP ilişkisi (paraphrase)' }
+  ],
+  pageTitle: 'iOS Data Protection ve dosya şifreleme'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

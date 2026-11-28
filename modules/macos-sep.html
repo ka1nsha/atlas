@@ -25,8 +25,28 @@
 .skey.inside { background: var(--track-soft); color: var(--track); } .skey.inside .d { background: var(--track); }
 .skey.wait { background: var(--sunk); color: var(--muted); } .skey.wait .d { background: var(--muted); }
 .sarrow { text-align: center; color: var(--muted); font-size: 12px; line-height: 1; }
+/* derinlemesine: anahtar hiyerarşisi bit/katman şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* derinlemesine: SEP ↔ TrustZone karşılaştırma (xnu .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -35,8 +55,8 @@ var MODULE = {
   eyebrow: 'Modül 24 · macOS / iOS · Güvenlik',
   titleHTML: '<code>Secure Enclave</code>: anahtarların çekirdeğe asla düşmediği yer',
   lede: 'Bir cihazın en değerli sırrı şifreleme anahtarlarıdır. Eğer bu anahtarlar ana işlemcinin (ve dolayısıyla çekirdeğin) belleğinde dursaydı, çekirdeği ele geçiren herkes onları da ele geçirirdi. Apple\'ın çözümü fiziksel ayrım: anahtarlar ayrı bir işlemcide — Secure Enclave — yaşar; ana çekirdek yalnızca "şunu çöz" diye rica eder, anahtarın kendisini asla görmez.',
-  meta: ['~16 dk', 'ön koşul: kod imzalama · ARM64', 'bağlam: SEP, Data Protection'],
-  ethic: '<b>Not.</b> Bu modül SEP\'in tasarımını ve güvenlik modelini anlatır; saldırı tekniği içermez. Amaç, "çekirdek düşse bile anahtarlar neden düşmez" güvencesinin nasıl kurulduğunu göstermektir.',
+  meta: ['~26 dk', 'ön koşul: kod imzalama · ARM64 · Data Protection', 'donanım: Apple SoC / T2', 'derinlik: Apple belgeleri + kamuya açık araştırma + deney (macOS)'],
+  ethic: '<b>Not.</b> Bu modül SEP\'in tasarımını ve güvenlik modelini anlatır; saldırı tekniği içermez. Amaç, "çekirdek düşse bile anahtarlar neden düşmez" güvencesinin nasıl kurulduğunu göstermektir. SEP\'in büyük kısmı kapalı (closed) olduğundan, iç yapıya dair bazı ayrıntılar kamuya açık tersine mühendislik (reverse engineering) araştırmasından gelir ve bu açıkça belirtilir.',
   intuition: {
     paras: [
       'Düşün: telefonun kilitliyken bile fotoğrafların, mesajların ve anahtarlıkların (keychain) diskte şifreli durur. Onları çözecek anahtar bir yerde olmalı. Ama o anahtarı ana belleğe (DRAM) koyarsan, çekirdekte tek bir keyfi-okuma (arbitrary read) açığı tüm anahtarları sızdırır. Çözüm anahtarı hiç oraya koymamaktır.',
@@ -108,62 +128,112 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: çekirdek düşse bile anahtarlar neden düşmez?",
-    html: `<p class="lead">Secure Enclave\'in (SEP) tek bir tasarım fikri vardır: en kritik sırları, onları kullanan yazılımdan <strong>fiziksel olarak</strong> ayırmak. Böylece ana işletim sisteminin çekirdeği tamamen ele geçirilse bile saldırgan anahtarların kendisine ulaşamaz. Bu bölüm Apple Platform Security belgelerine dayanır ve alıntılar oradan birebir alınmıştır.</p>
+    html: `<p class="lead">Secure Enclave\'in (SEP) tek bir tasarım fikri vardır: en kritik sırları, onları kullanan yazılımdan <strong>fiziksel olarak</strong> ayırmak. Böylece ana işletim sisteminin çekirdeği tamamen ele geçirilse bile saldırgan anahtarların kendisine ulaşamaz. Bu bölüm Apple Platform Security belgelerine dayanır; birebir alıntılar oradan alınmıştır. SEP yazılımının (sepOS) iç yapısı kapalı olduğundan, bazı ayrıntılar kamuya açık güvenlik araştırmasından (reverse engineering) gelir ve bu açıkça işaretlenir.</p>
 
 <h3>1. SEP nedir: çip içinde ayrı bir bilgisayar</h3>
-<p>SEP, ana SoC\'un içine gömülü ama ondan yalıtılmış bir alt sistemdir. Kendi işlemcisi (Secure Enclave Processor), kendi işletim sistemi (sepOS) ve kendi belleği vardır. Ana çekirdekle paylaşılan tek şey, sıkı bir mesajlaşma arayüzüdür.</p>
+<p>SEP, ana SoC\'un içine gömülü ama ondan yalıtılmış bir alt sistemdir. Kendi işlemcisi (Secure Enclave Processor), kendi işletim sistemi (sepOS) ve kendi belleği vardır. Ana çekirdekle paylaşılan tek şey, sıkı bir mesajlaşma arayüzüdür. Apple Silicon Mac\'lerde SEP ana SoC\'un içindedir; Intel Mac\'lerde ise ayrı bir <strong>T2</strong> güvenlik çipi içinde bulunur.</p>
 <div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">The Secure Enclave is isolated from the main processor to provide an extra layer of security.</p><p>SEP, ek bir güvenlik katmanı sağlamak için ana işlemciden izole edilmiştir. Bu izolasyon, ana işlemcinin çekirdeği (kernel) ele geçirilse bile korumanın ayakta kalması için tasarlanmıştır.</p></div>
-<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">The Secure Enclave Processor provides the main computing power for the Secure Enclave.</p><p>Secure Enclave Processor, SEP için asıl işlem gücünü sağlar; çekirdekleri yalnızca SEP\'e hizmet eder — yani ayrı, adanmış bir işlemcidir.</p></div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">The Secure Enclave Processor provides the main computing power for the Secure Enclave.</p><p>Secure Enclave Processor, SEP için asıl işlem gücünü sağlar; çekirdekleri yalnızca SEP\'e hizmet eder — yani ayrı, adanmış bir işlemcidir. Bu çekirdek, ana uygulama işlemcisinden (application processor, AP) bağımsız çalışır. XNU mimarisinin bütünü için: [[macos-xnu]].</p></div>
 
-<h3>2. Şifreli bellek: Memory Protection Engine</h3>
-<p>SEP ana DRAM\'in bir bölgesini kullanır, ama bu bölge dışarıdan okunduğunda anlamsızdır: Memory Protection Engine her erişimi satır-içi (inline) şifreler ve bütünlüğünü doğrular. Fiziksel olarak belleğe erişen bir saldırgan bile yalnızca şifreli, doğrulanmış veri görür.</p>
-<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">The Memory Protection Engine operates inline and transparently to the Secure Enclave.</p><p>Memory Protection Engine, SEP\'in belleğine giden tüm erişimlerde satır-içi (inline) ve saydam biçimde çalışır; SEP\'in DRAM bölgesini şifreler ve kurcalamaya karşı doğrular.</p></div>
+<h3>2. İzolasyon: ayrı çekirdek ve korunan bellek (Memory Protection Engine)</h3>
+<p>İzolasyon üç ayakta durur: (1) <strong>ayrı işlem çekirdeği</strong> — SEP kendi CPU\'sunda koşar, AP ile komut akışını paylaşmaz; (2) <strong>korunan bellek</strong> — SEP ana DRAM\'in ayrılmış bir bölgesini kullanır ama bu bölge dışarıdan şifresiz görünmez; (3) <strong>dar arayüz</strong> — AP ile tek temas noktası mailbox\'tır. Belleği koruyan donanım bloğu <strong>Memory Protection Engine</strong>\'dir: SEP\'in belleğine her erişimi satır-içi (inline) şifreler ve bütünlüğünü (anti-tamper) doğrular. Fiziksel olarak DRAM yongasına prob takan bir saldırgan bile yalnızca şifreli, doğrulanmış veri görür.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">The Memory Protection Engine operates inline and transparently to the Secure Enclave.</p><p>Memory Protection Engine, SEP\'in belleğine giden tüm erişimlerde satır-içi (inline) ve saydam biçimde çalışır; SEP\'in DRAM bölgesini şifreler ve kurcalamaya karşı doğrular. Böylece bellek fiziksel olarak paylaşılsa bile içeriği AP tarafından okunamaz. Sanal belleğin donanım tarafı için: [[macos-arm64]].</p></div>
 
-<h3>3. AES Engine: anahtarın asla görünmediği yer</h3>
-<p>SEP\'in en güçlü garantisi burada: donanım anahtarları çipe özgü <strong>UID</strong> (ya da çip ailesine özgü GID) kimliğinden türetilir ve AES Engine\'in içinde kalır. Yazılım "bununla şifrele/çöz" diyebilir, ama ham anahtarı okuyamaz — sepOS\'un kendisi bile.</p>
-<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">Hardware keys are derived from the Secure Enclave UID or GID.</p><p>Donanım anahtarları, SEP\'in UID (cihaza özgü) veya GID (çip ailesine özgü) kimliğinden türetilir. UID her cihazda benzersizdir ve üretim sırasında bile kaydedilmez.</p></div>
-<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">These keys stay within the AES Engine and aren't made visible even to sepOS software.</p><p>Bu anahtarlar AES Engine içinde kalır ve sepOS yazılımına bile görünür kılınmaz. Yazılım yalnızca işlem talep edebilir; anahtarın kendisini elde edemez.</p></div>
+<h3>3. Tek köprü: mailbox ve paylaşımlı tampon</h3>
+<p>AP ile SEP arasındaki <em>tek</em> iletişim yolu, kesme-güdümlü (interrupt-driven) bir <strong>mailbox</strong> ve paylaşımlı bellek tamponlarıdır. Bu, güven sınırının (trust boundary) somut hâlidir: AP yalnızca önceden tanımlı komutları (sarılı anahtarı çöz, imzala, biyometrik doğrula, deneme sayacını sor) yollayabilir — "ham anahtarı bana ver" diye bir komut <em>yoktur</em>. Dar bir arayüz, küçük bir saldırı yüzeyi demektir: AP ne kadar ele geçmiş olursa olsun, SEP\'ten yalnızca bu komut kümesinin izin verdiği sonuçları alabilir.</p>
+<p>AP tarafında bu köprüyü <code>AppleSEPManager</code> sürücüsü yönetir; mesajlar tipik olarak bir Mach/IOKit yolu üzerinden kullanıcı alanı servislerine taşınır. Dikkat: Mach IPC, AP çekirdeğinin (XNU) dünyasıdır — SEP\'in <em>içinde</em> Mach yoktur, SEP kendi mikroçekirdeğini çalıştırır. İki dünya yalnızca mailbox\'ta buluşur. AP tarafı IPC modeli için: [[macos-mach-ports]].</p>
+<div class="manpage src-book"><div class="ref">Kamuya açık araştırma — "Demystifying the Secure Enclave Processor" (Black Hat 2016, paraphrase)</div><p>Tarjei Mandt, Mathew Solnik ve David Wang\'in tersine mühendislik çalışması, AP ile SEP arasındaki haberleşmenin bir mailbox kaydı ve paylaşımlı bellek üzerinden, uç noktaları (endpoint) olan bir mesaj protokolüyle yürüdüğünü ortaya koyar. Önemli çıkarım: AP, SEP\'e yalnızca protokolün tanımladığı mesajları gönderebilir; protokol dışı bir "belleğini oku" isteği yoktur. — Bu özet kamuya açık araştırmanın paraphrase\'idir; Apple\'ın resmî belgesi değildir.</p></div>
 
-<h3>4. Biyometri: veri SEP\'ten çıkmaz</h3>
-<p>Touch ID, Face ID ve Optic ID için alınan biyometrik şablonlar SEP içinde saklanır ve eşleştirme de orada yapılır. Uygulamalar yalnızca "eşleşti / eşleşmedi" sonucunu alır; parmak izi veya yüz haritası hiçbir zaman ana işletim sistemine veya Apple\'a aktarılmaz.</p>
-<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">Other protected device-specific secrets include Optic ID, Face ID, or Touch ID data.</p><p>SEP içinde korunan cihaza özgü sırlar arasında Optic ID, Face ID ve Touch ID verisi de vardır. Bu veri SEP sınırının içinde kalır; dışarı aktarılmaz.</p></div>
-
-<h3>5. Data Protection: her dosyaya ayrı anahtar</h3>
-<p>Dosya şifreleme SEP\'in üstüne kurulu bir anahtar hiyerarşisidir. Her dosya bir <strong>sınıfa (class)</strong> atanır; erişilebilirlik, o sınıfın anahtarının (class key) o an açık olup olmamasına bağlıdır. <code>Complete</code> sınıfı cihaz kilitlenince kilitlenir; <code>Complete Until First User Authentication</code> ilk açılıştan sonra erişilebilir kalır.</p>
-<div class="manpage src-apple"><div class="ref">Platform Security · Data Protection</div><p class="orig">Data Protection is controlled on a per-file basis by assigning each file to a class</p><p>Data Protection dosya bazında denetlenir: her dosya bir sınıfa atanır ve erişilebilirlik, sınıf anahtarlarının (class keys) açılmış olup olmamasına göre belirlenir.</p></div>
-<div class="manpage src-apple"><div class="ref">Platform Security · Data Protection</div><p class="orig">Every time a file on the data volume is created, Data Protection creates a new 256-bit key</p><p>Veri biriminde bir dosya her oluşturulduğunda Data Protection yeni bir 256-bit anahtar üretir ve bunu donanım AES Engine\'ine verir; dosya flash\'a yazılırken bu anahtarla şifrelenir. Dosya anahtarının kendisi de sınıf anahtarıyla sarılır (wrap).</p></div>
+<h3>4. sepOS: SEP üstündeki mikroçekirdek ve uygulamaları</h3>
+<p>SEP, kendi işletim sistemi <strong>sepOS</strong>\'u çalıştırır. Kamuya açık araştırmaya göre sepOS bir <em>mikroçekirdek</em> (L4 türevi) üzerine kuruludur ve üstünde ayrı ayrı küçük uygulamalar koşar; her uygulama belirli bir sorumluluğu taşır ve birbirinden yalıtılır:</p>
 <div class="deflist">
-<div><dt>per-file key</dt><dd>Her dosyaya özel 256-bit anahtar; dosya içeriğini şifreler. Diskte, sınıf anahtarıyla sarılı (wrapped) durur.</dd></div>
-<div><dt>class key</dt><dd>Bir koruma sınıfının anahtarı; cihaz kilidine/parolaya bağlı açılır. Kapalıyken o sınıftaki dosya anahtarları çözülemez.</dd></div>
-<div><dt>UID key</dt><dd>Çipe özgü, donanıma gömülü kök anahtar. Hiyerarşinin tabanı; AES Engine dışına hiç çıkmaz.</dd></div>
-<div><dt>effaceable storage</dt><dd>Anahtarları hızlıca ve geri dönülemez biçimde silmek için ayrılmış depolama; "uzaktan sil" anında etkisizleştirmeyi sağlar.</dd></div>
+<div><dt>SKS (Secure Key Services)</dt><dd>SEP\'in <em>keystore</em>\'u: Data Protection sınıf anahtarlarını (class keys) yönetir, sarılı anahtarları açar/kapatır, kilit durumuna göre hangi anahtarın bellekte tutulacağına karar verir. [[macos-dataprotection]] mantığının SEP içindeki karşılığı budur.</dd></div>
+<div><dt>SBIO (biyometri)</dt><dd>Touch ID / Face ID verisini alır, şablonları saklar ve eşleştirmeyi (matching) yapar. Biyometrik veri bu uygulamanın sınırını geçmez.</dd></div>
+<div><dt>mikroçekirdek</dt><dd>sepOS\'un tabanı; uygulamaları ayrı adres alanlarında tutar ve aralarındaki mesajlaşmayı denetler. Bir uygulamadaki hata diğerine kolayca yayılmasın diye.</dd></div>
 </div>
+<div class="manpage src-book"><div class="ref">Kamuya açık araştırma — sepOS iç yapısı (paraphrase)</div><p>SEP\'i tersine mühendislikle inceleyen araştırmalar, sepOS\'un bir mikroçekirdek çekirdeği ile onun üstünde koşan bağımsız uygulamalardan (SKS keystore, SBIO biyometri ve depolama/ek servisler) oluştuğunu tarif eder. Bu modüler yapı, SEP içindeki bir bileşenin açığının tüm SEP\'i otomatik olarak düşürmemesini amaçlar. — Bu bilgi Apple tarafından resmî olarak belgelenmemiştir; kamuya açık RE bulgularının paraphrase\'idir ve cihaz nesline göre değişebilir.</p></div>
 
-<h3>6. Secure boot: SEP kendini de doğrular</h3>
-<p>SEP\'in güveni, değiştirilemez bir Boot ROM\'a dayanır: açılışta ilk çalışan koddur ve yalnızca geçerli imzalı bir sepOS\'u başlatır. Böylece güven zinciri donanım kök güveninden (hardware root of trust) sepOS\'a kadar kesintisizdir.</p>
-<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">The Secure Enclave Boot ROM is immutable code</p><p>Secure Enclave Boot ROM değiştirilemez (immutable) koddur ve SEP için güvenin köküdür. İmzası geçerliyse kontrolü sepOS\'a devreder; değilse SEP, bir sonraki çip sıfırlamasına kadar kullanılamaz.</p></div>
-<p>Sonuç: ARM64 modülündeki donanım korumaları (PAC, PAN) ana çekirdeği sertleştirirken, SEP en kritik sırları o çekirdeğin <em>tamamen dışına</em> taşır. İki yaklaşım birbirini tamamlar — biri çekirdeği zor hedef yapar, diğeri çekirdek düşse bile kaybı sınırlar.</p>`
+<h3>5. AES Engine ve anahtar hiyerarşisi: UID → sınıf → dosya</h3>
+<p>SEP\'in en güçlü garantisi burada: donanım anahtarları çipe özgü <strong>UID</strong> (ya da çip ailesine özgü GID) kimliğinden türetilir ve <strong>AES Engine</strong>\'in içinde kalır. Yazılım "bununla şifrele/çöz" diyebilir, ama ham anahtarı okuyamaz — sepOS\'un kendisi bile. AES Engine ayrıca satır-içi (inline) çalışır ve güç-analizi (DPA, differential power analysis) gibi yan-kanal saldırılarına karşı sertleştirilmiştir.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">Hardware keys are derived from the Secure Enclave UID or GID.</p><p>Donanım anahtarları, SEP\'in UID (cihaza özgü) veya GID (çip ailesine özgü) kimliğinden türetilir. UID her cihazda benzersizdir ve üretim sırasında bile kaydedilmez; dolayısıyla Apple\'ın elinde bile bir kopyası yoktur.</p></div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">These keys stay within the AES Engine and aren't made visible even to sepOS software.</p><p>Bu anahtarlar AES Engine içinde kalır ve sepOS yazılımına bile görünür kılınmaz. Yazılım yalnızca işlem talep edebilir; anahtarın kendisini elde edemez.</p></div>
+<p>Dosya şifreleme bu tabanın üstüne kurulu bir hiyerarşidir. Her dosya rastgele bir 256-bit anahtarla şifrelenir; o anahtar bir <strong>sınıf anahtarına (class key)</strong> sarılır (wrap); sınıf anahtarları ise kullanıcı parolası ve UID\'den türeyen anahtarlara bağlanır. Diziliş, tabandan yukarı:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">taban · donanım</span><span class="nm">UID key (fused)</span></div>
+  <div class="bitcell"><span class="r">+ kullanıcı</span><span class="nm">passcode key</span></div>
+  <div class="bitcell"><span class="r">sınıf</span><span class="nm">class key</span></div>
+  <div class="bitcell wide"><span class="r">dosya başına</span><span class="nm">per-file key (256-bit)</span></div>
+  <span class="legend">Üst halka bir alttakine sarılır (wrap). UID AES Engine dışına hiç çıkmaz; zincir ancak doğru parola + bu cihaz + uygun kilit durumunda açılır.</span>
+</div>
+<div class="deflist">
+<div><dt>UID key</dt><dd>Çipe özgü, donanıma gömülü (fused) kök anahtar. Hiyerarşinin tabanı; AES Engine dışına hiç çıkmaz, yazılımca okunamaz.</dd></div>
+<div><dt>class key</dt><dd>Bir koruma sınıfının anahtarı; cihaz kilidine/parolaya bağlı açılır. Kapalıyken o sınıftaki dosya anahtarları çözülemez. SEP içinde SKS yönetir.</dd></div>
+<div><dt>per-file key</dt><dd>Her dosyaya özel 256-bit anahtar; dosya içeriğini şifreler. Diskte, sınıf anahtarıyla sarılı (wrapped) durur.</dd></div>
+<div><dt>effaceable storage</dt><dd>Anahtarları hızlıca ve geri dönülemez biçimde silmek için ayrılmış depolama; "uzaktan sil" ve "10 denemede sil" anında etkisizleştirmeyi buradan sağlar.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Data Protection</div><p class="orig">Every time a file on the data volume is created, Data Protection creates a new 256-bit key</p><p>Veri biriminde bir dosya her oluşturulduğunda Data Protection yeni bir 256-bit anahtar üretir ve bunu donanım AES Engine\'ine verir; dosya flash\'a yazılırken bu anahtarla şifrelenir. Dosya anahtarının kendisi de sınıf anahtarıyla sarılır (wrap). Sınıflar, keybag\'ler ve kilit dinamiği için: [[macos-dataprotection]].</p></div>
+
+<h3>6. Biyometri: şablon SEP\'ten çıkmaz</h3>
+<p>Touch ID, Face ID ve Optic ID için alınan biyometrik şablonlar SEP içinde saklanır ve eşleştirme de orada yapılır. Sensör, SEP ile <strong>güvenli bir kanal (secure channel)</strong> üzerinden konuşur: taraflar üretim/eşleşme sırasında sağlanan paylaşımlı anahtarlarla kurulan şifreli bir oturum kullanır, böylece AP bu trafiği araya girip okuyamaz ya da sahte bir sensör takamaz. Uygulamalar yalnızca "eşleşti / eşleşmedi" sonucunu alır; parmak izi ya da yüz haritası hiçbir zaman ana işletim sistemine veya Apple\'a aktarılmaz. Başarılı bir eşleşme, SEP\'in kilitli bir sınıf anahtarını (ör. keychain için) açmasına yetki verebilir — ama anahtar yine SEP içinde açılır.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">Other protected device-specific secrets include Optic ID, Face ID, or Touch ID data.</p><p>SEP içinde korunan cihaza özgü sırlar arasında Optic ID, Face ID ve Touch ID verisi de vardır. Bu veri SEP sınırının içinde kalır; dışarı aktarılmaz. Böylece bir yazılım açığı biyometrik şablonu sızdıramaz, çünkü şablon zaten AP\'nin erişebileceği hiçbir yerde değildir.</p></div>
+
+<h3>7. Anti-replay ve deneme kısıtlama (throttling)</h3>
+<p>Parola 4-6 hane olabilir; tek güvence şifreleme olsaydı bir saldırgan diski kopyalayıp milyarlarca denemeyi çevrimdışı (offline) yapardı. SEP bunu iki şeyle engeller. Birincisi: parola, UID ile "örgülenir" (entangle) ve türetme SEP içinde yapılır — yani deneme yalnızca <em>bu cihazın SEP\'inde</em> mümkündür, başka makineye kopyalanıp hızlandırılamaz. İkincisi: her yanlış denemeden sonra SEP giderek artan bir <strong>gecikme (escalating delay)</strong> dayatır; bu gecikmeyi AP değil, SEP zorlar. Kullanıcı isterse "10 yanlış denemede verileri sil" (<em>Erase Data</em>) ayarını açabilir — bu da SEP tarafından uygulanır.</p>
+<p>Peki saldırgan deneme sayacını geri saramaz mı (replay)? SEP, sayaç gibi kritik durumu bir <strong>anti-replay</strong> mekanizmasıyla korur: yeni cihazlarda bu, ayrı bir güvenli depolama bileşeni (Secure Storage Component) ve monotonik sayaç/nonce ile desteklenir; SEP ile bu bileşen arasındaki kanal şifreli ve kimliği doğrulanmıştır. Böylece eski bir durumu "geri oynatarak" deneme hakkını sıfırlamak mümkün olmaz. Ayrıntı cihaz nesline göre değişir.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Data Protection</div><p class="orig">Data Protection is controlled on a per-file basis by assigning each file to a class</p><p>Data Protection dosya bazında denetlenir: her dosya bir sınıfa atanır ve erişilebilirlik, sınıf anahtarlarının (class keys) açılmış olup olmamasına göre belirlenir. Deneme kısıtlaması ve anti-replay, bu anahtarların parola olmadan açılamamasını pratikte de zorlar — matematiksel güvenceyi operasyonel güvenceyle tamamlar.</p></div>
+
+<h3>8. Secure boot: SEP kendini de doğrular</h3>
+<p>SEP\'in güveni, değiştirilemez bir <strong>Boot ROM</strong>\'a dayanır: açılışta ilk çalışan koddur ve yalnızca geçerli imzalı bir sepOS\'u başlatır. Böylece güven zinciri donanım kök güveninden (hardware root of trust) sepOS\'a kadar kesintisizdir. Yeni SoC\'larda ek bir "boot monitor" sepOS\'un çalışma anındaki bütünlüğünü de izler. sepOS imajı cihaza özgü kişiselleştirilir (personalization), bu yüzden bir cihazın imzalı imajı başka cihaza takılamaz.</p>
+<div class="manpage src-apple"><div class="ref">Platform Security · Secure Enclave</div><p class="orig">The Secure Enclave Boot ROM is immutable code</p><p>Secure Enclave Boot ROM değiştirilemez (immutable) koddur ve SEP için güvenin köküdür. İmzası geçerliyse kontrolü sepOS\'a devreder; değilse SEP, bir sonraki çip sıfırlamasına kadar kullanılamaz. Bu, AP\'nin secure boot\'una paralel ama ondan bağımsız ikinci bir güven zinciridir: [[macos-secureboot]].</p></div>
+
+<h3>9. TrustZone ile karşılaştırma: aynı çekirdek mi, ayrı çip mi?</h3>
+<p>Android dünyasında yaygın güvenli-yürütme çözümü ARM <strong>TrustZone</strong> tabanlı bir TEE\'dir (Trusted Execution Environment). Tasarım felsefesi SEP\'ten temelde ayrılır: TrustZone, <em>aynı</em> uygulama çekirdeklerini iki "dünyaya" böler (normal world / secure world) ve ikisi zamanı paylaşır; SEP ise <em>ayrı</em> bir fiziksel çekirdektir.</p>
+<div class="duo">
+  <div class="col"><h5>ARM TrustZone TEE (Android)</h5><ul>
+    <li>Aynı CPU çekirdekleri, iki "dünya" (zaman paylaşımlı)</li>
+    <li>Güvenli dünya belleği normal dünyadan donanımla ayrılır</li>
+    <li>Secure world OS (TEE) satıcıya göre değişir</li>
+    <li>Bazı cihazlarda ek <em>ayrık</em> güvenli eleman (Titan M / StrongBox)</li>
+  </ul></div>
+  <div class="col mach"><h5>Apple Secure Enclave</h5><ul>
+    <li>Ayrı fiziksel işlemci (AP ile çekirdek paylaşmaz)</li>
+    <li>Kendi şifreli belleği (Memory Protection Engine)</li>
+    <li>Kendi OS\'u (sepOS), kendi Boot ROM\'u</li>
+    <li>AP ile tek temas: dar mailbox arayüzü</li>
+  </ul></div>
+</div>
+<p class="duo-link">ikisi de amaç olarak "sırrı AP\'den ayır" der; fark, ayrımın zaman-paylaşımlı mı yoksa fiziksel mi olduğudur</p>
+<p>Pratik sonuç: TrustZone, silikonu AP ile paylaştığından bazı yan-kanal ve zamanlama saldırılarına kavramsal olarak daha açıktır; SEP\'in fiziksel ayrımı bu yüzeyi daraltır. Buna karşılık ayrı bir çekirdek daha fazla donanım maliyeti demektir. Android tarafının ayrıntısı için: [[android-trustzone]].</p>
+
+<h3>10. Kapalı kutu: neyin gözlemlenemediği ve saldırganın çıtası</h3>
+<p>Dürüst olmak gerekir: SEP büyük ölçüde <strong>kapalı (opaque)</strong> bir sistemdir. sepOS açık kaynak değildir, UID yazılımca okunamaz, belleği şifrelidir ve normal bir hata ayıklayıcıyla (debugger) içine bakılamaz. Bu modüldeki iç-yapı ayrıntılarının bir kısmı Apple\'ın belgelerinden değil, kamuya açık tersine mühendislik araştırmasından gelir ve cihaz nesline göre değişebilir — bu yüzden "kesin böyledir" demek yerine "araştırma böyle buldu" demek doğrudur.</p>
+<p>Peki çıtayı neden yükseltir? Çünkü AP çekirdeği <em>tamamen</em> ele geçse bile saldırgan: UID\'yi okuyamaz, UID ile sarılı anahtarları SEP dışında açamaz, biyometrik "evet"i sahte üretemez (güvenli kanal), ve deneme gecikmesini atlayamaz (SEP zorlar). Buna iyi bir örnek, AP önyükleyicisini (BootROM) kıran <code>checkm8</code> sınıfı açıklardır: bunlar AP\'yi ele geçirip jailbreak sağlar ama SEP\'i kırmaz — cihaz kilitliyken kullanıcı verisi hâlâ parolaya bağlı ve SEP korumasındadır. Yani SEP her şeyi çözmez; <em>kaybı sınırlar</em>.</p>
+<p>Son çerçeve: ARM64 donanım korumaları (PAC, PAN, MTE) ana çekirdeği <em>zor hedef</em> yaparken ([[macos-arm64]]), SEP en kritik sırları o çekirdeğin <em>tamamen dışına</em> taşır. İkisi birbirini tamamlar — biri çekirdeğe girmeyi zorlaştırır, diğeri çekirdek düşse bile en değerli sırların kaybını önler. "Bütünlük + gizlilik + izolasyon" sacayağının izolasyon ayağı SEP\'tir.</p>`
   },
   underHood: {
-    html: '<p class="prose">SEP ile ana işlemci arasındaki tek köprü, sıkı tanımlı bir mailbox arayüzüdür. Ana çekirdek buraya yalnızca belirli komutları (imzala, çöz, biyometrik doğrula) yollayabilir; ham anahtarı isteyemez. Aşağıda kilitli bir dosyanın açılış yolu özetlenir.</p>' +
+    html: '<p class="prose">Dosya şifre-çözme yolunu yukarıdaki lab gösterdi (anahtar açma). Burada ikinci kritik akışı — <strong>biyometrik eşleştirme</strong>\'yi — izleyelim: parmak/yüz verisi SEP\'e güvenli kanalla gelir, eşleştirme SEP içinde yapılır, AP yalnızca "evet/hayır" alır. Biyometrik şablon hiçbir adımda ana belleğe düşmez.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">open()</span><span class="where">uygulama · çekirdek</span><p>Şifreli dosya istenir; çekirdek sarılı dosya anahtarını bulur ama çözemez.</p></div></li>' +
-      '<li class="boundary"><div>mailbox · ana işlemci → SEP</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sepOS</span><span class="where">Secure Enclave</span><p>Sınıf anahtarı açık mı? Değilse reddeder (-EPERM).</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AES Engine</span><span class="where">donanım · UID anahtarı</span><p>UID\'den türeyen anahtarla dosya anahtarını çözer; anahtar donanımda kalır.</p></div></li>' +
-      '<li class="boundary"><div>mailbox · SEP → ana işlemci</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sonuç</span><span class="where">çekirdek</span><p>Yalnızca düz metin döner; dosya anahtarı ana belleğe hiç düşmez.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sensör (Touch ID / Face ID)</span><span class="where">donanım · güvenli kanal</span><p>Sensör ham biyometriyi okur ve SEP\'e <em>şifreli</em> bir kanal üzerinden yollar. AP bu trafiği araya girip okuyamaz ya da sahte sensör takamaz (oturum anahtarları üretimde/eşleşmede sağlanır).</p></div></li>' +
+      '<li class="boundary"><div>güvenli kanal · sensör → SEP (AP göremez)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SBIO (sepOS uygulaması)</span><span class="where">Secure Enclave</span><p>Gelen veriyi çözer ve işler. Biyometrik şablonlar SEP\'in korunan belleğinde saklanır; bu uygulamanın sınırını geçmezler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">eşleştirme (matching)</span><span class="where">SEP içi</span><p>Gelen örnek, saklı şablonla SEP içinde karşılaştırılır. Sonuç yalnızca bir karardır: eşleşti / eşleşmedi. Ham veri ya da şablon dışarı çıkmaz.</p></div></li>' +
+      '<li class="boundary"><div>mailbox · SEP → ana işlemci (yalnızca sonuç)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sonuç + yetki</span><span class="where">çekirdek / SKS</span><p>AP "evet/hayır" alır. "Evet" ise SEP, kilitli bir sınıf anahtarını (ör. keychain) <em>kendi içinde</em> açmaya yetki verir — anahtar yine AP\'ye düşmez.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">AMFI ve SIP çalışan <em>kodun</em> ve sistem <em>dosyalarının</em> bütünlüğünü korurken, SEP <em>sırların</em> gizliliğini korur. Üçü birlikte, iOS/macOS güvenlik modelinin "bütünlük + gizlilik + izolasyon" sacayağını oluşturur.</p>'
+      '<p class="prose" style="margin-top:14px">İki akış da aynı ilkeyi gösterir: AP yalnızca <em>sonuç</em> görür (düz metin, ya da evet/hayır), hiçbir zaman <em>sır</em> görmez (anahtar, ya da biyometrik şablon). AMFI ve SIP çalışan <em>kodun</em> ve sistem <em>dosyalarının</em> bütünlüğünü korurken, SEP <em>sırların</em> gizliliğini korur. Üçü birlikte iOS/macOS güvenlik modelinin "bütünlük + gizlilik + izolasyon" sacayağını oluşturur.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. SEP\'in varlığını gör (macOS)', p: 'Apple Silicon Mac\'lerde SEP bir donanım bileşenidir; sistem raporunda denetleyici olarak görünür.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'ioreg -l | grep -i "AppleSEP"', pre: '<span class="c">$</span> ioreg -l | grep -i "AppleSEP"\n<span class="hi">| +-o AppleSEPManager  &lt;class AppleSEPManager&gt;</span>\n|   "sep-version" = ...' }] },
-      { h3: '2. Anahtarlık koruma sınıfı (macOS)', p: 'Keychain öğeleri de Data Protection sınıflarıyla korunur; bir öğenin erişilebilirlik sınıfı SEP\'e bağlıdır.',
-        shells: [{ label: 'kavramsal', copy: 'kSecAttrAccessibleWhenUnlocked', pre: '<span class="c">#</span> keychain öğesi erişilebilirliği (örnek sınıflar)\nkSecAttrAccessibleWhenUnlocked          <span class="c"># cihaz kilidi açıkken</span>\nkSecAttrAccessibleAfterFirstUnlock      <span class="c"># ilk açılıştan sonra</span>\nkSecAttrAccessibleWhenPasscodeSetThisDeviceOnly' }] },
-      { h3: '3. Düşün: anahtar nerede?', p: 'Bir saldırgan çekirdekte keyfi-okuma (arbitrary read) elde etse, bu modeldeki dosya anahtarını okuyabilir mi? Neden okuyamaz?',
-        shells: [{ label: 'cevap', pre: '<span class="c">#</span> Hayır: dosya anahtarı yalnızca SEP/AES Engine içinde\n<span class="c">#</span> çözülür ve ana belleğe hiç yazılmaz. Çekirdek yalnızca\n<span class="c">#</span> düz metni görür — anahtarı değil. İzolasyonun amacı budur.' }] }
+      { h3: '1. SEP\'in varlığını gör (yalnızca macOS)', p: 'Apple Silicon Mac\'lerde SEP bir donanım bileşenidir; I/O Registry\'de bir denetleyici (AppleSEPManager) olarak görünür — bu, AP tarafındaki mailbox sürücüsüdür. SEP\'in <em>içini</em> göstermez, yalnızca varlığını.',
+        shells: [{ label: 'terminal · macOS beklenen çıktı (temsilî)', copy: 'ioreg -l | grep -i "AppleSEP"', pre: '<span class="c">$</span> ioreg -l | grep -i "AppleSEP"\n<span class="hi">| +-o AppleSEPManager  &lt;class AppleSEPManager&gt;</span>\n|   "sep-version" = ...\n<span class="c"># yalnızca AP tarafındaki yönetici görünür; sepOS içi görünmez</span>' }] },
+      { h3: '2. T2 / köprü çipini sor (yalnızca macOS)', p: 'Intel Mac\'lerde SEP, ayrı T2 güvenlik çipinin içindedir. system_profiler köprü (bridge) donanımını raporlar. Apple Silicon\'da SEP ana SoC içinde olduğundan bu bölüm boş dönebilir.',
+        shells: [{ label: 'terminal · macOS beklenen çıktı (temsilî)', copy: 'system_profiler SPiBridgeDataType', pre: '<span class="c">$</span> system_profiler SPiBridgeDataType\nApple T2 Security Chip:\n      Model Name: Apple T2 Security Chip\n      Boot UUID: ...\n<span class="c"># T2 içinde Secure Enclave bulunur (Intel Mac). Apple Silicon: boş olabilir.</span>' }] },
+      { h3: '3. Anahtarlık koruma sınıfı (kavramsal · macOS)', p: 'Keychain öğeleri de Data Protection sınıflarıyla korunur; bir öğenin erişilebilirlik sınıfı SEP\'e bağlıdır. Bu sabitler API düzeyinde görünür ama altındaki anahtar işi SEP içinde olur.',
+        shells: [{ label: 'kavramsal (Security framework)', copy: 'kSecAttrAccessibleWhenUnlocked', pre: '<span class="c">#</span> keychain öğesi erişilebilirliği (örnek sınıflar)\nkSecAttrAccessibleWhenUnlocked          <span class="c"># cihaz kilidi açıkken</span>\nkSecAttrAccessibleAfterFirstUnlock      <span class="c"># ilk açılıştan sonra</span>\nkSecAttrAccessibleWhenPasscodeSetThisDeviceOnly  <span class="c"># parola varsa, yalnız bu cihaz</span>' }] },
+      { h3: '4. Neyin gözlemlenemediğini kabul et', p: 'SEP kapalı bir sistemdir: UID okunamaz, sepOS belleği şifrelidir, içine debugger takılamaz. Aşağıdaki "deneyler" neden sonuç vermez? Çünkü güvenlik tam da bunu engellemek içindir.',
+        shells: [{ label: 'neden gözlemlenemez', pre: '<span class="c">#</span> UID anahtarını okuma → mümkün değil (AES Engine dışına çıkmaz)\n<span class="c">#</span> sepOS belleğini dökme → şifreli (Memory Protection Engine)\n<span class="c">#</span> biyometrik şablonu çekme → SEP sınırını geçmez\n<span class="c">#</span> SEP\'e debugger → yok; gözlemlenebilirlik kasıtlı olarak sıfırdır' }] },
+      { h3: '5. Düşün: anahtar nerede?', p: 'Bir saldırgan AP çekirdeğinde keyfi-okuma (arbitrary read) elde etse, bu modeldeki dosya anahtarını okuyabilir mi? Neden okuyamaz?',
+        shells: [{ label: 'cevap', pre: '<span class="c">#</span> Hayır: dosya anahtarı yalnızca SEP/AES Engine içinde\n<span class="c">#</span> çözülür ve ana belleğe hiç yazılmaz. Çekirdek yalnızca\n<span class="c">#</span> düz metni görür — anahtarı değil. İzolasyonun amacı budur.\n<span class="c">#</span> checkm8 gibi AP açıkları bile SEP\'i kırmaz; kaybı sınırlar.' }] }
     ]
   },
   quiz: {
@@ -172,15 +242,19 @@ var MODULE = {
         ok: 'Doğru. SEP ayrı bir işlemci ve işletim sistemidir; ana çekirdek ele geçse bile anahtarlar SEP içinde erişilemez kalır.', no: 'İpucu: SEP neden ayrı bir işlemci? Ana kernel düştüğünde ne korunmalı?' },
       { q: 'UID\'den türeyen donanım anahtarı yazılım tarafından okunabilir mi?', opts: ['Evet, sepOS okuyabilir', 'Hayır, AES Engine içinde kalır ve sepOS\'a bile görünmez', 'Evet, çekirdek isteyince'], answer: 'Hayır, AES Engine içinde kalır ve sepOS\'a bile görünmez',
         ok: 'Doğru. Donanım anahtarları AES Engine içinde kalır; yazılım yalnızca işlem talep eder, ham anahtarı asla elde edemez.', no: 'İpucu: "These keys stay within the AES Engine..." — kim bile göremez?' },
-      { q: '<code>Complete</code> sınıfındaki bir dosya cihaz kilitliyken neden çözülemez?', opts: ['Dosya silinir', 'Sınıf anahtarı (class key) kapalıdır; SEP çözmeyi reddeder', 'Çekirdek kapanır'], answer: 'Sınıf anahtarı (class key) kapalıdır; SEP çözmeyi reddeder',
-        ok: 'Doğru. Complete sınıfının class key\'i cihaz kilidine bağlıdır; kilitliyken SEP isteği reddeder ve veri erişilemez kalır.', no: 'İpucu: erişilebilirlik neye bağlı? Kilitliyken class key açık mı?' }
+      { q: 'Touch ID / Face ID eşleştirmesi nerede yapılır ve AP ne alır?', opts: ['AP\'de yapılır; AP şablonu alır', 'SEP içinde yapılır; AP yalnızca "eşleşti/eşleşmedi" alır', 'Bulutta yapılır; AP bir token alır'], answer: 'SEP içinde yapılır; AP yalnızca "eşleşti/eşleşmedi" alır',
+        ok: 'Doğru. Biyometrik şablon SEP\'te saklanır ve eşleştirme SEP içinde olur; AP yalnızca kararı alır, ham veriyi asla görmez.', no: 'İpucu: şablon SEP sınırını geçmez. AP\'ye yalnızca ne döner?' },
+      { q: 'AP önyükleyicisini kıran checkm8 gibi bir açık SEP\'i de kırar mı?', opts: ['Evet, AP düşünce her şey düşer', 'Hayır; AP ele geçse bile SEP\'in UID anahtarları, güvenli kanalı ve deneme kısıtlaması ayakta kalır', 'Evet, UID\'yi okur'], answer: 'Hayır; AP ele geçse bile SEP\'in UID anahtarları, güvenli kanalı ve deneme kısıtlaması ayakta kalır',
+        ok: 'Doğru. checkm8 AP\'yi ele geçirir ama SEP\'i kırmaz: kullanıcı verisi hâlâ parolaya bağlı, anahtarlar SEP içinde. SEP her şeyi çözmez — kaybı sınırlar.', no: 'İpucu: SEP ayrı bir çekirdek. AP\'yi kırmak SEP\'in UID\'sini okutur mu?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 19', title: 'ARM64 düşük seviye temelleri', desc: 'SEP sırları çekirdeğin dışına taşır; PAC/PAN/MTE ise çekirdeğin kendisini sertleştirir. İki yaklaşım birlikte.', href: 'macos-arm64.html' },
   sources: [
-    { href: 'https://support.apple.com/guide/security/secure-enclave-sec59b0b31ff/web', text: 'Apple Platform Security — Secure Enclave', note: 'SEP, sepOS, AES Engine, UID' },
+    { href: 'https://support.apple.com/guide/security/secure-enclave-sec59b0b31ff/web', text: 'Apple Platform Security — Secure Enclave', note: 'SEP, sepOS, AES Engine, UID, Boot ROM (birincil)' },
     { href: 'https://support.apple.com/guide/security/data-protection-overview-secf6276da8a/web', text: 'Apple Platform Security — Data Protection', note: 'per-file key, class, wrapping' },
-    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'SEP ve Data Protection' }
+    { href: 'https://support.apple.com/guide/security/face-id-touch-id-passcodes-sec067eb0c9e/web', text: 'Apple Platform Security — Face ID, Touch ID & parola', note: 'biyometri, deneme kısıtlama' },
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — *OS Internals Cilt III', note: 'SEP ve Data Protection (paraphrase)' },
+    { href: 'https://www.blackhat.com/us-16/briefings.html#demystifying-the-secure-enclave-processor', text: 'Mandt, Solnik, Wang — "Demystifying the Secure Enclave Processor" (Black Hat 2016)', note: 'sepOS / mailbox RE (kamuya açık araştırma)' }
   ],
   pageTitle: 'Secure Enclave ve Data Protection'
 };

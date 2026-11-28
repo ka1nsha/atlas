@@ -24,8 +24,18 @@
 .esverdict.ok { background: var(--ok-soft); color: var(--ok); } .esverdict.ok .d { background: var(--ok); }
 .esverdict.bad { background: var(--bad-soft); color: var(--bad); } .esverdict.bad .d { background: var(--bad); }
 .esverdict.wait { background: var(--sunk); color: var(--muted); } .esverdict.wait .d { background: var(--muted); }
+/* derinlemesine: alan/olay şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -33,9 +43,9 @@ var MODULE = {
   crumbs: 'macos › endpointsecurity › modül 24',
   eyebrow: 'Modül 24 · macOS / iOS · Güvenlik',
   titleHTML: 'EndpointSecurity: güvenlik araçları çekirdeği nasıl izler?',
-  lede: 'Eski EDR ve antivirüs ürünleri olayları yakalamak için kendi kernel extension\'larını yazardı — kırılgan, tehlikeli ve artık büyük ölçüde yasak. EndpointSecurity bunun yerine resmi, denetimli bir C API sunar: bir güvenlik aracı, süreç exec\'inden dosya açmaya kadar sistem olaylarını izler ve hatta bazılarını gerçekleşmeden önce onaylar ya da reddeder.',
-  meta: ['~15 dk', 'ön koşul: sandbox, kod imzalama', 'bağlam: EDR, System Extensions'],
-  ethic: '<b>Not.</b> Bu modül EndpointSecurity\'nin <b>savunma tasarımını</b> — bir EDR\'nin olayları nasıl gözlemleyip yetkilendirdiğini — anlatır. ES\'in kör noktaları ofansif izlekte kavramsal olarak değerlendirilir; burada odak, denetim noktasının nasıl kurulduğudur.',
+  lede: 'Eski EDR ve antivirüs ürünleri olayları yakalamak için kendi kernel extension\'larını yazardı — kırılgan, tehlikeli ve artık büyük ölçüde yasak. EndpointSecurity bunun yerine resmi, denetimli bir C API sunar: kullanıcı-alanında bir System Extension olarak çalışan bir güvenlik aracı, süreç exec\'inden dosya açmaya kadar sistem olaylarını çekirdek kaynağından izler ve hatta bazılarını gerçekleşmeden önce senkron olarak onaylar ya da reddeder. Bu, macOS\'un EDR telemetri problemine resmi cevabıdır.',
+  meta: ['~35 dk', 'ön koşul: MACF/sandbox (Modül 13), kod imzalama', 'bağlam: EDR · System Extensions · XNU', 'derinlik: Apple docs + XNU + deney (macOS)'],
+  ethic: '<b>Not.</b> Bu modül EndpointSecurity\'nin <b>savunma tasarımını</b> — bir EDR\'nin olayları nasıl gözlemleyip yetkilendirdiğini — anlatır. ES\'in kör noktaları ofansif izlekte kavramsal olarak değerlendirilir; burada odak, denetim noktasının nasıl kurulduğudur. Deneyler salt-okunur ve macOS\'a özgüdür.',
   intuition: {
     paras: [
       'Bir uç nokta güvenlik aracının (EDR) tek bir temel ihtiyacı vardır: sistemde <em>ne olup bittiğini</em> zamanında görmek. Hangi program çalıştı, hangi dosya açıldı, hangi süreç çatallandı, kime sinyal gönderildi? Eskiden bunun için üreticiler çekirdeğe kendi kodlarını (kext) enjekte ederdi; bu hem sistemi dengesizleştirir hem de dev bir saldırı yüzeyi açardı. Apple bu yolu kapattı ve yerine <strong>EndpointSecurity</strong>\'yi koydu.',
@@ -109,46 +119,149 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: resmi bir denetim noktası nasıl çalışır?",
-    html: '<p class="lead">EndpointSecurity, "güvenlik aracı çekirdeği izlesin ama çekirdeğe kod koymasın" problemine Apple\'ın cevabıdır. İstemci modelinden olay yapısına, entitlement kapısından deadline mekaniğine kadar ayrıntılar, bir EDR\'nin ne görebileceğini ve neyi durdurabileceğini belirler. Bu bölüm Apple\'ın EndpointSecurity belgelerine dayanır.</p>' +
+    html: `<p class="lead">EndpointSecurity, "güvenlik aracı çekirdeği izlesin ama çekirdeğe kod koymasın" problemine Apple'ın cevabıdır. İstemci modelinden olay yapısına, entitlement kapısından deadline mekaniğine, kernel tarafındaki MACF kancalarından muting'e kadar ayrıntılar, bir EDR'nin ne görebileceğini ve neyi durdurabileceğini belirler. Bu bölüm Apple'ın EndpointSecurity çerçeve belgelerine, XNU'nun MACF katmanına ([[macos-bsd]]) ve Jonathan Levin'in *OS Internals serisine dayanır. ES, çapraz-platform EDR tablosunun macOS ayağıdır — Linux'ta eBPF/LSM ([[ebpf-security]]), Windows'ta ETW ([[win-defense]]) aynı rolü oynar; genel resim [[malware-edr]]'de.</p>
 
-      '<h3>1. ES nedir ve neden kext\'in yerini aldı</h3>' +
-      '<p>EndpointSecurity, sistem olaylarını izlemek için tasarlanmış bir <strong>C API</strong>\'dir. İstemci (client) kullanıcı-alanında, bir <strong>System Extension</strong> içinde çalışır — yani çekirdeğin içinde değil. Bu, eski <strong>kernel extension</strong> (kext) tabanlı EDR\'lere göre temel bir güvenlik kazanımıdır: bir güvenlik ürünündeki hata artık tüm çekirdeği değil, yalıtılmış bir uzantıyı etkiler ve saldırı yüzeyi çok daralır. Modern macOS üçüncü-taraf kext\'leri büyük ölçüde emekliye ayırmıştır; ES ve DriverKit/SystemExtensions bunun ikamesidir.</p>' +
-      '<div class="manpage src-apple"><div class="ref">Endpoint Security · Overview</div><p class="orig">Endpoint Security is a C API for monitoring system events for potentially malicious activity. You can write your client in any language that supports native calls. Your client registers with Endpoint Security to authorize pending events, or receive notifications of events that already occurred. These events include process executions, mounting file systems, forking processes, and raising signals.</p><p>İki yetenek tek cümlede: istemci ya <strong>askıdaki olayları yetkilendirir</strong> (authorize pending events) ya da <strong>olmuş olayların bildirimini alır</strong> (notifications of events that already occurred). Olaylar süreç çalıştırma, dosya sistemi bağlama, süreç çatallama ve sinyal gönderme gibi güvenlik açısından kritik eylemleri kapsar.</p></div>' +
+<h3>1. ES nedir ve neden kext/kauth'un yerini aldı</h3>
+<p>EndpointSecurity, sistem olaylarını izlemek için tasarlanmış bir <strong>C API</strong>'dir. İstemci (client) kullanıcı-alanında, bir <strong>System Extension</strong> içinde çalışır — yani çekirdeğin içinde değil. Bu, eski <strong>kernel extension</strong> (kext) tabanlı EDR'lere göre temel bir güvenlik kazanımıdır: bir güvenlik ürünündeki hata artık tüm çekirdeği değil, yalıtılmış bir uzantıyı etkiler ve saldırı yüzeyi çok daralır. Eskiden EDR'ler <code>kauth</code> (kernel authorization) dinleyicileri ve MACF kancaları için kendi kext'lerini yüklerdi; modern macOS üçüncü-taraf kext'leri büyük ölçüde emekliye ayırmış, kullanıcı imzalı bir kext yüklemeyi zahmetli ve görünür hale getirmiştir. ES ve DriverKit/SystemExtensions bunun resmi ikamesidir.</p>
+<p>Çapraz-platform olarak bakıldığında üç büyük işletim sistemi aynı "davranışı çekirdek kaynağından izle" problemini üç farklı resmi boruyla çözer: macOS'ta <strong>EndpointSecurity</strong>, Linux'ta <strong>eBPF/LSM</strong> ([[ebpf-security]]), Windows'ta <strong>ETW-TI + kernel callback</strong> ([[win-defense]]). Üçü de aynı ilkeyi paylaşır: sensör, gözetlediği koddan daha yüksek ve korunan bir ayrıcalıkta durmalıdır.</p>
+<div class="manpage src-apple"><div class="ref">Endpoint Security · Overview</div><p class="orig">Endpoint Security is a C API for monitoring system events for potentially malicious activity. You can write your client in any language that supports native calls. Your client registers with Endpoint Security to authorize pending events, or receive notifications of events that already occurred. These events include process executions, mounting file systems, forking processes, and raising signals.</p><p>İki yetenek tek cümlede: istemci ya <strong>askıdaki olayları yetkilendirir</strong> (authorize pending events) ya da <strong>olmuş olayların bildirimini alır</strong> (notifications of events that already occurred). Olaylar süreç çalıştırma, dosya sistemi bağlama, süreç çatallama ve sinyal gönderme gibi güvenlik açısından kritik eylemleri kapsar.</p></div>
 
-      '<h3>2. İstemci, mesaj ve olay türleri</h3>' +
-      '<p>Merkezde iki tip vardır. <strong>es_client_t</strong>, istemcinin durumunu tutan opak bir tiptir; <code>es_new_client()</code> ile oluşturulur ve her olayda çağrılacak bir handler bloğu alır. <strong>es_message_t</strong> ise tek bir olayı tanımlayan yapıdır: olay türü, olayı doğuran süreç, zamanlama ve (AUTH için) bir son tarih (deadline), ve olaya özgü veriyi tutan bir union. İstemci <code>es_subscribe()</code> ile yalnızca ilgilendiği olay türlerine abone olur; gerisi hiç gelmez.</p>' +
-      '<div class="manpage src-apple"><div class="ref">docs · es_client_t / es_message_t</div><p class="orig">Client — An opaque type that maintains Endpoint Security client state. Message — A type used by Endpoint Security to notify your client when a monitored action occurs.</p><p>İstemci durumu opak bir handle ardında saklanır (içine doğrudan dokunulmaz); mesaj ise izlenen bir eylem gerçekleştiğinde istemciye iletilen olay kaydıdır. Her olay türünün kendi veri alanları vardır (ör. exec için hedef yürütülebilir, open için vnode).</p></div>' +
+<h3>2. İstemci, mesaj ve olay türleri</h3>
+<p>Merkezde iki tip vardır. <strong>es_client_t</strong>, istemcinin durumunu tutan opak bir tiptir; <code>es_new_client()</code> ile oluşturulur ve her olayda çağrılacak bir handler bloğu alır. <strong>es_message_t</strong> ise tek bir olayı tanımlayan yapıdır: olay türü (<code>event_type</code>), eylem türü (AUTH mı NOTIFY mı), olayı doğuran süreç, zamanlama ve (AUTH için) bir son tarih (<code>deadline</code>), ve olaya özgü veriyi tutan bir union (<code>event</code>). İstemci <code>es_subscribe()</code> ile yalnızca ilgilendiği olay türlerine abone olur; gerisi hiç gelmez. Abonelik dinamiktir — çalışırken <code>es_subscribe</code>/<code>es_unsubscribe</code> ile değiştirilebilir.</p>
+<p>Olay türlerinin sayısı sürümle artar (yüzlerce <code>ES_EVENT_TYPE_*</code> sabiti), ama kritik bir asimetri vardır: <strong>NOTIFY kümesi, AUTH kümesinden çok daha geniştir</strong>. Çekirdek pek çok olayı yalnızca "oldu, haber veriyorum" olarak sunar; yalnızca denetim noktası olmaya elverişli, senkron kesilebilen işlemler bir AUTH biçimine de sahiptir.</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">AUTH (durdurulabilir)</span><span class="nm">EXEC</span></div>
+  <div class="bitcell sec"><span class="r">AUTH</span><span class="nm">OPEN</span></div>
+  <div class="bitcell sec"><span class="r">AUTH</span><span class="nm">MMAP</span></div>
+  <div class="bitcell sec"><span class="r">AUTH</span><span class="nm">MOUNT</span></div>
+  <div class="bitcell sec"><span class="r">AUTH</span><span class="nm">SIGNAL</span></div>
+  <div class="bitcell sec"><span class="r">AUTH</span><span class="nm">RENAME</span></div>
+  <div class="bitcell k"><span class="r">NOTIFY (yalnız gözlem)</span><span class="nm">FORK</span></div>
+  <div class="bitcell k"><span class="r">NOTIFY</span><span class="nm">EXIT</span></div>
+  <div class="bitcell k"><span class="r">NOTIFY</span><span class="nm">CREATE</span></div>
+  <div class="bitcell k"><span class="r">NOTIFY</span><span class="nm">WRITE</span></div>
+  <div class="bitcell k"><span class="r">NOTIFY</span><span class="nm">CLOSE</span></div>
+  <div class="bitcell k wide"><span class="r">NOTIFY</span><span class="nm">… onlarca olay daha</span></div>
+  <span class="legend">kırmızı = hem AUTH hem NOTIFY biçimi olan, askıya alınıp kesilebilen olaylar · mavi = yalnızca NOTIFY, olduktan sonra bildirilen olaylar. AUTH kümesi bilinçli olarak dardır.</span>
+</div>
+<div class="manpage src-apple"><div class="ref">docs · es_client_t / es_message_t</div><p class="orig">Client — An opaque type that maintains Endpoint Security client state. Message — A type used by Endpoint Security to notify your client when a monitored action occurs.</p><p>İstemci durumu opak bir handle ardında saklanır (içine doğrudan dokunulmaz); mesaj ise izlenen bir eylem gerçekleştiğinde istemciye iletilen olay kaydıdır. Her olay türünün kendi veri alanları vardır (ör. exec için hedef yürütülebilir, open için vnode/dosya). Mesaj çekirdeğe aittir; istemci işini bitirene kadar <code>es_retain_message</code> ile ömrünü uzatabilir, sonra <code>es_release_message</code> ile bırakır.</p></div>
 
-      '<h3>3. NOTIFY ve AUTH: görmek ile durdurmak</h3>' +
-      '<p>Her olay türünün iki biçimi olabilir. <strong>NOTIFY</strong> olayları (ör. <code>ES_EVENT_TYPE_NOTIFY_OPEN</code>) bilgilendiricidir: eylem zaten olmuştur, istemci yalnızca haberdar edilir ve engelleyemez — davranışsal tespitin ve telemetrinin temeli budur. <strong>AUTH</strong> olayları (ör. <code>ES_EVENT_TYPE_AUTH_EXEC</code>) ise karar gerektirir: eylem çekirdekte askıdadır ve istemci <code>es_respond_auth_result()</code>\'u <code>ES_AUTH_RESULT_ALLOW</code> veya <code>ES_AUTH_RESULT_DENY</code> ile çağırana kadar bekler. Bir EDR\'nin "önleme" gücü yalnızca AUTH olaylarında vardır.</p>' +
-      '<div class="deflist">' +
-      '<div><dt>NOTIFY</dt><dd>Eylem oldu; istemci haber alır, engelleyemez. Telemetri ve tespit için.</dd></div>' +
-      '<div><dt>AUTH</dt><dd>Eylem askıda; istemci ALLOW/DENY kararı verene kadar bekler. Önleme için.</dd></div>' +
-      '<div><dt>es_respond_auth_result</dt><dd>AUTH olayına kararı bildiren çağrı (ALLOW veya DENY).</dd></div>' +
-      '<div><dt>es_subscribe</dt><dd>İstemcinin yalnızca ilgilendiği olay türlerine abone olmasını sağlar.</dd></div>' +
-      '</div>' +
+<h3>3. es_message_t'nin anatomisi: olayı doğuran özne</h3>
+<p>Bir EDR için olayın kendisi kadar değerli olan, onu <em>kimin</em> yaptığıdır. Her mesajın içinde olayı doğuran süreci tanımlayan bir <code>es_process_t</code> bulunur ve bu yapı, macOS güvenlik modelinin tüm kimlik eksenlerini tek yerde toplar:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">kim · çekirdek</span><span class="nm">audit_token</span></div>
+  <div class="bitcell"><span class="r">ebeveyn</span><span class="nm">ppid / original_ppid</span></div>
+  <div class="bitcell k"><span class="r">imza kimliği</span><span class="nm">signing_id</span></div>
+  <div class="bitcell k"><span class="r">ekip</span><span class="nm">team_id</span></div>
+  <div class="bitcell k"><span class="r">ikili özdeşlik</span><span class="nm">cdhash</span></div>
+  <div class="bitcell sec"><span class="r">imza durumu</span><span class="nm">codesigning_flags</span></div>
+  <div class="bitcell sec"><span class="r">Apple mı?</span><span class="nm">is_platform_binary</span></div>
+  <div class="bitcell"><span class="r">yürütülebilir</span><span class="nm">executable (es_file_t)</span></div>
+  <span class="legend">es_process_t'nin öne çıkan alanları. Bu alanların çoğu doğrudan kod imzasından gelir — bu yüzden ES ile kod imzalama ayrılmaz: [[macos-codesign]].</span>
+</div>
+<div class="deflist">
+<div><dt>audit_token</dt><dd>Sürecin çekirdek tarafından doğrulanmış kimliği (pid, pidversion, uid/gid, denetim kimliği). PID tek başına yeniden kullanılabildiği için (pid wraparound), olayları güvenle ilişkilendirmenin doğru anahtarı audit token'dır; <code>pid</code>'yi bundan <code>audit_token_to_pid()</code> ile çıkarırsın.</dd></div>
+<div><dt>signing_id / team_id</dt><dd>Kod imzasından gelen metin kimlikler: <code>signing_id</code> (ör. <code>com.apple.Safari</code>), <code>team_id</code> (geliştiricinin Apple ekip kimliği). Bir EDR allow/deny politikasını çoğu zaman yola değil, bu imza kimliklerine dayandırır — yol taklit edilebilir, imza edilemez.</dd></div>
+<div><dt>cdhash</dt><dd>Code Directory hash: ikilinin imzalı içeriğinin kriptografik özeti (20 bayt). Bir programı yolundan veya adından değil, tam baytlarından tanımlar; itibar listeleri ve engelleme kuralları bununla sağlamlaşır.</dd></div>
+<div><dt>is_platform_binary</dt><dd>İkili, Apple'ın işletim sistemi parçası olarak imzaladığı bir "platform binary" mi? Bir EDR, Apple'ın kendi ikililerini susturup (muting) üçüncü-taraf koda odaklanmak için sıkça bu bayrağı kullanır.</dd></div>
+<div><dt>codesigning_flags</dt><dd>Sürecin imza/çalışma durumu bayrakları (ör. imzalı mı, hardened runtime, <code>get-task-allow</code>). Bir sürecin "debug edilebilir" ya da imzasız olması başlı başına bir sinyaldir.</dd></div>
+</div>
+<p>Mesaj ayrıca olayın <strong>zamanlamasını</strong> (<code>mach_time</code>, ve AUTH için <code>deadline</code>), bir sıra numarasını (<code>seq_num</code>/<code>global_seq_num</code> — olay kaybını fark etmek için) ve olay türüne özgü veriyi (<code>event</code> union: ör. <code>event.exec.target</code>, <code>event.open.file</code>) taşır. Olayı doğuran süreç bir başka sürecin belleğini okuyup yazabileceğinden, bu kimlik verisinin <em>çekirdekten</em> gelmesi kritiktir — kullanıcı-alanı bunu kandıramaz.</p>
 
-      '<h3>4. Deadline: güç ile sorumluluk</h3>' +
-      '<p>AUTH olayı sistemi bekletir, bu yüzden istemci sonsuza kadar düşünemez: her AUTH olayının bir <strong>deadline</strong>\'ı vardır. İstemci zamanında yanıt vermezse ne olacağını <code>deadline miss mode</code> belirler. Varsayılan sert moddur — yavaş bir güvenlik aracı tüm sistemi kilitlemesin diye istemci sonlandırılır.</p>' +
-      '<div class="manpage src-apple"><div class="ref">docs · es_deadline_miss_mode_t</div><p class="orig">ES_DEADLINE_MISS_MODE_KILL — Kill the client when it fails to respond to an auth event (default behavior). ES_DEADLINE_MISS_MODE_FAIL_CLOSED — Deny the operation when client fails to respond, but don\'t kill the client. ES_DEADLINE_MISS_MODE_FAIL_OPEN — Allow the operation when client fails to respond, but don\'t kill the client.</p><p>Üç seçenek bir tasarım gerilimini özetler: <strong>KILL</strong> (varsayılan) sistemi korur ama istemciyi feda eder; <strong>FAIL_CLOSED</strong> güvenliği seçip işlemi reddeder; <strong>FAIL_OPEN</strong> işlevselliği seçip işleme izin verir. Bir EDR tasarımcısının en temel tercihlerinden biri.</p></div>' +
+<h3>4. NOTIFY ve AUTH: görmek ile durdurmak</h3>
+<p>Her olay türünün iki biçimi olabilir. <strong>NOTIFY</strong> olayları (ör. <code>ES_EVENT_TYPE_NOTIFY_OPEN</code>) bilgilendiricidir: eylem zaten olmuştur, istemci yalnızca haberdar edilir ve engelleyemez — davranışsal tespitin ve telemetrinin temeli budur. <strong>AUTH</strong> olayları (ör. <code>ES_EVENT_TYPE_AUTH_EXEC</code>) ise karar gerektirir: eylem çekirdekte <em>askıdadır</em> ve istemci yanıt verene kadar gerçek iş iplikçiği bloke olur. Bir EDR'nin "önleme" gücü yalnızca AUTH olaylarında vardır.</p>
+<p>Bu ayrım, yalnızca gözleme dayalı sistemlerin klasik <strong>TOCTOU</strong> (time-of-check / time-of-use) zayıflığını da kapatır: NOTIFY ile "gördüm ama iş çoktan oldu" derken, AUTH ile karar <em>işlemden önce</em> verildiği için istemci olaya senkron olarak hükmeder. Yanıt iki farklı çağrıyla verilir:</p>
+<div class="deflist">
+<div><dt>es_respond_auth_result</dt><dd>Çoğu AUTH olayı için: karar <code>ES_AUTH_RESULT_ALLOW</code> veya <code>ES_AUTH_RESULT_DENY</code>. Son parametre bir <code>cache</code> bayrağıdır: <code>true</code> ise çekirdek aynı özne/hedef için gelecekteki özdeş olayları istemciye sormadan aynı şekilde yanıtlar — performans için, ama kararın "donması" pahasına.</dd></div>
+<div><dt>es_respond_flags_result</dt><dd>İzinleri bir bit maskesi olan olaylar için — en önemlisi <code>AUTH_OPEN</code>: istemci "izin ver/verme" yerine <em>hangi erişim bayraklarına</em> (okuma/yazma) izin verdiğini döndürür. Yani ES bir dosyayı tümüyle engellemek yerine yalnızca yazmayı kısabilir.</dd></div>
+</div>
+<div class="deflist">
+<div><dt>NOTIFY</dt><dd>Eylem oldu; istemci haber alır, engelleyemez. Telemetri ve tespit için. Geniş kümedir.</dd></div>
+<div><dt>AUTH</dt><dd>Eylem askıda; istemci karar verene kadar iş bloke. Önleme için. Dar kümedir; sistemi bekletir.</dd></div>
+</div>
 
-      '<h3>5. Entitlement kapısı, muting ve sınırlar</h3>' +
-      '<p>ES istemcisi olmak ayrıcalıklı bir yetkidir: süreç <strong>com.apple.developer.endpoint-security.client</strong> entitlement\'ına sahip olmalı, bu da Apple tarafından açıkça verilir. Böylece rastgele bir yazılım çekirdeği dinleyemez. Yük yönetimi için istemci <strong>muting</strong> kullanır — belirli süreçleri veya yolları olay akışından çıkararak hem gürültüyü hem CPU maliyetini düşürür (ör. kendi süreçlerini susturmak). Ama ES\'in temel bir sınırı vardır: o da çekirdeğin bütünlüğüne güvenir. Çekirdek tam olarak ele geçirilirse, ES\'in gördüğü akış da güvenilmez hale gelir. Bu yüzden ES tek savunma değil, katmanlı savunmanın (SIP, sandbox, kod imzalama, SPTM/TXM) bir halkasıdır — ve asıl gücü, çekirdek sağlamken kötü niyetli davranışı erken yakalamaktır.</p>',
+<h3>5. Deadline: güç ile sorumluluk</h3>
+<p>AUTH olayı sistemi bekletir, bu yüzden istemci sonsuza kadar düşünemez: her AUTH mesajının bir <strong>deadline</strong> alanı vardır (bir <code>mach_absolute_time</code> değeri). İstemci bu ana kadar yanıt vermezse ne olacağını istemcinin <code>deadline miss mode</code> ayarı belirler. Varsayılan sert moddur — yavaş bir güvenlik aracı tüm sistemi kilitlemesin diye istemci sonlandırılır. Bu, pratikte bir EDR'nin en kritik performans sözleşmesidir: AUTH handler'ında ağ çağrısı yapmak ya da kilit beklemek, kendi sonunu getirebilir.</p>
+<div class="manpage src-apple"><div class="ref">docs · es_deadline_miss_mode_t</div><p class="orig">ES_DEADLINE_MISS_MODE_KILL — Kill the client when it fails to respond to an auth event (default behavior). ES_DEADLINE_MISS_MODE_FAIL_CLOSED — Deny the operation when client fails to respond, but don't kill the client. ES_DEADLINE_MISS_MODE_FAIL_OPEN — Allow the operation when client fails to respond, but don't kill the client.</p><p>Üç seçenek bir tasarım gerilimini özetler: <strong>KILL</strong> (varsayılan) sistemi korur ama istemciyi feda eder; <strong>FAIL_CLOSED</strong> güvenliği seçip işlemi reddeder; <strong>FAIL_OPEN</strong> işlevselliği seçip işleme izin verir. Bir EDR tasarımcısının en temel tercihlerinden biri budur — güvenlik mi, kullanılabilirlik mi?</p></div>
+
+<h3>6. Entitlement kapısı, System Extension ve TCC</h3>
+<p>ES istemcisi olmak ayrıcalıklı bir yetkidir ve tek bir izinle değil, bir kapılar dizisiyle korunur. İstemci süreç <strong>com.apple.developer.endpoint-security.client</strong> entitlement'ına sahip olmalıdır; bu entitlement, Apple'ın geliştirici hesabına açıkça verdiği (provisioning profile ile bağlanan) özel bir yetkidir — rastgele imzalanmış bir ikili onu kendine takamaz. Ayrıca istemci tipik olarak bir <strong>System Extension</strong> (<code>Library/SystemExtensions</code> altında, <code>sysextd</code> tarafından yönetilen) olarak paketlenir ve kullanıcı kurulumu açıkça onaylar.</p>
+<p>Çalışma anında <code>es_new_client()</code>'ın dönüş kodu, hangi kapının kapalı olduğunu söyler:</p>
+<div class="deflist">
+<div><dt>ERR_NOT_ENTITLED</dt><dd>Sürecin ES client entitlement'ı yok. En temel ret.</dd></div>
+<div><dt>ERR_NOT_PERMITTED</dt><dd>Entitlement var ama kullanıcı/TCC onayı eksik — ES istemcileri genelde <strong>Full Disk Access</strong> (TCC) gerektirir. Bu yüzden Apple'ın kendi <code>eslogger</code>'ını çalıştırırken bile Terminal'in Full Disk Access'i olmalıdır.</dd></div>
+<div><dt>ERR_NOT_PRIVILEGED</dt><dd>Süreç root değil. ES istemcileri kök ayrıcalığıyla çalışır.</dd></div>
+<div><dt>ERR_TOO_MANY_CLIENTS</dt><dd>Sistemdeki eşzamanlı ES istemci sayısı sınırına ulaşıldı — ES ucuz değildir, çekirdek kaç dinleyici olduğunu sınırlar.</dd></div>
+</div>
+<p>Böylece "kim çekirdeği dinleyebilir" sorusu dört ayrı mekanizmayla (entitlement + imza + root + TCC) çevrelenir. Aynı güven zinciri sandbox ve AMFI'yi de besler: [[macos-sandbox]], [[macos-amfi]].</p>
+
+<h3>7. Kernel tarafı: ES, MACF kancalarının üstünde oturur</h3>
+<p>ES sihirli bir "çekirdek akışı" değildir; olayları, XNU'nun zaten var olan <strong>MACF</strong> (Mandatory Access Control Framework) kanca noktalarından toplar — Sandbox ve AMFI'nin de takıldığı aynı yerler ([[macos-bsd]] §8). Bir süreç <code>exec</code> yaptığında çekirdeğin görüntü etkinleştirme yolu <code>mac_vnode_check_exec</code> gibi bir MACF kancasına uğrar; ES'in çekirdek-içi bileşeni bu kancada bir <code>es_message_t</code> üretip kullanıcı-alanındaki istemciye iletir (AUTH ise yanıtı bekleyerek). İşlev adları Apple tarafından belgelenmez ve sürümle değişir; mimari değişmez: <em>kanca noktası çekirdekte, karar kullanıcı-alanında</em>.</p>
+<p>Bunun doğrudan bir güvenilirlik sonucu vardır. Kullanıcı-modu API hook'ları (örn. Windows'ta <code>ntdll</code> inline hook) saldırganla aynı adres uzayında durur ve <em>unhook</em> edilebilir ([[malware-edr]]). ES olayı ise çekirdekten, saldırganın erişemeyeceği bir ayrıcalıktan doğar: kullanıcı-alanındaki kötü amaçlı kod kendi exec'ini ES akışından "silemez". EDR telemetrisinin macOS'taki güvenilir çapası budur — tıpkı Linux'ta olayın kaynağının çekirdek olması ([[ebpf-security]]) ya da Windows'ta ETW-TI'nin çekirdekten beslenip PPL ile korunması ([[win-defense]]) gibi.</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I (kaynak paraphrase)</div><p>Levin'in vurguladığı çizgi: Apple, üçüncü-taraf güvenlik kodunu çekirdekten kovarken gözlem yeteneğini kaybetmemek için denetimi <em>tersine çevirdi</em>. Artık güvenlik aracı çekirdeğe inmez; çekirdek, zaten sahip olduğu MACF kanca noktalarından olayı yukarı, imzalı ve ayrıcalıklı bir kullanıcı-alanı istemcisine taşır. Böylece hem kararlılık (kext yok) hem güvenilirlik (kaynak çekirdekte) korunur. (paraphrase)</p></div>
+
+<h3>8. Muting ve inversion: performans ile kör nokta arasında</h3>
+<p>Bir makinede saniyede binlerce <code>open</code>/<code>close</code> olur; her birini kullanıcı-alanına taşımak hem CPU hem gecikme maliyetidir. ES bu yükü <strong>muting</strong> (susturma) ile yönetir: istemci belirli süreçleri veya yolları olay akışından çıkarır.</p>
+<div class="deflist">
+<div><dt>Süreç susturma</dt><dd><code>es_mute_process()</code> ile belirli bir audit token'a ait süreç akıştan çıkarılır. En yaygın kullanım: istemcinin <em>kendi</em> süreçlerini susturmak — aksi halde EDR'nin kendi dosya erişimleri sonsuz bir geri besleme üretir.</dd></div>
+<div><dt>Yol susturma</dt><dd><code>es_mute_path()</code> bir yolu (literal veya prefix) belirli olay türleri için susturur. Gürültülü ama güvenilen alanları (ör. sistem güncelleme yolları) dışarıda bırakmak için.</dd></div>
+<div><dt>Inversion (ters çevirme)</dt><dd><code>es_invert_muting()</code> mantığı tersine çevirir: "şunlar hariç her şeyi sustur" yerine "yalnızca şunları izle". Çok dar, hedefli bir izleme için güçlü bir araç.</dd></div>
+</div>
+<p>Muting bir performans aracıdır, ama aynı zamanda bir <strong>kör nokta</strong> kaynağıdır: yanlış yapılandırılmış geniş bir yol susturması, kötü amaçlı kodun saklanabileceği bir boşluk açar. Bu, ofansif izlekte ES'in kavramsal zayıflıklarından biri olarak değerlendirilir — reçete olarak değil, sensör bütünlüğü dersi olarak.</p>
+
+<h3>9. Neden güvenilir — ve neden tek başına yetmez</h3>
+<p>ES'in gücü nettir: olaylar <em>çekirdek kaynaklıdır</em>, kullanıcı-alanından unhook edilemez; kimlik verisi kod imzasından doğrulanır; AUTH ile önleme senkrondur. Bu yüzden macOS üzerindeki neredeyse her ciddi EDR (CrowdStrike, SentinelOne, Jamf Protect ve benzerleri) ES üzerine kuruludur; Apple'ın kendi tanılama aracı <code>eslogger</code> da bir ES istemcisidir.</p>
+<p>Ama ES'in temel bir varsayımı vardır: <strong>çekirdeğin bütünlüğüne güvenir</strong>. Çekirdek tam olarak ele geçirilirse (kernel exploit), ES'in gördüğü akış da güvenilmez hale gelir — saldırgan artık olayların doğduğu katmanın altındadır. Bu yüzden ES tek savunma değil, katmanlı bir mimarinin bir halkasıdır: kodun imzasını SIP ve AMFI zorlar ([[macos-sip]], [[macos-amfi]]), çekirdeğin kendisini ise Apple Silicon'da SPTM/TXM gibi donanım destekli kelepçeler korur ([[macos-newsec]]). ES'in asıl değeri, <em>çekirdek sağlamken</em> kötü niyetli davranışı erken, güvenilir ve senkron biçimde yakalamaktır — çapraz-platform EDR tablosunun macOS ayağı olarak ([[malware-edr]]).</p>`,
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir exec\'in AUTH yolculuğu',
+    html: '<p class="prose">Lab\'daki AUTH_EXEC adımını alıp, bir <code>execve</code>/<code>posix_spawn</code> çağrısının çekirdekten ES istemcisine ve geri dönen yolunu açalım. Dikkat: olay, Sandbox ve AMFI ile <em>aynı</em> MACF kanca noktasından doğar ([[macos-bsd]]); ES bu kancayı kullanıcı-alanına uzatır. (Çekirdek-içi ES işlev adları Apple tarafından belgelenmez ve sürümle değişir; mantık ve sıralama sabittir.)</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">posix_spawn / execve</span><span class="where">kullanıcı (EL0)</span><p>Bir süreç yeni bir program çalıştırmak ister. Çağrı BSD syscall yoluyla çekirdeğe iner; görüntü etkinleştirme (image activation) başlar. Süreç yaratma ayrıntısı: [[macos-bsd]].</p></div></li>' +
+      '<li class="boundary"><div>sistem çağrısı · kullanıcı → çekirdek (BSD exec yolu)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">exec_activate_image() → MACF kancası</span><span class="where">bsd/kern/kern_exec.c</span><p>Mach-O yüklenirken çekirdek <code>mac_vnode_check_exec</code> gibi bir MACF kancasına uğrar. Kayıtlı tüm politikalara (Sandbox, AMFI, ve ES\'in politika bileşeni) danışılır — bu, exec\'in "duyarlı nokta"sıdır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ES çekirdek bileşeni → es_message_t kurar</span><span class="where">XNU · EndpointSecurity alt sistemi</span><p>Kanca, abone istemciler için bir <code>ES_EVENT_TYPE_AUTH_EXEC</code> mesajı üretir: hedef yürütülebilir, imza kimliği (signing_id, team_id, cdhash), audit token ve bir <code>deadline</code>. AUTH olduğu için exec iplikçiği burada <strong>askıya alınır</strong>.</p></div></li>' +
+      '<li class="boundary"><div>mesaj sınırı · çekirdek → kullanıcı-alanı istemcisi (System Extension)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">handler bloğu çağrılır</span><span class="where">ES istemcisi · EL0, root, entitlement\'lı</span><p>İstemcinin <code>es_new_client</code> ile kaydettiği handler, mesajı alır. İstemci yolu değil, imza kimliğini/cdhash\'i inceler (yol taklit edilebilir, imza edilemez — [[macos-codesign]]) ve kara liste/politikasına bakar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">es_respond_auth_result(ALLOW | DENY)</span><span class="where">ES istemcisi</span><p>İstemci kararı deadline\'dan önce bildirir. Gecikirse <code>deadline miss mode</code> devreye girer (varsayılan: istemciyi öldür). <code>cache=true</code> ise çekirdek özdeş gelecekteki exec\'leri sormadan aynı yanıtlar.</p></div></li>' +
+      '<li class="boundary"><div>yanıt sınırı · kullanıcı-alanı → çekirdek · askı çözülür</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">exec sürer ya da iptal olur</span><span class="where">BSD exec yolu</span><p>ALLOW ise <code>load_machfile</code> Mach-O\'yu eşler ve dyld başlar; yeni süreç çalışır. DENY ise exec hiç tamamlanmaz — süreç o programı asla başlatmaz. Önleme tam burada gerçekleşir.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Özet: ES, exec kararını <em>çekirdekteki kanca noktasından</em> alıp <em>kullanıcı-alanındaki imzalı istemciye</em> taşır, yanıtı bekler ve işlemi ona göre sürdürür veya keser. NOTIFY olaylarında 4. adımdaki askı yoktur — mesaj gönderilir, iş beklemeden devam eder; bu yüzden NOTIFY gözlemdir, AUTH denetimdir.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (macOS, salt-okunur)',
+    items: [
+      { h3: '1. Kurulu System Extension\'ları (ES istemcileri) listele', p: 'Bir EDR, ES istemcisini bir System Extension olarak kurar. Sistemdeki uzantıları ve durumlarını salt-okunur gör. ([endpoint security client] kategorisi ES istemcilerini işaretler.)',
+        shells: [{ label: 'terminal · macOS · temsilî çıktı (makineye göre değişir)', copy: 'systemextensionsctl list', pre: '<span class="c">$</span> systemextensionsctl list\n1 extension(s)\n--- com.apple.system_extension.endpoint_security\nenabled  active  teamID  bundleID (version)  name  [state]\n*  *  A1B2C3D4E5  com.vendor.edr.sysext (1.0/1)  edr  [activated enabled]\n<span class="c"># "endpoint_security" kategorisi → bir ES istemcisi kuruludur</span>' }] },
+      { h3: '2. Apple\'ın kendi ES logger\'ı: eslogger', p: 'eslogger (macOS 13+, Ventura) Apple\'ın yerleşik ES istemcisidir: verilen olay türlerine abone olur ve her olayı bir satır JSON olarak basar. Root ister; ayrıca çağıran Terminal\'in Full Disk Access\'i (TCC) olmalıdır — yoksa es_new_client ERR_NOT_PERMITTED döner. ^C ile durdur.',
+        shells: [{ label: 'terminal · macOS 13+ · root + Full Disk Access · temsilî/kısaltılmış çıktı', copy: 'sudo eslogger exec open | head', pre: '<span class="c">$</span> sudo eslogger exec open | head\n<span class="c">// her satır bir ES olayı (JSON, burada kısaltıldı):</span>\n{"event_type":9,"event":{"exec":{"target":{\n  "executable":{"path":"/usr/bin/git"},\n  "signing_id":"com.apple.git",\n  "team_id":"",\n  "is_platform_binary":true}}},\n  "process":{"audit_token":{"pid":913}}}\n{"event_type":...,"event":{"open":{"file":{"path":"/Users/deniz/rapor.pdf"}}},...}\n<span class="c"># event_type sayıdır; exec/open olayları akışta görünür. ^C ile dur.</span>' }] },
+      { h3: '3. ES alt sistemini birleşik günlükte (unified log) izle', p: 'ES ve System Extension etkinliği birleşik günlüğe de yansır. Canlı akışı salt-okunur izle; yük yüksekse predicate ile daralt.',
+        shells: [{ label: 'terminal · macOS · temsilî çıktı', copy: 'log stream --predicate \'subsystem == "com.apple.endpointsecurity"\' --info', pre: '<span class="c">$</span> log stream --predicate \'subsystem == "com.apple.endpointsecurity"\' --info\nFiltering the log data using "subsystem == \\"com.apple.endpointsecurity\\""\n2026-01-01 12:00:00.000  ... com.apple.endpointsecurity: client connected (…)\n<span class="c"># ES ve sysext olay/bağlantı kayıtları; ^C ile dur.</span>' }] },
+      { h3: '4. Bir ES istemcisinin entitlement\'ını gör', p: 'ES istemcisi olmak için gereken özel entitlement bir ikilinin kod imzasına gömülüdür. eslogger\'ın (veya bir EDR sysext ikilisinin) imza bilgisini salt-okunur incele — endpoint-security.client anahtarı burada görünür. İmza/entitlement ilişkisi: [[macos-codesign]].',
+        shells: [{ label: 'terminal · macOS · temsilî çıktı (ikiliye göre değişir)', copy: 'codesign -d --entitlements - $(which eslogger) 2>/dev/null', pre: '<span class="c">$</span> codesign -d --entitlements - $(which eslogger)\n[Dict]\n  [Key] com.apple.developer.endpoint-security.client\n  [Value] [Bool] true\n<span class="c"># bu entitlement Apple tarafından verilir; rastgele ikili kendine takamaz</span>' }] }
+    ]
   },
   quiz: {
     questions: [
       { q: 'Bir EDR\'nin kötü amaçlı bir süreci <em>çalışmadan önce</em> durdurabilmesi hangi olay türüyle mümkündür?', opts: ['NOTIFY olayları', 'AUTH olayları', 'İkisi de'], answer: 'AUTH olayları',
-        ok: 'Doğru. AUTH olayları eylem gerçekleşmeden askıda bekler; istemci DENY derse eylem hiç olmaz. NOTIFY olayları ise yalnızca olmuş eylemleri bildirir, engelleyemez.', no: 'İpucu: biri "oldu, haber ver", diğeri "olacak, izin ver mi?" diye sorar.' },
+        ok: 'Doğru. AUTH olayları eylem gerçekleşmeden askıda bekler; istemci DENY derse eylem hiç olmaz. NOTIFY olayları ise yalnızca olmuş eylemleri bildirir, engelleyemez — bu yüzden NOTIFY gözlem, AUTH denetimdir.', no: 'İpucu: biri "oldu, haber ver", diğeri "olacak, izin ver mi?" diye sorar.' },
       { q: 'EndpointSecurity\'nin eski kext tabanlı EDR\'lere göre temel güvenlik avantajı nedir?', opts: ['Daha hızlıdır', 'Güvenlik aracı çekirdeğe kod koymaz; saldırı yüzeyi daralır', 'İmza gerektirmez'], answer: 'Güvenlik aracı çekirdeğe kod koymaz; saldırı yüzeyi daralır',
-        ok: 'Doğru. ES istemcisi kullanıcı-alanında bir System Extension içinde çalışır; üründeki bir hata artık tüm çekirdeği değil yalıtılmış bir uzantıyı etkiler.', no: 'İpucu: eski yöntem çekirdeğe kod enjekte ediyordu — asıl sorun neydi?' },
+        ok: 'Doğru. ES istemcisi kullanıcı-alanında bir System Extension içinde çalışır; üründeki bir hata artık tüm çekirdeği değil yalıtılmış bir uzantıyı etkiler. Olaylar yine çekirdek kaynaklıdır (MACF kancaları), istemci değil.', no: 'İpucu: eski yöntem çekirdeğe kod enjekte ediyordu — asıl sorun neydi?' },
       { q: 'Bir ES istemcisi bir AUTH olayına deadline içinde yanıt veremezse (varsayılan modda) ne olur?', opts: ['Sistem çöker', 'İstemci sonlandırılır (ES_DEADLINE_MISS_MODE_KILL)', 'Olay sonsuza kadar bekler'], answer: 'İstemci sonlandırılır (ES_DEADLINE_MISS_MODE_KILL)',
-        ok: 'Doğru. Varsayılan sert moddur: yavaş bir güvenlik aracı tüm sistemi kilitlemesin diye istemci öldürülür. Alternatifler FAIL_CLOSED (reddet) ve FAIL_OPEN (izin ver).', no: 'İpucu: AUTH olayı sistemi bekletir — yavaş istemci sistemi dondurmamalı.' }
+        ok: 'Doğru. Varsayılan sert moddur: yavaş bir güvenlik aracı tüm sistemi kilitlemesin diye istemci öldürülür. Alternatifler FAIL_CLOSED (reddet) ve FAIL_OPEN (izin ver).', no: 'İpucu: AUTH olayı sistemi bekletir — yavaş istemci sistemi dondurmamalı.' },
+      { q: 'Bir ES istemcisi bir süreci neden yolu (path) yerine imza kimliğine (signing_id / cdhash) göre değerlendirmeyi tercih eder?', opts: ['İmza kimliği daha kısadır', 'Yol kolayca taklit edilebilir; imza kimliği ve cdhash ise çekirdekçe doğrulanmış, sahtelenemez kimliklerdir', 'Yol es_message_t\'de bulunmaz'], answer: 'Yol kolayca taklit edilebilir; imza kimliği ve cdhash ise çekirdekçe doğrulanmış, sahtelenemez kimliklerdir',
+        ok: 'Doğru. es_process_t, kod imzasından gelen signing_id, team_id ve cdhash\'i taşır; bunlar ikilinin baytlarına bağlıdır. Saldırgan bir ikiliyi /usr/bin/git gibi bir yola koyabilir ama onun imza kimliğini üretemez.', no: 'İpucu: saldırgan neyi kolayca değiştirebilir — dosyanın yolunu mu, kriptografik imzasını mı?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 25', title: 'Secure Enclave (SEP)', desc: 'Anahtarların ana işlemciden bile gizlendiği ayrı güvenlik işlemcisi: Touch/Face ID, Data Protection ve SEPOS.', href: 'macos-sep.html' },
   sources: [
     { href: 'https://developer.apple.com/documentation/endpointsecurity', text: 'Apple — Endpoint Security', note: 'C API, overview' },
     { href: 'https://developer.apple.com/documentation/endpointsecurity/monitoring-system-events-with-endpoint-security', text: 'Monitoring System Events with Endpoint Security', note: 'istemci akışı' },
+    { href: 'https://developer.apple.com/documentation/endpointsecurity/es_message_t', text: 'Apple — es_message_t', note: 'olay mesaj yapısı' },
+    { href: 'https://developer.apple.com/documentation/endpointsecurity/es_process_t', text: 'Apple — es_process_t', note: 'özne: imza kimliği, cdhash, audit token' },
+    { href: 'https://developer.apple.com/documentation/endpointsecurity/es_deadline_miss_mode_t', text: 'Apple — es_deadline_miss_mode_t', note: 'deadline davranışı' },
+    { href: 'https://support.apple.com/guide/security/system-and-kernel-extensions-sec8e454101b/web', text: 'Apple Platform Security — System & Kernel Extensions', note: 'kext → System Extension geçişi' },
     { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'modül 4: sürücüler ve ES' }
   ],
   pageTitle: 'EndpointSecurity'

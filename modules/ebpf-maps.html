@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Maps ve veri paylaşımı</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.bridge { display: grid; grid-template-columns: 1fr auto 1fr; gap: 10px; align-items: center; }
+@media (max-width:560px){ .bridge { grid-template-columns: 1fr; } }
+.bridge .side { border: 1.5px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 10px 12px; }
+.bridge .side h4 { margin: 0 0 6px; font-size: 11px; font-family: var(--f-mono); color: var(--track); }
+.bridge .side .e { font-family: var(--f-mono); font-size: 12px; padding: 3px 0; border-bottom: 1px dashed var(--line); transition: color .15s; }
+.bridge .side .e:last-child { border-bottom: 0; }
+.bridge .side .e.hot { color: var(--track); font-weight: 700; }
+.bridge .mid { text-align: center; font-family: var(--f-mono); font-size: 11px; color: var(--track); }
+.bridge .mid .ar { font-size: 18px; }
+.maptypes { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 8px; margin-top: 12px; }
+.maptypes .mt { border: 1.5px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--surface); }
+.maptypes .mt b { font-family: var(--f-mono); font-size: 11.5px; color: var(--track); }
+.maptypes .mt p { margin: 3px 0 0; font-size: 11.5px; color: var(--muted); }
+/* bit şeridi (ringbuf kayıt başlığı) — linux-vm'den uyarlandı */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'ebpf',
+  crumbs: 'eBPF › maps › modül 3',
+  eyebrow: 'Modül 3 · eBPF',
+  titleHTML: 'Maps: çekirdek ile kullanıcı alanı nasıl konuşur?',
+  lede: 'Bir eBPF programı çekirdekte çalışır; onu yöneten ve sonuçlarını gösteren program ise kullanıcı alanında. İkisi arasındaki tüm veri alışverişi <b>map</b>\'ler üzerinden olur: anahtar-değer depoları, sayaçlar, kuyruklar ve yüksek hızlı ring buffer\'lar. Bu modül map türlerini ve veri akışını gösterir.',
+  meta: ['~28 dk', 'ön koşul: eBPF mimari + verifier', 'çekirdek: Linux 5.8+', 'derinlik: syscall + çekirdek kaynağı + deney'],
+  intuition: {
+    paras: [
+      'eBPF programı kısa ömürlüdür: bir olayda tetiklenir, işini yapar, biter. Durumu (state) nerede saklayacak? Bir sonraki tetiklemede önceki sayacı nereden okuyacak? Ve topladığı veriyi kullanıcı-alanındaki araca nasıl verecek? Hepsinin cevabı <b>map</b>\'tir: çekirdekte yaşayan, hem eBPF programının hem de kullanıcı-alanının eriştiği paylaşımlı veri yapıları.',
+      'Map\'ler eBPF\'in "paylaşılan belleği"dir ama güvenli bir arayüzle. eBPF programı çekirdek içinden <code>bpf_map_lookup_elem</code>/<code>update_elem</code> helper\'larıyla erişir; kullanıcı-alanı aynı map\'e <code>bpf()</code> syscall\'ı (ya da libbpf) üzerinden erişir. Böylece "çekirdekte ölç, kullanıcıda göster" deseni kurulur — ve verifier her map erişiminin sınır içinde olduğunu zaten kanıtlamıştır.'
+    ],
+    ideas: [
+      { b: 'Map = paylaşımlı durum', span: 'Hem eBPF programı hem kullanıcı alanı aynı map\'e erişir; tetiklemeler arası durum ve sonuç aktarımı buradan olur.' },
+      { b: 'Doğru map doğru iş', span: 'Hash, array, per-CPU, LRU, kuyruk, ring buffer… her birinin bir kullanım deseni var; seçim performansı belirler.' },
+      { b: 'Ring buffer = akış', span: 'Yüksek hacimli olayları kullanıcı alanına verimli ve sıralı aktarmanın modern yolu ring buffer\'dır (perf buffer\'ın halefi).' }
+    ]
+  },
+  lab: {
+    heading: 'Çekirdekte say, kullanıcıda oku',
+    intro: 'Bir eBPF programının bir hash map\'e PID başına sayaç yazmasını ve kullanıcı-alanının aynı map\'i okumasını adım adım izle.',
+    codeLabel: 'map akışı',
+    cmd: '(eBPF ↔ map ↔ user)',
+    foot: 'Kavramsal. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// eBPF tarafı (çekirdek)</span>' },
+      { t: 'u64 *c = bpf_map_lookup_elem(&sayac, &pid);' },
+      { t: 'if (c) (*c)++;' },
+      { t: 'else bpf_map_update_elem(&sayac, &pid, &bir, 0);' },
+      { t: '<span class="c">// kullanıcı tarafı</span>' },
+      { t: 'bpf_map_lookup_elem(fd, &pid, &deger); // syscall' },
+      { t: 'printf("pid %d: %llu olay", pid, deger);' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Olay tetiklenir, map okunur', side: 'k', hot: 0,
+        text: 'Bir olay (ör. bir syscall) eBPF programını tetikler. Program <code>sayac</code> hash map\'inde bu <code>pid</code> için bir giriş arar. Henüz yoksa NULL döner.',
+        term: ['olay: pid=1234', 'lookup(sayac, 1234) → NULL (ilk kez)'] },
+      { pc: [3,4], title: 'Map güncellenir', side: 'k', hot: 0,
+        text: 'Giriş yoksa program <code>update_elem</code> ile 1 yazar; varsa sayacı artırır. Bu yazma çekirdek içinde, map\'in paylaşımlı belleğinde olur. Program biter ama <b>map ve içindeki sayaç kalıcıdır</b>.',
+        term: ['update(sayac, 1234, 1)', 'map durumu: {1234: 1}'] },
+      { pc: [1,2,3], title: 'Tekrar tetiklenir', side: 'k', hot: 1,
+        text: 'Aynı pid tekrar olay üretir. Bu kez lookup giriş bulur ve sayacı artırır: 1 → 2. Map, tetiklemeler arasında durumu koruduğu için sayım birikir. eBPF programının kısa ömrü bir sorun değildir; durum map\'te yaşar.',
+        term: ['olay: pid=1234 (tekrar)', 'lookup → 1, (*c)++ → 2', 'map: {1234: 2}'] },
+      { pc: [5,6], title: 'Kullanıcı alanı okur', side: 'u', hot: 1,
+        text: 'Kullanıcı-alanı aracı aynı map\'e <code>bpf()</code> syscall\'ı ile erişip değeri okur. Çekirdekte ölçülen veri, hiç olayı tek tek kullanıcıya kopyalamadan, özetlenmiş hâlde alınır. "Çekirdekte say, kullanıcıda göster" deseni tamam.',
+        term: ['user: lookup(fd, 1234) → 2', 'çıktı: "pid 1234: 2 olay"'] },
+      { pc: [5,6,7], title: 'Yüksek hacim: ring buffer', side: 'u', hot: 1,
+        text: 'Peki her olayın ayrıntısı (sadece sayı değil) gerekiyorsa? O zaman map yerine <b>ring buffer</b> kullanılır: eBPF programı olay kaydını halkaya yazar, kullanıcı-alanı akışı sıralı ve verimli okur. Modern araçların (bpftrace, Falco) olay akışı böyle çalışır.',
+        term: ['ring buffer: olay akışı', 'user: sıralı, düşük kayıp okuma'] }
+    ],
+    render: function (s, el, u) {
+      var kHot = s.side === 'k';
+      var vals = s.hot === 0 ? '1' : '2';
+      var bridge = '<div class="bridge">' +
+        '<div class="side"><h4>Çekirdek · eBPF</h4>' +
+        '<div class="e' + (kHot ? ' hot' : '') + '">lookup/update</div>' +
+        '<div class="e">olayda çalışır</div></div>' +
+        '<div class="mid"><div>sayac (hash map)</div><div class="ar">↔</div><div>{1234: ' + vals + '}</div></div>' +
+        '<div class="side"><h4>Kullanıcı · araç</h4>' +
+        '<div class="e' + (s.side === 'u' ? ' hot' : '') + '">bpf() lookup</div>' +
+        '<div class="e">sonucu gösterir</div></div></div>';
+      var types = '<div class="maptypes">' +
+        '<div class="mt"><b>HASH</b><p>anahtar→değer; dinamik (ör. pid→sayaç)</p></div>' +
+        '<div class="mt"><b>ARRAY</b><p>sabit indeksli; hızlı, sabit boyut</p></div>' +
+        '<div class="mt"><b>PER-CPU</b><p>CPU başına kopya; kilitsiz sayım</p></div>' +
+        '<div class="mt"><b>LRU_HASH</b><p>dolunca en eskiyi atar</p></div>' +
+        '<div class="mt"><b>RINGBUF</b><p>olay akışı; yüksek hacim</p></div>' +
+        '<div class="mt"><b>PROG_ARRAY</b><p>tail call; program zinciri</p></div></div>';
+      el.innerHTML = '<p class="lab-label">Veri köprüsü</p>' + bridge + '<p class="lab-label" style="margin-top:12px">Yaygın map türleri</p>' + types;
+    }
+  },
+  deepDive: {
+    heading: "Derinlemesine: map soyutlamasının içinde ne var?",
+    html: `<p class="lead">Lab'daki "çekirdekte say, kullanıcıda oku" akışı hikâyenin iskeleti; asıl ayrıntı, map'in nasıl bir çekirdek nesnesi olarak doğduğunda, hangi türün hangi işe uyduğunda, eşzamanlı erişimin nasıl güvenli kılındığında ve kullanıcı alanının bu belleğe nasıl eriştiğinde saklı. Bu bölüm o katmanı <code>bpf()</code> syscall'ı ve çekirdek kaynağı seviyesinde açar. Açıklamalar Türkçe özetlenmiştir; teknik terimler İngilizce bırakılmıştır.</p>
+
+<h3>1. Map nedir: bpf(BPF_MAP_CREATE) ve dört parametre</h3>
+<p>Bir map, çekirdekte yaşayan bir <strong>anahtar→değer (key→value) deposudur</strong>. Kullanıcı alanı onu <code>bpf()</code> syscall'ına <code>BPF_MAP_CREATE</code> komutuyla yaratır; dönen şey bir <strong>dosya tanımlayıcıdır (file descriptor, fd)</strong>. Map'i bir "tür + dört ölçü" tanımlar: <code>map_type</code> (davranışı: HASH, ARRAY, RINGBUF…), <code>key_size</code> ve <code>value_size</code> (anahtar ve değerin bayt cinsinden sabit boyutu), <code>max_entries</code> (kaç giriş sığacağı). Bu dördü yaratım anında sabitlenir ve sonradan değişmez — çekirdek, çoğu tür için belleği bu sınırlara göre önceden planlar.</p>
+<p>fd'nin kritik rolü şudur: map'e erişim fd sahipliğine bağlıdır. fd'yi tutan süreç map'i okur/yazar; fd kapanınca (ve map'e başka hiçbir referans — program ya da pin — kalmamışsa) map yok edilir. Yani map'in ömrü, onu yaratan programın ömründen bağımsızdır: bu, eBPF programı bitse bile sayacın neden yaşamaya devam ettiğinin tam nedenidir.</p>
+<div class="manpage src-posix"><div class="ref">2 bpf · BPF_MAP_CREATE</div><p class="orig">BPF_MAP_CREATE — Create a map and return a file descriptor that refers to the map. The close-on-exec file descriptor flag is automatically enabled for the new file descriptor.</p><p>Syscall, <code>bpf(BPF_MAP_CREATE, &amp;attr, sizeof(attr))</code> biçimindedir; <code>attr</code> birliğine <code>map_type</code>, <code>key_size</code>, <code>value_size</code>, <code>max_entries</code> ve isteğe bağlı <code>map_flags</code>/<code>map_name</code> yazılır. Geçerli map adı karakterleri: <code>A-Z a-z 0-9 _ .</code>. Dönen fd process-local'dir; <code>exec</code>'te otomatik kapanır (close-on-exec).</p></div>
+
+<h3>2. İki erişim yolu: BPF helper'ları ve bpf() syscall'ı</h3>
+<p>Aynı map'e iki taraftan erişilir ve iki yolun maliyeti çok farklıdır:</p>
+<ul>
+<li><strong>Çekirdek içinden (BPF programı):</strong> program map'e doğrudan bellek erişemez; <code>bpf_map_lookup_elem()</code>, <code>bpf_map_update_elem()</code>, <code>bpf_map_delete_elem()</code> <em>helper</em>'larını çağırır. Bunlar syscall değildir — çekirdek fonksiyonu çağrısıdır ve çok hızlıdır. Dahası verifier/JIT, bazı map türleri için bu helper çağrısını map'in kendi arama fonksiyonuna <strong>satır içi (inline)</strong> çevirip çağrı maliyetini de siler.</li>
+<li><strong>Kullanıcı alanından:</strong> araç, <code>bpf()</code> syscall'ını <code>BPF_MAP_LOOKUP_ELEM</code>/<code>BPF_MAP_UPDATE_ELEM</code> komutlarıyla çağırır; her erişim bir syscall'dır (fd + anahtar + değer kopyası). Bu yüzden kullanıcı alanı map'i <em>her olayda değil</em>, periyodik olarak okur — syscall başına veri değil, özet alır.</li>
+</ul>
+<p>Bu asimetri, "çekirdekte ölç, kullanıcıda topla" tasarımının neden verimli olduğunu açıklar: sıcak yol (hot path) helper'larla çekirdek hızında döner; pahalı syscall yalnızca ara sıra, özet okumak için ödenir. BPF tarafındaki her <code>lookup</code>'ın NULL dönebileceğini ve bunun kontrol edilmesi gerektiğini verifier zaten zorlar (bkz. [[ebpf-verifier]]).</p>
+<div class="manpage src-code"><div class="ref">kernel/bpf/helpers.c · bpf_map_update_elem</div><p>Helper'lar <code>BPF_CALL_*</code> makrolarıyla tanımlanır ve gövdeleri genellikle tek satırdır: <code>map-&gt;ops-&gt;map_update_elem(map, key, value, flags)</code>. Yani helper, map'in türüne özgü işlem tablosuna (<code>ops</code>) yönlendiren ince bir köprüdür; asıl iş HASH için <code>htab_map_update_elem()</code>, ARRAY için <code>array_map_update_elem()</code> içinde yapılır.</p></div>
+
+<h3>3. Temel türler: HASH ve ARRAY</h3>
+<p>İki temel tür, iki farklı anahtar uzayına karşılık gelir:</p>
+<div class="deflist">
+<div><dt>BPF_MAP_TYPE_ARRAY</dt><dd>Anahtar her zaman 4 baytlık bir <code>u32</code> indekstir (<code>0 … max_entries-1</code>). Bütün değerler yaratım anında ayrılır ve sıfırlanır; giriş "silinemez", yalnızca üzerine yazılır. Sabit, küçük, yoğun indeks uzayı için (ör. CPU numarası, sabit bir durum dizisi) idealdir ve en hızlısıdır — arama basit bir dizi indekslemesidir.</dd></div>
+<div><dt>BPF_MAP_TYPE_HASH</dt><dd>Anahtar keyfi boyutta olabilir (pid, IP adresi, bir yapı). Girişler dinamik eklenir/silinir; dolunca <code>max_entries</code> sınırına çarpıp <code>E2BIG</code> döner. Arama bir hash tablosu gezinmesidir; ARRAY'den biraz pahalıdır ama anahtar uzayı seyrek ve önceden bilinmiyorsa tek seçenektir.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/bpf/map_hash</div><p>Çekirdek dokümanı HASH ailesini anlatır: temel <code>BPF_MAP_TYPE_HASH</code>, per-CPU ve LRU türevleriyle birlikte. Anahtar ve değerin sabit boyutlu olduğunu, eşzamanlı erişimin çekirdek içinde kova (bucket) kilidiyle güvenli kılındığını ve dolu bir map'e eklemenin başarısız olabileceğini belirtir.</p></div>
+
+<h3>4. Per-CPU map'ler: kilitsiz sayımın sırrı</h3>
+<p>Aynı sayacı birçok CPU aynı anda artırırsa, her artış bir kilit (ya da pahalı atomik işlem) gerektirir — yüksek olay hızında bu bir darboğazdır. <strong>Per-CPU</strong> türleri (<code>PERCPU_HASH</code>, <code>PERCPU_ARRAY</code>, <code>LRU_PERCPU_HASH</code>) bunu kökten çözer: her anahtar için <em>CPU başına ayrı bir değer kopyası</em> tutulur. Bir CPU üstünde çalışan BPF programı yalnızca kendi kopyasına yazar; başka CPU'yla paylaşım, dolayısıyla kilit yoktur (lock-free). Kullanıcı alanı okurken çekirdek tüm CPU kopyalarını tek bir dizide verir; araç bunları <strong>toplar (aggregate)</strong>.</p>
+<p>Takas şudur: per-CPU map lock'suz olduğu için çok hızlıdır ama "anlık doğru toplam"ı garanti etmez — okuma sırasında kopyalar farklı anlarda yakalanır. Sayaç/istatistik için mükemmeldir; CPU'lar arası tutarlı tek bir değer gerektiğinde değil. Kilit, atomiklik ve per-CPU veri yapılarının genel mantığı için: [[linux-sync]].</p>
+
+<h3>5. Değer içi atomiklik: bpf_spin_lock</h3>
+<p>Ya per-CPU yetmiyorsa — ör. tek bir paylaşılan değerin içindeki birden çok alanı (bir sayaç + bir zaman damgası) <em>tutarlı</em> güncellemek gerekiyorsa? Çekirdek bunun için map değerinin <strong>içine gömülü</strong> bir kilit sunar: değer yapısına bir <code>struct bpf_spin_lock</code> alanı konur, BPF programı <code>bpf_spin_lock()</code>/<code>bpf_spin_unlock()</code> helper'larıyla onu kilitleyip kritik bölgeyi korur. Verifier burada katıdır: kilit tutulurken başka helper çağrısına, atlama veya dönüşe izin vermez — kilidin mutlaka ve hızlıca bırakıldığını statik olarak kanıtlar. Kullanıcı alanı aynı değere tutarlı erişmek için <code>BPF_F_LOCK</code> bayrağıyla okur/yazar.</p>
+<div class="manpage src-code"><div class="ref">kernel/bpf/helpers.c · bpf_spin_lock</div><p>Helper, map değerinin içindeki <code>bpf_spin_lock</code> alanını alır ve çekirdek spinlock'una eşler. Verifier, bir programda aynı anda yalnızca bir spin_lock tutulmasına ve kilitliyken uyku/çağrı yapılmamasına zorlar; bu kurallar olmadan bir BPF programı kilidi bırakmadan dönüp çekirdeği kilitleyebilirdi.</p></div>
+
+<h3>6. RINGBUF: olay akışının modern yolu</h3>
+<p>Sayaçlar "ne kadar" sorusunu cevaplar; ama çoğu zaman her olayın <em>ayrıntısı</em> (hangi dosya, hangi bağlantı, hangi argüman) kullanıcı alanına akmalıdır. Eski çözüm <code>PERF_EVENT_ARRAY</code> idi: CPU başına ayrı tampon, dolayısıyla olaylar CPU'lar arası sıralanmaz ve her tampon ayrı ayrı boyutlanır. Modern çözüm <strong>BPF_MAP_TYPE_RINGBUF</strong>'tur (Linux 5.8+): tüm CPU'ların paylaştığı tek bir halka tampon.</p>
+<p>Akış şöyledir: BPF programı <code>bpf_ringbuf_reserve()</code> ile halkada yer ayırır (bir işaretçi alır, kopyasız doğrudan oraya yazar), sonra <code>bpf_ringbuf_submit()</code> ile kaydı tüketiciye görünür kılar — ya da <code>bpf_ringbuf_discard()</code> ile iptal eder. Değişken boyutlu veri için tek atışlık <code>bpf_ringbuf_output()</code> da vardır (bir ek kopya pahasına). Birden çok üretici (farklı CPU'lardaki programlar) ayırma adımını bir spinlock'la sıraya sokar, ama gönderim (commit) kilitsizdir. Kullanıcı alanı tamponu belleğe eşler (mmap) ve yeni veriyi <strong>epoll</strong> bildirimiyle öğrenir — her olay için syscall yapmadan akışı sıralı ve düşük kayıpla okur.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/bpf/ringbuf</div><p>Doküman iki API ailesini ayırır: <code>reserve</code>/<code>submit</code> (çekirdek belleğine doğrudan, kopyasız yazım — sabit boyut) ve <code>output</code> (başka yerden kopyalar — değişken boyut, bir kopya pahası). Rezervasyonlar spinlock ile seri hale gelir, commit kilitsizdir; veri alanı mmap'lenebilir ve yeni veri için epoll bildirimi sunulur. En düşük gecikme için meşgul-yoklama (busy polling) da mümkündür.</p></div>
+<p>Bu tasarımın zarafetini, ringbuf'ın her kaydın önüne koyduğu 8 baytlık başlıkta görebilirsin. İlk <code>u32</code> hem kaydın uzunluğunu hem de iki durum bitini taşır; ikinci <code>u32</code> ise kaydın halka içindeki sayfa ofsetidir:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">bit 31</span><span class="nm">BUSY</span></div>
+  <div class="bitcell sec"><span class="r">bit 30</span><span class="nm">DISCARD</span></div>
+  <div class="bitcell wide k"><span class="r">29:0</span><span class="nm">kayıt uzunluğu (len)</span></div>
+  <div class="bitcell wide"><span class="r">+4 bayt</span><span class="nm">pg_off (sayfa ofseti)</span></div>
+  <span class="legend">İlk u32 = len; üst 2 bit durum bayrağı. BUSY: kayıt hâlâ yazılıyor (tüketici beklesin). DISCARD: yazar iptal etti, tüketici atlasın.</span>
+</div>
+<p><strong>BUSY</strong> biti, bir üretici kaydı <code>reserve</code> edip henüz <code>submit</code> etmemişken set kalır: tüketici bu kaydı tam yazılmadığı için okumamalıdır. <strong>DISCARD</strong> biti ise <code>bpf_ringbuf_discard()</code> ile iptal edilen kaydı işaretler; tüketici onu sessizce atlar. Böylece tek bir atomik bayrak alanıyla kilitsiz commit ve güvenli tüketim aynı anda sağlanır — "map" dediğimiz soyutlamanın altında işte bu düzeyde bir tasarım vardır.</p>
+
+<h3>7. Özelleşmiş türler: tek bir soyutlama, çok iş</h3>
+<p>"Map" soyutlaması, anahtar→değer dışında görünen pek çok çekirdek yeteneğini de taşır:</p>
+<div class="deflist">
+<div><dt>PROG_ARRAY</dt><dd>Değerleri başka BPF programlarının fd'leridir. <code>bpf_tail_call()</code> ile bir program bu diziden bir indeksteki programa <strong>atlar (tail call)</strong> — geri dönmeden. Büyük mantığı verifier'ın kaldırabileceği küçük parçalara böler (bkz. [[ebpf-arch]]).</dd></div>
+<div><dt>SOCKMAP / SOCKHASH</dt><dd>Değerleri soket referanslarıdır. <code>sk_skb</code>/<code>sk_msg</code> programlarıyla birlikte, bir soketten gelen veriyi çekirdek içinde doğrudan başka sokete yönlendirmeye (socket redirection) yarar — kullanıcı alanına çıkmadan hızlandırma; L7 proxy'lerin temeli (bkz. [[ebpf-net]]).</dd></div>
+<div><dt>LPM_TRIE</dt><dd>Anahtar bir "önek uzunluğu + veri" (ör. bir IP öneki) olur; arama <strong>en uzun önek eşleşmesini (longest-prefix match)</strong> yapar. Yönlendirme tabloları ve IP-tabanlı kural kümeleri için doğru yapı budur.</dd></div>
+<div><dt>STACK_TRACE</dt><dd><code>bpf_get_stackid()</code> ile yakalanan çağrı yığınlarını (stack trace) saklar; profilleme ve "hangi kod yolu bu olayı tetikledi" analizinin temeli (bkz. [[ebpf-tracing]]).</dd></div>
+<div><dt>ARRAY/HASH_OF_MAPS</dt><dd>Değerleri başka map'lerdir (map-in-map). İç map'i çalışma anında, programı yeniden yüklemeden değiştirmeye (atomik takas) olanak verir — ör. her CPU/müşteri için ayrı bir alt-map.</dd></div>
+</div>
+
+<h3>8. Pinning ve bpffs: fd'nin ötesinde kalıcılık</h3>
+<p>Map'in ömrü fd'ye bağlıysa, programı yükleyen araç çıkınca map de kaybolur. Bunu aşmak için map (ya da program) <strong>bpffs</strong> adlı özel bir dosya sistemine <em>sabitlenir (pin)</em>: genelde <code>/sys/fs/bpf</code> altına bir yol olarak. <code>bpf(BPF_OBJ_PIN)</code> map'e kalıcı bir isim verir; artık onu yaratan süreç ölse bile map yaşar, ve başka bir süreç <code>BPF_OBJ_GET</code> ile aynı yoldan ona yeni bir fd açabilir. Böylece map, birbirinden bağımsız programlar ve araçlar arasında <strong>paylaşılan</strong>, <strong>kalıcı</strong> bir durum hâline gelir.</p>
+<div class="manpage src-code"><div class="ref">kernel/bpf/inode.c · bpf_obj_pin</div><p>bpffs, map ve programları dosya ağacında isimlendiren sanal bir dosya sistemidir. Pin, bir BPF nesnesine çekirdek içinde bir referans daha ekler; dizin izinleri (sahip/grup/mod) o nesneye kimin fd açabileceğini belirler. Erişim denetiminin map'lerde dosya izinleri üzerinden yürümesinin nedeni budur.</p></div>
+
+<h3>9. Bellek muhasebesi: map'ler neyle sınırlanır?</h3>
+<p>Map'ler kilitli çekirdek belleği tüketir ve <code>max_entries × (key_size + value_size)</code> kabaca önceden ayrılır; sınırsız olsaydı bir kullanıcı sistemi belleksiz bırakabilirdi. Eskiden bu bellek sürecin <code>RLIMIT_MEMLOCK</code> kaynak sınırına sayılırdı — bu yüzden eski örneklerde <code>setrlimit(RLIMIT_MEMLOCK, RLIM_INFINITY)</code> çağrısını sık görürsün. Modern çekirdekler (yaklaşık 5.11'den beri) bunu terk edip map belleğini <strong>memcg</strong>'ye, yani sürecin ait olduğu <em>bellek control group'una (memory cgroup)</em> saydırır: ayırmalar <code>GFP_KERNEL_ACCOUNT</code> bayrağıyla yapılır, cgroup limiti aşılırsa ayırma başarısız olur. Bu, container'larda eBPF bellek kullanımını diğer bellekle aynı cgroup bütçesi altında sınırlandırmayı mümkün kılar.</p>
+
+<h3>10. Kullanıcı alanı: libbpf skeleton ve bpftool</h3>
+<p>Ham <code>bpf()</code> syscall'ını elle çağırmak zahmetlidir; pratikte <strong>libbpf</strong> kullanılır. <code>bpftool gen skeleton</code>, derlenmiş BPF nesnesinden bir C başlığı üretir: program yüklenince <code>skel-&gt;maps.sayac</code> gibi alanlar doğrudan map fd'lerine döner, <code>bpf_map__lookup_elem()</code> gibi sarmalayıcılar da erişimi kolaylaştırır. Hızlı teşhis içinse <strong>bpftool</strong> yeter: çalışan sistemdeki tüm map'leri listeler (<code>map show</code>), içeriğini döker (<code>map dump</code>) ve bpffs'e sabitler (<code>map pin</code>). "Kendin dene" bölümünde bunları gerçek bir makinede çalıştıracaksın.</p>
+<div class="manpage src-book"><div class="ref">Rice · Learning eBPF — Maps</div><p>Kitabın vurgusu, map'lerin eBPF'i yalnızca "gözlem" değil <strong>durumlu (stateful)</strong> ve <strong>programlanabilir</strong> kıldığıdır: map sayesinde bir program geçmişi hatırlar, kullanıcı alanı çalışma anında davranışı değiştirir (ör. bir ARRAY map'e eşik/kural yazarak), ve programlar birbirine (tail call) bağlanır. Map olmadan eBPF tek-atışlık bir gözlem olurdu; map ile bir <strong>kontrol düzlemi (control plane)</strong> kazanır. Cilium'un binlerce ağ kuralını yeniden yükleme olmadan canlı güncellemesi tam olarak bu "kullanıcı→map→çekirdek" yönünün ürünüdür. Güvenlik tarafı için: map'ler paylaşılan durum olduğundan erişim fd ve bpffs izinleriyle denetlenir (bkz. [[ebpf-security]]).</p></div>`
+  },
+  underHood: {
+    html: '<p class="prose">Bir sayacın çekirdekte yazılıp kullanıcı alanında okunması sırasında kodun izlediği yol. BPF tarafı helper çağrısıyla map\'in işlem tablosuna (<code>ops</code>) iner; kullanıcı tarafı ise <code>bpf()</code> syscall sınırını geçer:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_map_update_elem" target="_blank" rel="noopener">bpf_map_update_elem()</a><span class="where">kernel/bpf/helpers.c</span><p>BPF programının çağırdığı helper (syscall değil, çekirdek fonksiyonu). İnce bir köprüdür: <code>map-&gt;ops-&gt;map_update_elem</code>\'e yönlendirir. Verifier bazı türler için bu çağrıyı satır içine (inline) alıp büsbütün kaldırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/htab_map_update_elem" target="_blank" rel="noopener">htab_map_update_elem()</a><span class="where">kernel/bpf/hashtab.c</span><p>HASH türünün gerçek yazma işlemi: anahtarı hash\'ler, ilgili kovanın (bucket) kilidini (raw_spinlock) alır, girişi RCU koruması altında ekler/günceller. Yazma çekirdek içinde, map\'in kalıcı belleğinde olur.</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · kullanıcı → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__sys_bpf" target="_blank" rel="noopener">__sys_bpf()</a><span class="where">kernel/bpf/syscall.c</span><p>Kullanıcı aracı <code>bpf(BPF_MAP_LOOKUP_ELEM, &amp;attr, …)</code> çağırır; bu fonksiyon komutu çözüp doğru işleyiciye dallanır. fd\'den map nesnesi bulunur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/map_lookup_elem" target="_blank" rel="noopener">map_lookup_elem()</a><span class="where">kernel/bpf/syscall.c</span><p>Anahtarı kullanıcıdan kopyalar (<code>copy_from_user</code>), <code>bpf_map_copy_value()</code> ile map\'ten değeri çeker ve değeri kullanıcıya geri kopyalar (<code>copy_to_user</code>). Çekirdekte ölçülen sayı, özet hâlde kullanıcıya böyle ulaşır.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Yüklü map\'leri listele', p: 'Sistemde o an var olan tüm eBPF map\'lerini; id, tür, ad ve boyutlarıyla gör. <code>memlock</code> alanı o map\'in kabaca ne kadar çekirdek belleği tuttuğunu söyler — "bellek muhasebesi" bölümünün somut hâli. Root gerekir; bir gözlem aracı (bpftrace, bir Cilium/Falco kurulumu…) çalışıyorsa liste dolu olur.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool map show', pre: '<span class="c">#</span> bpftool map show\n42: hash  name sayac  flags 0x0\n\tkey 4B  value 8B  max_entries 10240  memlock 163840B\n181: ringbuf  name events  flags 0x0\n\tkey 0B  value 0B  max_entries 262144  memlock 0B\n<span class="c"># RINGBUF\'un key/value boyutu 0\'dır: anahtar-değer değil, bir akıştır</span>' }] },
+      { h3: '2. Bir map\'in içeriğini dök', p: 'Çalışan bir HASH map\'in ham anahtar-değer çiftlerini oku. Baytlar küçük-endian (little-endian) gösterilir: <code>d2 04 00 00</code> = 0x04d2 = 1234 (pid), değer <code>02 …</code> = 2 (olay sayısı). Lab\'da simüle ettiğin <code>{1234: 2}</code> durumunu burada gerçek çekirdekten okursun.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool map dump id 42', pre: '<span class="c">#</span> bpftool map dump id 42\nkey: d2 04 00 00  value: 02 00 00 00 00 00 00 00\nkey: e7 03 00 00  value: 15 00 00 00 00 00 00 00\nFound 2 elements\n<span class="c"># pid 1234 → 2 olay,  pid 999 → 0x15 = 21 olay</span>' }] },
+      { h3: '3. Pinning: map\'i bpffs\'te kalıcı kıl', p: 'Bir map\'i <code>/sys/fs/bpf</code> altına sabitle; artık onu yaratan araç kapansa bile map yaşar ve dosya yolundan erişilir. Önce bpffs\'in bağlı (mount) olduğunu doğrula, sonra sabitle ve dizini listele. Dosya izinleri (sahip/mod) map\'e kimin erişebileceğini belirler.',
+        shells: [
+          { label: 'terminal', copy: 'mount | grep bpf; sudo bpftool map pin id 42 /sys/fs/bpf/sayac', pre: '<span class="c">#</span> mount | grep bpf\nbpf on /sys/fs/bpf type bpf (rw,nosuid,nodev,noexec,relatime,mode=700)\n<span class="c">#</span> bpftool map pin id 42 /sys/fs/bpf/sayac' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ls -l /sys/fs/bpf', pre: '<span class="c">#</span> ls -l /sys/fs/bpf\ntotal 0\n-rw------- 1 root root 0 Nov 27 10:12 <span class="g">sayac</span>\n<span class="c"># boyut 0 görünür ama bu gerçek bir dosya değil; bpffs\'teki bir map düğümüdür</span>' }
+        ] },
+      { h3: '4. bpftrace ile map\'i canlı kullan', p: '<code>bpftrace</code>\'in <code>@</code> ile tuttuğu her şey aslında bir eBPF map\'tir. Bu betik her syscall girişinde <code>comm</code> (süreç adı) anahtarıyla bir HASH map\'te sayaç tutar — tam da lab\'daki "çekirdekte say" deseni. Birkaç saniye bekleyip <kbd>Ctrl-C</kbd> ile bitir; bpftrace map\'i senin için döküp temizler.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftrace -e \'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }\'', pre: '<span class="c">#</span> bpftrace -e \'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }\'\nAttaching 1 probe...\n^C\n\n@[systemd]: 412\n@[sshd]: 1203\n@[bash]: 2841\n<span class="c"># comm → syscall sayısı; map Ctrl-C\'de dökülür (beklenen çıktı, makineye göre değişir)</span>' }] },
+      { h3: '5. map başına belleği ve türleri say', p: 'Sistemdeki map\'lerin tür dağılımını hızlıca çıkar: hangi türden kaç tane var? Çok sayıda HASH + birkaç RINGBUF tipik bir gözlemlenebilirlik yığınının imzasıdır.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool map show | grep -oE \'^[0-9]+: [a-z_]+\' | awk \'{print $2}\' | sort | uniq -c', pre: '<span class="c">#</span> bpftool map show | grep -oE \'^[0-9]+: [a-z_]+\' | awk \'{print $2}\' | sort | uniq -c\n      2 array\n      9 hash\n      1 lru_hash\n      1 ringbuf\n<span class="c"># dağılım makineye ve yüklü araçlara göre değişir</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Kısa ömürlü bir eBPF programı tetiklemeler arasında durumu (ör. bir sayaç) nasıl korur?', opts: ['Global değişkende', 'Bir map\'te — map çekirdekte kalıcıdır, program bittikten sonra da durur', 'Diske yazarak'], answer: 'Bir map\'te — map çekirdekte kalıcıdır, program bittikten sonra da durur',
+        ok: 'Doğru. Program kısa ömürlüdür ama map kalıcıdır; durum ve sonuç map\'te yaşar.', no: 'İpucu: program biter ama ne kalır?' },
+      { q: 'Map\'lerin "kullanıcı → çekirdek" yönü neyi sağlar?', opts: ['Sadece gözlem', 'Kontrol: kullanıcı alanı bir map\'e yapılandırma yazarak çalışan programın davranışını yeniden yüklemeden değiştirebilir', 'Hiçbir şey, map tek yönlüdür'], answer: 'Kontrol: kullanıcı alanı bir map\'e yapılandırma yazarak çalışan programın davranışını yeniden yüklemeden değiştirebilir',
+        ok: 'Doğru. Map bir kontrol düzlemidir; ör. engellenecek IP listesini canlı güncellemek.', no: 'İpucu: map çift yönlüdür — gözlem + kontrol.' },
+      { q: 'Yüksek hacimli olay AKIŞINI (her olayın ayrıntısı) kullanıcı alanına vermenin modern yolu nedir?', opts: ['HASH map', 'Ring buffer (RINGBUF)', 'Global değişken'], answer: 'Ring buffer (RINGBUF)',
+        ok: 'Doğru. Ring buffer sıralı, düşük kopyalı olay akışı sağlar; perf buffer\'ın halefidir.', no: 'İpucu: akış için özel bir map türü var.' },
+      { q: 'Per-CPU bir map yüksek hızlı sayımda kilit gerektirmez; peki bunun bedeli nedir?', opts: ['Değerler diske yazılır', 'Kullanıcı alanı okurken CPU kopyalarını toplamalıdır ve anlık tutarlı tek değer garanti edilmez', 'Yalnızca tek CPU\'da çalışır'], answer: 'Kullanıcı alanı okurken CPU kopyalarını toplamalıdır ve anlık tutarlı tek değer garanti edilmez',
+        ok: 'Doğru. Her CPU kendi kopyasına yazdığı için kilit yoktur; karşılığında kullanıcı alanı kopyaları toplar ve okuma anlık-tutarlı değildir — sayaç/istatistik için ideal, CPU\'lar arası tek doğru değer için değil.', no: 'İpucu: her CPU kendi kopyasına yazıyorsa, toplamı kim ve ne zaman hesaplar?' },
+      { q: 'Bir map\'i yaratan araç kapandıktan sonra map\'in yaşamaya devam etmesi nasıl sağlanır?', opts: ['Global değişkende saklanarak', 'bpffs\'e sabitleyerek (pin, /sys/fs/bpf)', 'max_entries\'i büyük tutarak'], answer: 'bpffs\'e sabitleyerek (pin, /sys/fs/bpf)',
+        ok: 'Doğru. Pin, map\'e bpffs\'te kalıcı bir isim ve ek referans verir; fd kapansa bile map yaşar ve başka süreçler aynı yoldan ona erişebilir.', no: 'İpucu: map\'in ömrü normalde fd\'ye bağlıdır; bunu kıran mekanizma neydi?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · eBPF Modül 4', title: 'Tracing ve gözlemlenebilirlik', desc: 'kprobe, uprobe, tracepoint ve bpftrace ile canlı sistemi izlemek.' },
+  sources: [
+    { href: 'https://isovalent.com/books/learning-ebpf/', text: 'Liz Rice — Learning eBPF', note: 'map bölümü (birincil)' },
+    { href: 'https://docs.kernel.org/bpf/maps.html', text: 'Kernel docs: BPF maps', note: 'map türleri dizini' },
+    { href: 'https://docs.kernel.org/bpf/map_hash.html', text: 'Kernel docs: map_hash', note: 'HASH + per-CPU/LRU' },
+    { href: 'https://docs.kernel.org/bpf/ringbuf.html', text: 'Kernel docs: ringbuf', note: 'reserve/submit, epoll' },
+    { href: 'https://man7.org/linux/man-pages/man2/bpf.2.html', text: 'man 2 bpf', note: 'BPF_MAP_CREATE ve komutlar' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/hashtab.c', text: 'kernel/bpf/hashtab.c', note: 'htab_map_update/lookup' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/syscall.c', text: 'kernel/bpf/syscall.c', note: '__sys_bpf, map_create, map_lookup_elem' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/ringbuf.c', text: 'kernel/bpf/ringbuf.c', note: 'bpf_ringbuf_reserve/submit' },
+    { href: 'https://nakryiko.com/posts/bpf-ringbuf/', text: 'BPF ring buffer (Nakryiko)', note: 'ringbuf vs perfbuf tasarımı' },
+    { href: 'https://lwn.net/Articles/837122/', text: 'LWN: memcg-based BPF accounting', note: 'RLIMIT_MEMLOCK → memcg' },
+    { href: 'https://github.com/libbpf/libbpf', text: 'libbpf', note: 'skeleton, kullanıcı-alanı' }
+  ],
+  pageTitle: 'Maps ve veri paylaşımı'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

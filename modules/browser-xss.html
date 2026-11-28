@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>DOM, XSS ve istemci-tarafı saldırı yüzeyi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.flow { display: grid; gap: 7px; margin-top: 4px; }
+.flow .n { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.flow .n.hot { border-color: var(--track); background: var(--track-soft); }
+.flow .n b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.flow .n span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.verdict2 { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.verdict2.safe { color: var(--track); } .verdict2.bad { color: #c2410c; }
+/* sink/bağlam şeritleri (linux-vm .bitstrip'ten uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'browser',
+  crumbs: 'tarayıcı › XSS › modül 3',
+  eyebrow: 'Modül 3 · Tarayıcı güvenliği',
+  titleHTML: 'DOM, XSS ve istemci-tarafı saldırı yüzeyi',
+  lede: 'Cross-site scripting (XSS), bir saldırganın güvenilen bir sayfanın bağlamında kendi JavaScript\'ini çalıştırabilmesidir. Bu modül XSS\'in üç türünü, DOM\'un neden bir saldırı yüzeyi olduğunu, source → sink zincirinin nasıl kurulduğunu ve çıktı kodlama + sanitizer + CSP + Trusted Types + HttpOnly katmanlarının bu açığı nasıl kestiğini — kavramsal ve savunma odaklı — adım adım açar.',
+  meta: ['~28 dk', 'ön koşul: web güven modeli (SOP/CSP)', 'kapsam: istemci-tarafı', 'derinlik: OWASP + MDN + PortSwigger + deney'],
+  ethic: 'Bu sayfa XSS\'i yalnızca <b>savunmak</b> için kavramsal olarak ele alır: mekanizmayı açar ama hazır/silahlandırılmış istismar yükü (payload), çalışan veri sızdırma kodu, keylogger ya da hedefe yönelik saldırı tarifi vermez. Örneklerdeki <code>alert(1)</code> kasıtlı olarak zararsız bir işarettir — gerçek bir saldırı değil, yalnızca "kod çalıştı mı?" göstergesidir. XSS denemeleri yalnızca kendi laboratuvarında veya yazılı izin verilmiş güvenlik testlerinde yapılmalıdır; başkasının sitesinde izinsiz test çoğu ülkede suçtur.',
+  intuition: {
+    paras: [
+      'Bir web uygulaması, kullanıcıdan gelen bir veriyi (yorum, isim, URL parametresi) sayfaya <b>veri</b> olarak değil <b>kod</b> olarak yerleştirirse, saldırgan araya kendi scriptini sokabilir. Tarayıcı bu scripti sayfanın meşru parçası sanıp aynı origin\'in tüm ayrıcalıklarıyla (çerez, DOM, oturum) çalıştırır. İşte XSS budur: güven sınırının <b>içine</b> kod enjekte etmek.',
+      'Sorunun kökü neredeyse her zaman aynıdır: <b>veri ile kodun karışması</b>. Savunma da aynı fikre dayanır — veriyi her zaman veri olarak tutmak. Bir metni DOM\'a <code>textContent</code> ile koymak güvenlidir; <code>innerHTML</code> ile koymak, içindeki etiketleri <i>ayrıştırır</i>. Çözüm bağlama uygun <b>çıktı kodlama</b>, tehlikeli API\'lerden kaçınma, ve derinlemesine savunma olarak CSP ile Trusted Types\'tır.'
+    ],
+    ideas: [
+      { b: 'Reflected XSS', span: 'İstekteki veri (URL parametresi) yanıta anında, kodlamadan yansıtılır. Kurban hazırlanmış bir bağlantıya tıklayınca tetiklenir.' },
+      { b: 'Stored XSS', span: 'Zararlı veri sunucuda saklanır (yorum, profil) ve her görüntüleyene servis edilir. En tehlikelisidir; kurban hedefe gitmekle yeterlidir.' },
+      { b: 'DOM-based XSS', span: 'Hiç sunucuya uğramadan, istemci JS\'i güvenilmeyen veriyi (location.hash gibi) tehlikeli bir sink\'e (innerHTML) yazdığında doğar.' }
+    ]
+  },
+  lab: {
+    heading: 'Veri → kod yolunu izle',
+    intro: 'Bir profil sayfası, URL\'deki <code>?name=</code> değerini ekrana basıyor. İki uygulamayı karşılaştır: biri <code>innerHTML</code>, diğeri <code>textContent</code> kullanıyor. Adımla ve sonucu gör.',
+    codeLabel: 'render yolu',
+    cmd: 'GET /profile?name=...',
+    foot: 'Kavramsal akış. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// gelen: ?name=&lt;img src=x onerror=...&gt;</span>' },
+      { t: 'var name = params.get("name");' },
+      { t: '<span class="c">// GÜVENSİZ yol:</span>' },
+      { t: 'el.innerHTML = "Merhaba " + name;' },
+      { t: '<span class="c">// → etiket DOM\'a kod olarak girer</span>' },
+      { t: '<span class="c">// GÜVENLİ yol:</span>' },
+      { t: 'el.textContent = "Merhaba " + name;' },
+      { t: '<span class="c">// → etiket düz metin olarak görünür</span>' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Güvenilmeyen veri girer', hot: ['src'], verdict: 'neutral',
+        text: 'URL parametresi saldırganın kontrolündedir — güvenilmeyen bir kaynak (source). İçinde HTML etiketleri olabilir. Bu noktada henüz tehlike yok; her şey nasıl <i>kullanıldığına</i> bağlı.',
+        term: ['source: ?name (güvenilmez)'] },
+      { pc: [3,4,5], title: 'innerHTML: veri kod olur', hot: ['sink','exec'], verdict: 'bad',
+        text: '<code>innerHTML</code> bir <b>tehlikeli sink</b>\'tir: verdiğin metni HTML olarak <i>ayrıştırır</i>. İçindeki <code>&lt;img onerror&gt;</code> gerçek bir elemana dönüşür ve olay işleyicisi çalışır. Saldırganın kodu artık sayfanın origin\'inde koşmaktadır — bu XSS\'tir.',
+        term: ['innerHTML = ayrıştır + çalıştır', '→ saldırgan kodu origin\'de koşar'] },
+      { pc: [6,7,8], title: 'textContent: veri veri kalır', hot: ['safe'], verdict: 'safe',
+        text: '<code>textContent</code> metni <b>ayrıştırmaz</b>; ne verirsen onu düz yazı olarak gösterir. <code>&lt;img...&gt;</code> ekranda harf harf görünür, çalışmaz. Veri, kod sınırını hiç geçmez. Çoğu XSS, sink seçimiyle bu basit ayrımda kazanılır ya da kaybedilir.',
+        term: ['textContent = düz metin', '→ etiket çalışmaz, görünür'] }
+    ],
+    render: function (s, el, u) {
+      var nodes = [
+        { id: 'src', b: '1 · source', s: 'URL ?name (güvenilmez girdi)' },
+        { id: 'sink', b: '2a · innerHTML (tehlikeli sink)', s: 'metni HTML olarak ayrıştırır' },
+        { id: 'exec', b: '3a · çalıştır', s: 'onerror → saldırgan JS, origin bağlamında' },
+        { id: 'safe', b: '2b · textContent (güvenli)', s: 'metni düz yazı olarak gösterir — çalıştırmaz' }
+      ];
+      var hot = s.hot || [];
+      var html = nodes.map(function (n) {
+        return '<div class="n' + (hot.indexOf(n.id) >= 0 ? ' hot' : '') + '"><b>' + n.b + '</b><span>' + u.esc(n.s) + '</span></div>';
+      }).join('');
+      var v = '';
+      if (s.verdict === 'bad') v = '<div class="verdict2 bad">sonuç: XSS — veri kod sınırını geçti</div>';
+      else if (s.verdict === 'safe') v = '<div class="verdict2 safe">sonuç: güvenli — veri veri olarak kaldı</div>';
+      else v = '<div class="verdict2">henüz karar yok: kullanım biçimine bağlı</div>';
+      el.innerHTML = '<div class="flow">' + html + '</div>' + v;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine',
+    html: `<p class="lead">Lab, "innerHTML tehlikeli, textContent güvenli" ikilisini gösterdi; asıl ayrıntı türlerin ortak kökünde, source → sink zincirinde, saldırganın origin içinde neyi ele geçirdiğinde ve savunmanın neden tek değil çok katmanlı olduğunda saklı. Bu bölüm o katmanı OWASP, MDN ve PortSwigger seviyesinde açar. Açıklamalar Türkçe özetlenmiştir; teknik terimler İngilizce bırakılmıştır.</p>
+
+<h3>1. Üç tür, tek kök</h3>
+<p>XSS türleri enjekte edilen verinin <i>nereden</i> geldiğine göre adlandırılır, ama kökleri aynıdır: güvenilmeyen verinin, kod bağlamına kodlanmadan girmesi. Türü bilmek savunmanın <i>nerede</i> uygulanacağını belirler.</p>
+<div class="deflist">
+<div><dt>Reflected</dt><dd>Veri istekte gelir (tipik olarak bir URL parametresi), sunucu onu yanıta anında yansıtır. Kalıcı değildir; kurbanın hazırlanmış bir bağlantıya tıklaması gerekir. Sunucu tarafı bağlam-duyarlı çıktı kodlamasıyla kesilir.</dd></div>
+<div><dt>Stored (persistent)</dt><dd>Veri sunucuda (veritabanı, dosya) saklanır ve sonradan her görüntüleyene servis edilir (yorum, profil adı, destek talebi). Kurban yalnızca normal sayfayı ziyaret etmekle etkilenir — en yüksek etki ve en geniş yayılma. Hem yazma anında hem okuma anında kodlama gerekir.</dd></div>
+<div><dt>DOM-based</dt><dd>Açık tümüyle istemci tarafındadır: sunucu güvenli bir sayfa döndürür ama sayfanın kendi JS\'i bir source\'tan (ör. <code>location.hash</code>) alıp bir sink\'e (ör. <code>innerHTML</code>) yazar — sunucuya hiç uğramadan. Yalnızca istemci kodu incelenerek bulunur; sunucu loglarında görünmez.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">OWASP · DOM-based XSS Prevention</div>
+<p>DOM XSS, güvenilmeyen verinin istemcide bir source\'tan bir sink\'e aktığı durumdur; savunma zinciri ya source\'ta ya sink\'te kesilir. Çözüm, tehlikeli sink\'lerden tümüyle kaçınmak (<code>textContent</code>, <code>createElement</code> + öznitelik API\'leri), kaçınılamıyorsa veriyi sink\'in beklediği bağlama göre kodlamak ve HTML üretimi gerekiyorsa güvenilir bir sanitizer kullanmaktır. Bu modelin özü, güven sınırının sunucu değil tarayıcı olmasıdır.</p></div>
+
+<h3>2. Source → sink zinciri ve tehlikeli sink\'ler</h3>
+<p>DOM XSS\'i anlamanın anahtarı <b>source</b> (güvenilmeyen verinin girdiği yer) ile <b>sink</b> (verinin tehlikeli biçimde yorumlandığı yer) arasındaki akışı izlemektir. Bir sink, kendisine verilen string\'i "veri" olarak değil "kod/HTML/URL" olarak yorumlayan her API\'dir.</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">HTML sink</span><span class="nm">innerHTML</span></div>
+  <div class="bitcell sec"><span class="r">HTML sink</span><span class="nm">outerHTML</span></div>
+  <div class="bitcell sec"><span class="r">HTML sink</span><span class="nm">document.write</span></div>
+  <div class="bitcell sec"><span class="r">HTML sink</span><span class="nm">insertAdjacentHTML</span></div>
+  <div class="bitcell sec"><span class="r">kod sink</span><span class="nm">eval()</span></div>
+  <div class="bitcell sec"><span class="r">kod sink</span><span class="nm">setTimeout("str")</span></div>
+  <div class="bitcell sec"><span class="r">URL sink</span><span class="nm">javascript:</span></div>
+  <div class="bitcell sec"><span class="r">jQuery</span><span class="nm">.html()</span></div>
+  <div class="bitcell k"><span class="r">güvenli</span><span class="nm">textContent</span></div>
+  <div class="bitcell k"><span class="r">güvenli</span><span class="nm">createTextNode</span></div>
+  <span class="legend">Kırmızı: veriyi kod/HTML/URL olarak yorumlayan sink\'ler. Yeşil: veriyi veri olarak tutan güvenli alternatifler.</span>
+</div>
+<div class="deflist">
+<div><dt>Tipik source\'lar</dt><dd><code>location.hash</code>, <code>location.search</code>, <code>document.referrer</code>, <code>postMessage</code> verisi, <code>window.name</code>, URL ile doldurulan form alanları, sunucudan dönen JSON. Hepsinin ortak yanı: değerini kısmen veya tamamen başkası belirleyebilir.</dd></div>
+<div><dt>Tipik sink\'ler</dt><dd>Yukarıdaki şeritteki HTML/kod/URL sink\'leri, ek olarak <code>el.setAttribute("onclick", ...)</code>, <code>&lt;a href&gt;</code>/<code>&lt;iframe src&gt;</code> gibi URL öznitelikleri ve <code>Function()</code> kurucusu.</dd></div>
+<div><dt>Kesme noktası</dt><dd>Zincir ya source\'ta doğrulamayla ya da sink\'te güvenli API/kodlama ile kesilir. En güçlü kesme Trusted Types\'tır: tehlikeli sink\'lere ham string yazmayı tümden yasaklar (bkz. bölüm 7).</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">MDN · Element.innerHTML — Güvenlik</div>
+<p>MDN, <code>innerHTML</code>\'in güvenlik notunda şunu vurgular: kullanıcı kaynaklı veriyi <code>innerHTML</code> ile yazmak risklidir. Önemli bir ayrıntı da şudur — <code>innerHTML</code> ile eklenen bir <code>&lt;script&gt;</code> HTML spesifikasyonu gereği <i>çalıştırılmaz</i>; bu yüzden gerçek dünya DOM XSS\'i <code>&lt;script&gt;</code> değil, <code>&lt;img onerror&gt;</code> / <code>&lt;svg onload&gt;</code> gibi olay işleyicilerini kullanır. Metin eklemek için <code>textContent</code>, HTML eklemek gerekiyorsa sanitizer önerilir.</p></div>
+
+<h3>3. XSS neden bu kadar güçlü: origin içinde tam yetki</h3>
+<p>Same-origin policy (SOP), bir origin\'in verisini başka origin\'den gelen koddan korur — tarayıcı güven modelinin temel taşı budur ([[browser-trust]]). XSS bu modeli kıramaz; onu <b>gerektirmez</b>: enjekte edilen kod zaten kurbanın origin\'inin <i>içinde</i> çalışır. Yani SOP\'un o origin\'e tanıdığı her şeye saldırgan da sahip olur. Kavramsal olarak enjekte edilmiş bir script\'in yapabildikleri:</p>
+<div class="deflist">
+<div><dt>Oturum/çerez hırsızlığı</dt><dd><code>document.cookie</code> okunabiliyorsa (çerez <code>HttpOnly</code> değilse) oturum çerezi dışarı taşınabilir. Savunma: oturum çerezlerini <code>HttpOnly</code> yapmak (bölüm 8).</dd></div>
+<div><dt>Keylogging / form okuma</dt><dd>DOM olay dinleyicileriyle tuş vuruşları ve form alanları (parola, kart) izlenebilir. Script sayfanın parçası olduğu için tüm DOM ona açıktır.</dd></div>
+<div><dt>Bağlam içinde istek (CSRF-benzeri)</dt><dd>Same-origin <code>fetch</code> ile kurbanın oturumuyla istek yapılabilir — üstelik sayfadaki anti-CSRF token\'ı DOM\'dan okunabildiği için klasik CSRF korumaları burada yetmez.</dd></div>
+<div><dt>Defacement / phishing</dt><dd>Sayfa yüzeyi değiştirilip sahte giriş formu gösterilebilir; kurban gerçek origin\'de olduğu için adres çubuğu onu yanıltmaz.</dd></div>
+<div><dt>Kalıcı "hook" (BeEF tarzı)</dt><dd>Enjekte script sayfaya bir kontrol kanalı kurup tarayıcıyı uzaktan yönlendirebilir. Burada yalnızca mekanizmayı tanıyoruz; bu modül çalışan bir hook kodu içermez.</dd></div>
+</div>
+<p>Sınırları da görmek önemli: renderer sandbox ve site isolation ([[browser-arch]]), XSS\'i tek bir origin\'e hapseder — saldırgan diğer sekmelerin belleğini doğrudan okuyamaz. Ama o tek origin\'in <i>verisi</i> yine de tümüyle açığa çıkar. Mobil uygulamalardaki WebView\'larda tablo daha da genişler: bir JS köprüsü (JavaScript bridge) varsa, WebView içindeki XSS yerel uygulama yeteneklerine uzanabilir — bu yüzden mobilde içerik güvenliği ağ güvenliği kadar kritiktir ([[offensive-mobile-app]]).</p>
+
+<h3>4. Birincil savunma: bağlama duyarlı çıktı kodlama</h3>
+<p>XSS\'e karşı birinci kural "girdiyi temizlemek" değil, <b>çıktıyı bağlamına göre kodlamaktır</b>. Çünkü aynı veri, yazıldığı yere göre farklı karakter kümelerini tehlikeli kılar; tek bir "kaçış" yoktur. Dört temel bağlam:</p>
+<div class="deflist">
+<div><dt>HTML gövdesi</dt><dd><code>&lt; &gt; &amp;</code> HTML-entity\'ye çevrilir (<code>&amp;lt;</code> vb.). <code>textContent</code> bunu zaten yapar.</dd></div>
+<div><dt>HTML özniteliği</dt><dd>Değer tırnak içine alınır ve <code>" ' &amp;</code> kodlanır; aksi halde saldırgan tırnaktan çıkıp yeni öznitelik (ör. <code>onmouseover</code>) ekler.</dd></div>
+<div><dt>JS string bağlamı</dt><dd>Bir <code>&lt;script&gt;</code> içine veri gömmek en kırılgan bağlamdır; <code>&lt; / " '</code> ve satır sonları JS-kaçışı ister. Daha sağlıklısı: veriyi JS\'e gömmek yerine <code>data-*</code> özniteliğinden ya da <code>JSON</code> uç noktasından okumak.</dd></div>
+<div><dt>URL bağlamı</dt><dd><code>href</code>/<code>src</code>\'ye giden değer <code>encodeURIComponent</code> ile kodlanır ve şema doğrulanır; <code>javascript:</code> şemalı URL\'ler reddedilir.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">OWASP · XSS Prevention Cheat Sheet</div>
+<p>Birincil kural bağlama göre çıktı kodlamadır: aynı veri, HTML gövdesine, bir HTML özniteliğine, bir JS string\'ine ve bir URL\'ye yazılırken farklı biçimde kaçışlanmalıdır — çünkü her bağlamın "tehlikeli karakter" kümesi farklıdır. İkinci kural, mümkün olduğunca güvenli API\'ler kullanmaktır (<code>textContent</code>, framework\'lerin otomatik kaçışlayan şablonları). Kendi kaçış/kodlama rutininizi elle yazmak yerine kütüphanenin hazır, bağlam-bilinçli kodlayıcıları tercih edilmelidir.</p></div>
+
+<h3>5. Girdi doğrulama ve güvenilir sanitizer\'lar</h3>
+<p>Bazı özellikler kullanıcıdan <i>gerçekten</i> HTML kabul etmek zorundadır (zengin metin editörü, yorum biçimlendirme). Burada kodlama işe yaramaz — amacımız HTML\'in bir kısmını korumak. Çözüm iki adımdır: (1) girdiyi beklenen biçime göre doğrulamak (allowlist: izin verilen etiket/öznitelik listesi), (2) üretilen HTML\'i olgun bir <b>sanitizer</b>\'dan geçirmek. En yaygın güvenilir seçenek <code>DOMPurify</code>\'dır; tarayıcının kendi ayrıştırıcısını kullanarak tehlikeli etiket/öznitelikleri (ör. <code>onerror</code>, <code>javascript:</code>) söker ve geriye güvenli bir DOM bırakır.</p>
+<p>Kritik uyarı: <b>kendi regex\'inizi yazmayın</b>. HTML ayrıştırma affedicidir ve binlerce aykırı durumu vardır; bir blocklist (yasaklı kalıp listesi) her zaman eksik kalır. Doğru yaklaşım blocklist değil allowlist, ve el yapımı filtre değil test edilmiş bir kütüphanedir.</p>
+<div class="manpage src-docs"><div class="ref">OWASP · XSS Prevention (HTML Sanitization)</div>
+<p>Kullanıcının HTML göndermesi zorunluysa, girdi iyi bakımlı bir HTML sanitization kütüphanesinden geçirilmelidir. Elle yazılmış filtreler ve "tehlikeli kelimeleri silme" yaklaşımları güvenilmezdir; çünkü tarayıcıların ayrıştırma davranışı, kodlama katmanları ve mutation (bölüm 10) saldırgana sürekli yeni yollar açar. Güven, çok sayıda saldırıya karşı sınanmış bir allowlist tabanlı temizleyiciye verilmelidir.</p></div>
+
+<h3>6. CSP: bir enjeksiyon olsa bile çalışmasını engellemek</h3>
+<p>Content-Security-Policy (CSP), tarayıcıya hangi script kaynaklarının çalışabileceğini söyleyen bir yanıt başlığıdır. Amacı XSS\'i <i>önlemek</i> değil, bir enjeksiyon kaçağı olduğunda script\'in çalışmasını <b>engelleyerek</b> ikinci bir savunma hattı kurmaktır. Güçlü (strict) bir CSP\'nin iskeleti:</p>
+<div class="deflist">
+<div><dt>nonce / hash</dt><dd>Her meşru <code>&lt;script&gt;</code> ya sunucunun o yanıt için ürettiği tek-kullanımlık bir <code>nonce</code> taşır ya da içeriğinin hash\'i politikada listelenir. Saldırgan enjekte ettiği script\'e doğru nonce\'u koyamaz → çalışmaz.</dd></div>
+<div><dt>\'strict-dynamic\'</dt><dd>Güvenilen bir script\'in dinamik olarak yüklediği alt script\'lere güven aktarır; böylece host allowlist\'lerine (atlatılabilir) ihtiyaç kalmaz.</dd></div>
+<div><dt>\'unsafe-inline\' YOK</dt><dd>En kritik kural: inline script\'e ve <code>onerror</code> gibi olay işleyicilerine izin veren <code>\'unsafe-inline\'</code> bulunmamalıdır — yoksa CSP çoğu XSS\'e karşı etkisizdir.</dd></div>
+<div><dt>object-src \'none\', base-uri \'none\'</dt><dd>Eklenti/gömme nesnelerini ve <code>&lt;base&gt;</code> ile nonce atlatmayı kapatan sertleştirme kuralları.</dd></div>
+</div>
+<p>CSP, same-origin policy ve diğer tarayıcı politikalarıyla birlikte web güven modelinin parçasıdır; ayrıntısı için [[browser-trust]].</p>
+<div class="manpage src-docs"><div class="ref">web.dev · Strict CSP</div>
+<p>Host-allowlist tabanlı CSP\'ler pratikte sıkça atlatılır; önerilen model nonce ya da hash tabanlı, <code>\'strict-dynamic\'</code> içeren ve <code>\'unsafe-inline\'</code> barındırmayan "strict" bir CSP\'dir. Böyle bir politika, bir XSS enjeksiyonu DOM\'a girmeyi başarsa bile, enjekte script doğru nonce/hash taşımadığı için tarayıcı tarafından çalıştırılmaz. CSP birincil değil, derinlemesine savunma katmanı olarak konumlandırılır.</p></div>
+
+<h3>7. Trusted Types: DOM sink\'lerini kilitlemek</h3>
+<p>Çıktı kodlama ve sanitizer "her sink çağrısını tek tek doğru yaptık mı?" sorusuna dayanır — ve tek bir unutulan çağrı açığı geri getirir. <b>Trusted Types</b> bu sorunu kökten çözer: etkinleştirildiğinde <code>innerHTML</code> gibi tehlikeli sink\'lere artık ham string atanamaz; yalnızca açıkça tanımlanmış bir politikadan geçmiş "güvenilir" tip kabul edilir. Böylece güvenilmeyen verinin bir sink\'e ulaşabileceği <i>her</i> yol, tek bir merkezî politikadan geçmek zorunda kalır.</p>
+<div class="manpage src-docs"><div class="ref">MDN · Trusted Types API</div>
+<p>Trusted Types, DOM XSS\'i sink tarafında keser: etkinleştirildiğinde tehlikeli sink\'lere ham string atanamaz, yalnızca bir politikadan geçmiş <code>TrustedHTML</code>/<code>TrustedScript</code> gibi tipler kabul edilir. Bu, "her sink çağrısını tek tek doğru yaptık mı?" sorusunu "politika dışında hiçbir sink çağrısı mümkün değil" garantisine çevirir. CSP başlığındaki <code>require-trusted-types-for \'script\'</code> yönergesiyle zorlanır.</p></div>
+
+<h3>8. Çerez savunmaları: HttpOnly ve SameSite</h3>
+<p>Katmanlı savunmanın bir parçası da "XSS başarırsa ne kadar zarar verir?"i azaltmaktır. Oturum çerezinin iki bayrağı burada kritiktir:</p>
+<div class="deflist">
+<div><dt>HttpOnly</dt><dd>Çerez JavaScript\'ten (<code>document.cookie</code>) <i>okunamaz</i>, yalnızca tarayıcı isteklerine otomatik eklenir. XSS\'i önlemez ama en yaygın hedefi — oturum çerezi hırsızlığını — engeller. Oturum çerezleri daima <code>HttpOnly</code> olmalıdır.</dd></div>
+<div><dt>SameSite</dt><dd><code>Lax</code>/<code>Strict</code> çerezin başka sitelerden gelen isteklere eklenmesini kısıtlar; esas olarak CSRF\'i zayıflatır. XSS same-origin çalıştığı için SameSite XSS\'i durdurmaz, ama saldırı yüzeyini daraltan bir katmandır.</dd></div>
+<div><dt>Secure</dt><dd>Çerez yalnızca HTTPS üzerinden gönderilir; ağ dinlemeyle çerez sızmasını önler.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">MDN · Set-Cookie (HttpOnly)</div>
+<p><code>HttpOnly</code> bayrağı taşıyan bir çerez, <code>Document.cookie</code> API\'sine görünmez ve yalnızca sunucuya gönderilir. MDN bunu XSS kaynaklı çerez hırsızlığına karşı bir hafifletme olarak tanımlar: açığın kendisini kapatmaz, fakat en sık istismar edilen sonucu (oturum ele geçirme) engeller. Bu yüzden oturum/kimlik çerezleri için standart öneridir.</p></div>
+
+<h3>9. Framework otomatik kaçışlama ve kaçış kapıları</h3>
+<p>Modern framework\'ler XSS yüzeyini büyük ölçüde daraltır çünkü <b>varsayılan olarak</b> çıktıyı kaçışlarlar. React\'te <code>{deger}</code> ifadesi, Angular\'da <code>{{deger}}</code> interpolasyonu, Vue\'da <code>{{ deger }}</code> otomatik olarak HTML-kaçışı yapar — veri varsayılan olarak veri kalır. Tehlike, bu güvenliği bilerek devre dışı bırakan "kaçış kapılarındadır":</p>
+<div class="deflist">
+<div><dt>React</dt><dd><code>dangerouslySetInnerHTML</code> — adı bile uyarıdır; verdiğin HTML kaçışlanmadan DOM\'a girer. Yalnızca sanitize edilmiş içerikle kullanılmalıdır.</dd></div>
+<div><dt>Angular</dt><dd>Interpolasyon güvenlidir; ama <code>[innerHTML]</code> bağlaması DomSanitizer\'dan geçer ve <code>bypassSecurityTrustHtml</code> bu korumayı açıkça kapatır — adı gereği dikkatle kullanılmalıdır.</dd></div>
+<div><dt>Vue</dt><dd><code>v-html</code> yönergesi ham HTML enjekte eder ve otomatik kaçışı atlar.</dd></div>
+</div>
+<p>Yani framework kullanmak XSS\'i "halletmez"; yalnızca varsayılanı güvenli yapar. Risk, kaçış kapılarının güvenilmeyen veriyle beslendiği az sayıdaki satırda yoğunlaşır — kod incelemelerinde tam olarak bu çağrılar aranır.</p>
+
+<h3>10. mutation XSS ve neden blocklist\'ler çöker</h3>
+<p>Tarayıcı, <code>innerHTML</code> ile verilen HTML\'i ayrıştırırken "düzeltir" ve normalleştirir: eksik etiketleri kapatır, bazı öğeleri taşır, karakter referanslarını çözer. <b>mutation XSS (mXSS)</b>, bir sanitizer\'ın "temiz" gördüğü işaretlemenin, tarayıcı onu DOM\'a yerleştirdikten sonra <i>yeniden ayrıştırmayla</i> tehlikeli hâle gelmesidir. Bu yüzden saf string düzeyinde çalışan filtreler aldanır: temizledikleri metin, tarayıcının gözünde başka bir şeye dönüşür.</p>
+<p>Genel ders: <b>blocklist\'ler çöker.</b> Çok sayıda kodlama katmanı (HTML entity, URL, Unicode), ayrıştırıcı tuhaflıkları ve mutation, "yasaklı kalıpları silme" yaklaşımını sürekli atlatılabilir kılar. Sağlam savunma allowlist tabanlıdır ve HTML üretimini, mXSS\'e karşı da sınanmış bir kütüphaneye (ör. <code>DOMPurify</code>) bırakır. Saldırı yüzeyinin bir alt katmanı — JS motorunun kendi belleği ve JIT\'i — ayrı bir konudur; ona kavramsal olarak [[browser-engine]] modülünde iniyoruz.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: enjekte string nasıl koda dönüşür',
+    html: `<p class="prose">Enjekte edilen bir string neden "çalışan koda" dönüşür? Yol güvenilmeyen girdiden başlar ve bir dizi dönüşümden geçer: string → sink → ayrıştırıcı (parser) → DOM → script bağlamı. Her ok, bir savunmanın zinciri kesebileceği bir noktadır. Aşağıda bu boru hattını ve savunmaların nerede devreye girdiğini izliyoruz.</p>
+<ol class="chain">
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">güvenilmeyen girdi</span><span class="where">source</span><p>URL parametresi, form alanı, saklanmış kayıt ya da <code>postMessage</code> verisi — değerini saldırganın etkilediği bir string. Henüz zararsız; her şey nasıl kullanılacağına bağlı.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sink\'e yazma</span><span class="where">uygulama kodu</span><p>Veri kodlanmadan bir sink\'e konur: <code>el.innerHTML = ...</code>, <code>document.write(...)</code> ya da kaçışsız bir şablon çıktısı. String artık HTML akışının bir parçasıdır.</p></div></li>
+<li class="boundary"><div>savunma noktası · Trusted Types: ham string → sink ataması burada TypeError ile reddedilir</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">HTML ayrıştırıcı</span><span class="where">tarayıcı · fragment parsing</span><p>Tarayıcı string\'i tokenize edip DOM düğümlerine çevirir. Kritik ayrıntı: <code>innerHTML</code> ile eklenen <code>&lt;script&gt;</code> "already started" sayıldığı için <i>çalışmaz</i> — bu yüzden saldırgan <code>&lt;img onerror&gt;</code> / <code>&lt;svg onload&gt;</code> gibi olay işleyicilerine başvurur. <code>document.write</code> açık akışa yazdığında ise script\'ler çalışabilir.</p></div></li>
+<li class="boundary"><div>savunma noktası · CSP: yürütmeden önce script-src denetlenir; nonce/hash eşleşmezse motor reddeder</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">script yürütme bağlamı</span><span class="where">JS motoru</span><p>Olay işleyicisi tetiklenir ya da <code>javascript:</code> URL\'si gezinmede yürütülür. Kod artık sayfanın origin\'inde, <code>document.cookie</code> ve tüm DOM erişimiyle koşar — XSS gerçekleşmiştir.</p></div></li>
+<li class="boundary"><div>hasar sınırı · HttpOnly çerez: <code>document.cookie</code> oturum çerezini göremez, çerez hırsızlığı bu noktada engellenir</div></li>
+</ol>`
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. innerHTML (açık) vs textContent (güvenli)', p: 'Küçük bir yerel HTML dosyası kaydet, tarayıcıda aç. <code>alert(1)</code> yalnızca "kod çalıştı mı?" işaretidir — zararsızdır. İki div\'in farkını gör.',
+        shells: [
+          { label: 'xss-demo.html', copy: "<!doctype html>\n<meta charset=utf-8>\n<div id=bad></div>\n<div id=good></div>\n<script>\n  var data = '<img src=x onerror=alert(1)>';   // alert(1) = zararsiz isaret\n  document.getElementById('bad').innerHTML    = data;  // GUVENSIZ\n  document.getElementById('good').textContent = data;  // GUVENLI\n<\/script>",
+            pre: `<span class="c">&lt;!-- xss-demo.html: innerHTML vs textContent --&gt;</span>
+&lt;div id=bad&gt;&lt;/div&gt;
+&lt;div id=good&gt;&lt;/div&gt;
+<span class="pa">&lt;script&gt;</span>
+  <span class="y">var</span> data = <span class="g">"&lt;img src=x onerror=alert(1)&gt;"</span>;
+  bad.innerHTML    = data;   <span class="c">// GÜVENSİZ → alert(1) çıkar</span>
+  good.textContent = data;   <span class="c">// GÜVENLİ → düz metin</span>
+<span class="pa">&lt;/script&gt;</span>` },
+          { label: 'tarayıcı · beklenen çıktı (makineye göre değişir)', copy: '',
+            pre: `<span class="c">// #bad</span>
+tarayıcı bir <span class="hi">alert kutusu: "1"</span> gösterir   <span class="c">// onerror çalıştı → XSS</span>
+<span class="c">// #good</span>
+ekranda düz yazı: <span class="g">&lt;img src=x onerror=alert(1)&gt;</span>   <span class="c">// çalışmadı → güvenli</span>` }
+        ] },
+      { h3: '2. HTML kodlamayı kendi gözünle gör', p: 'Konsolda bir dizeyi <code>textContent</code> ile yazıp <code>innerHTML</code> ile geri oku: tarayıcının tehlikeli karakterleri nasıl entity\'ye çevirdiğini (kodladığını) görürsün. Zararsız.',
+        shells: [
+          { label: 'konsol · beklenen çıktı (makineye göre değişir)', copy: 'var d=document.createElement("div"); d.textContent="<img src=x onerror=alert(1)>"; console.log(d.innerHTML)',
+            pre: `<span class="c">// textContent ile yaz, innerHTML ile geri oku</span>
+&gt; d.innerHTML
+<span class="g">"&lt;img src=x onerror=alert(1)&gt;"</span>   <span class="c">// &amp; &lt; &gt; kaçışlandı → etiket değil, metin</span>` }
+        ] },
+      { h3: '3. Sıkı (strict) bir CSP nasıl görünür', p: 'Solda nonce tabanlı bir meta-CSP örneği; sağda gerçek bir sitenin CSP başlığını incele. <code>script-src</code> nonce/hash mı kullanıyor yoksa <code>unsafe-inline</code> mı var?',
+        shells: [
+          { label: 'meta (sıkı CSP örneği)', copy: "<meta http-equiv=\"Content-Security-Policy\"\n      content=\"script-src 'nonce-R4nd0m' 'strict-dynamic'; object-src 'none'; base-uri 'none'\">",
+            pre: `<span class="pa">&lt;meta</span> http-equiv=<span class="g">"Content-Security-Policy"</span>
+      content=<span class="g">"script-src 'nonce-R4nd0m' 'strict-dynamic';
+               object-src 'none'; base-uri 'none'"</span><span class="pa">&gt;</span>
+<span class="c">// yalnızca doğru nonce'lu script çalışır; enjekte inline script reddedilir</span>` },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'curl -sI https://web.dev | grep -i content-security-policy',
+            pre: `<span class="c">$</span> curl -sI https://web.dev | grep -i content-security
+content-security-policy: script-src 'nonce-...' 'strict-dynamic'; object-src 'none'; ...
+<span class="c"># (her sitenin politikası farklıdır; 'unsafe-inline' var mı diye bak)</span>` }
+        ] },
+      { h3: '4. DOMPurify ile güvenli temizleme', p: 'HTML kabul etmek zorundaysan elle filtre yazma; test edilmiş bir sanitizer kullan. DOMPurify tehlikeli öznitelikleri söker, güvenli DOM bırakır (kavramsal kullanım).',
+        shells: [
+          { label: 'kavramsal kullanım', copy: 'import DOMPurify from "dompurify";\nel.innerHTML = DOMPurify.sanitize(userHtml);  // onerror, javascript:, tehlikeli etiketler sokulur',
+            pre: `<span class="pa">import</span> DOMPurify <span class="pa">from</span> <span class="g">"dompurify"</span>;
+el.innerHTML = DOMPurify.sanitize(userHtml);   <span class="c">// güvenilir tip üretir</span>` },
+          { label: 'konsol · beklenen çıktı (makineye göre değişir)', copy: '',
+            pre: `&gt; DOMPurify.sanitize(<span class="g">'&lt;img src=x onerror=alert(1)&gt;'</span>)
+<span class="g">'&lt;img src="x"&gt;'</span>   <span class="c">// onerror özniteliği kaldırıldı → zararsız</span>` }
+        ] },
+      { h3: '5. Güvenli laboratuvarda pratik', p: 'Source → sink akışını yalnızca izinli, eğitim amaçlı ortamlarda dene. Google XSS game ve PortSwigger Web Security Academy bu iş için tasarlanmıştır.',
+        shells: [
+          { label: 'tarayıcı · izinli eğitim ortamları', copy: 'https://portswigger.net/web-security/cross-site-scripting',
+            pre: `portswigger.net/web-security/cross-site-scripting   <span class="c"># ücretsiz, resmi laboratuvarlar</span>
+xss-game.appspot.com                               <span class="c"># Google'ın eğitim ortamı</span>` }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'XSS\'in temel kökü nedir?', opts: ['Zayıf parola', 'Güvenilmeyen verinin kod bağlamına kodlanmadan girmesi (veri/kod karışması)', 'Eski tarayıcı'], answer: 'Güvenilmeyen verinin kod bağlamına kodlanmadan girmesi (veri/kod karışması)',
+        ok: 'Doğru. Veriyi veri olarak tutmak çoğu XSS\'i kesmektir.', no: 'İpucu: veri mi, kod mu?' },
+      { q: 'Stored XSS neden reflected\'dan daha tehlikelidir?', opts: ['Daha hızlı', 'Zararlı veri saklanır ve her ziyaretçiye servis edilir; kurban özel bir bağlantıya tıklamak zorunda değildir', 'Şifreli olduğu için'], answer: 'Zararlı veri saklanır ve her ziyaretçiye servis edilir; kurban özel bir bağlantıya tıklamak zorunda değildir',
+        ok: 'Doğru. Etki alanı ve kalıcılığı en yüksek olan türdür.', no: 'İpucu: veri nerede duruyor?' },
+      { q: 'innerHTML ile eklenen düz bir &lt;script&gt; etiketi neden çalışmaz, ama &lt;img onerror&gt; çalışır?', opts: ['Script yavaş olduğu için', 'HTML ayrıştırma kuralı gereği innerHTML ile eklenen <script> çalıştırılmaz; bu yüzden saldırgan olay işleyicilerine (onerror/onload) başvurur', 'Tarayıcı script\'i şifrelediği için'], answer: 'HTML ayrıştırma kuralı gereği innerHTML ile eklenen <script> çalıştırılmaz; bu yüzden saldırgan olay işleyicilerine (onerror/onload) başvurur',
+        ok: 'Doğru. Bu yüzden gerçek DOM XSS yükleri genelde <script> değil, onerror/onload ya da javascript: URL kullanır.', no: 'İpucu: innerHTML HTML\'i ayrıştırır, ama bu yolla eklenen script öğeleri "already started" sayılır.' },
+      { q: 'HttpOnly çerez, XSS başarıldığında ne sağlar?', opts: ['XSS\'i tümüyle önler', 'Oturum çerezinin document.cookie ile (JS\'ten) okunmasını engeller; ama XSS\'in diğer etkilerini durdurmaz', 'Çerezi şifreler'], answer: 'Oturum çerezinin document.cookie ile (JS\'ten) okunmasını engeller; ama XSS\'in diğer etkilerini durdurmaz',
+        ok: 'Doğru. Açığı kapatmaz; en sık hedefi — oturum çerezi hırsızlığını — engelleyen bir katmandır.', no: 'İpucu: HttpOnly sadece document.cookie erişimini keser.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tarayıcı Modül 4', title: 'JS motoru ve render saldırı yüzeyi (kavramsal)', desc: 'JIT, tip karışıklığı, bellek güvenliği ve sandbox\'ın bu katmandaki rolü.' },
+  sources: [
+    { href: 'https://cheatsheetseries.owasp.org/cheatsheets/Cross_Site_Scripting_Prevention_Cheat_Sheet.html', text: 'OWASP — XSS Prevention Cheat Sheet', note: 'bağlama göre çıktı kodlama (birincil)' },
+    { href: 'https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html', text: 'OWASP — DOM-based XSS Prevention', note: 'source → sink' },
+    { href: 'https://owasp.org/www-community/attacks/DOM_Based_XSS', text: 'OWASP — DOM-based XSS', note: 'tür tanımı' },
+    { href: 'https://portswigger.net/web-security/cross-site-scripting', text: 'PortSwigger — Cross-site scripting', note: 'labs + referans' },
+    { href: 'https://developer.mozilla.org/en-US/docs/Web/API/Trusted_Types_API', text: 'MDN — Trusted Types API', note: 'sink koruması' },
+    { href: 'https://developer.mozilla.org/en-US/docs/Web/API/Element/innerHTML', text: 'MDN — Element.innerHTML', note: 'güvenlik notu' },
+    { href: 'https://web.dev/articles/strict-csp', text: 'web.dev — Strict CSP', note: 'nonce / strict-dynamic' },
+    { href: 'https://github.com/cure53/DOMPurify', text: 'DOMPurify (cure53)', note: 'güvenilir HTML sanitizer' }
+  ],
+  pageTitle: 'DOM, XSS ve istemci-tarafı saldırı yüzeyi'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

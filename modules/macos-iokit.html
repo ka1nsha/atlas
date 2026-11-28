@@ -23,8 +23,18 @@
 .ionode.dext b { color: var(--warn); }
 .iopanel { margin-top: 12px; border: 1px solid var(--line); border-radius: var(--r); background: var(--sunk); padding: 10px 12px; font-size: 13px; }
 .iopanel .pk { font-family: var(--f-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); display: block; margin-bottom: 4px; }
+/* derinlemesine: bit/alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 // I/O Registry ağacı — sabit düğümler; her adımda bir alt küme vurgulanır/durumu değişir
@@ -42,8 +52,8 @@ var MODULE = {
   crumbs: 'macos › iokit › modül 14',
   eyebrow: 'Modül 14 · macOS / iOS · Sürücüler',
   titleHTML: '<code>IOKit</code> ve DriverKit: sürücülerin dünyası',
-  lede: 'XNU\'nun sürücü çatısı IOKit, C++ ile yazılır ve tüm aygıtları canlı bir ağaçta (I/O Registry) tutar. Bir aygıt ile ona uyan sürücü nasıl eşleşir, kullanıcı alanı sürücüye nasıl ulaşır ve DriverKit bunu neden daha güvenli kılar — adım adım görelim.',
-  meta: ['~18 dk', 'ön koşul: Mach port, sürücü kavramı', 'bağlam: XNU / IOKit'],
+  lede: 'XNU\'nun sürücü çatısı IOKit, gömülü bir C++ ile yazılır ve tüm aygıtları canlı bir ağaçta (I/O Registry) tutar. Bir aygıt ile ona uyan sürücü nasıl eşleşir, libkern C++ nesne modeli nasıl çalışır, kullanıcı alanı sürücüye nasıl ulaşır (ve bu neden iOS exploit tarihinin en zengin saldırı yüzeyidir) ve DriverKit bunu neden daha güvenli kılar — spec, XNU kaynağı ve macOS deneyleriyle adım adım.',
+  meta: ['~30 dk', 'ön koşul: Mach port + temel C++ nesne modeli', 'bağlam: XNU / IOKit / DriverKit', 'derinlik: Apple + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'Linux sürücüleri çoğunlukla C ile yazılır; IOKit ise gömülü bir C++ (Embedded C++) lehçesi kullanır. Her sürücü ve her aygıt, <code>OSObject</code> soyundan gelen nesnelerdir ve hepsi <strong>I/O Registry</strong> adlı canlı bir ağaçta yaşar. Bu ağaç, o an makineye bağlı donanımın ve onları süren sürücülerin anlık fotoğrafıdır.',
@@ -102,72 +112,162 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: IOKit ve sürücü modeli",
-    html: `<p class="lead">IOKit, XNU'nun sürücü dünyasıdır — ama Linux'un C sürücülerinden çok farklı bir felsefeyle: nesne yönelimli, C++ tabanlı ve çalışma anında keşfedilen bir aygıt ağacı üzerine kurulu. Bu yapı, bir USB aygıtını taktığınızda doğru sürücünün otomatik yüklenmesinden, bir user client'ın iOS exploit zincirlerinde neden sık bir saldırı yüzeyi olduğuna kadar her şeyi açıklar. Bu bölüm Apple'ın IOKit belgelerine ve Jonathan Levin'in OS Internals serisine dayanır.</p>
+    heading: "Derinlemesine: IOKit, libkern ve sürücü modeli",
+    html: `<p class="lead">Lab'daki ağaç ve eşleştirme hikâyenin iskeleti; asıl ayrıntı libkern'in C++ nesne modelinde (OSObject, OSMetaClass, reference counting), matching'in kişilik/skor mekaniğinde, IOService yaşam döngüsünde ve en kritiği — kullanıcı alanının bir user client üzerinden çekirdek C++ koduna ulaştığı o dar sınırda — saklı. Bu bölüm o katmanı Apple'ın IOKit belgelerine, açık XNU kaynağına (<code>iokit/</code>, <code>libkern/</code>) ve Jonathan Levin'in *OS Internals serisine dayanarak açar. XNU'nun genel melez mimarisi için önce [[macos-xnu]]; çekirdeğe giriş kapıları (Mach trap / MIG) için [[macos-kernel-arch]].</p>
 
-<h3>1. IOKit = çekirdekte C++</h3>
-<p>Linux sürücüleri saf C'dir; IOKit ise kernel içinde çalışan kısıtlı bir C++ alt kümesi (Embedded C++) kullanır. Taban sınıf <code>OSObject</code>'tir ve tüm nesneler Libkern runtime'ı üzerinden reference counting (<code>retain</code>/<code>release</code>) ile yönetilir. Exception ve RTTI gibi özellikler, çok iş parçacıklı kernel için uygun olmadığından çıkarılmıştır. Ortak davranış family (IOUSBFamily, IOStorageFamily gibi) sınıflarında toplanır, böylece her sürücü sıfırdan yazılmaz.</p>
+<h3>1. IOKit neden çekirdekte C++ — ve neden <em>kısıtlı</em> bir C++?</h3>
+<p>Linux sürücüleri saf C'dir; IOKit ise kernel içinde çalışan, kasıtlı olarak budanmış bir C++ alt kümesi (Embedded C++) kullanır. Nesne yönelimli model sürücü yazımını kolaylaştırır — ortak davranış taban sınıflarda toplanır, her sürücü sıfırdan yazılmaz — ama tam C++ çok iş parçacıklı bir çekirdek için tehlikelidir. Bu yüzden şu özellikler çıkarılmıştır:</p>
+<div class="deflist">
+<div><dt>exception yok</dt><dd>C++ exception, stack unwinding ve çalışma-zamanı destek tablosu gerektirir; çekirdek içinde deterministik olmayan bu akış kabul edilemez. Hata, dönüş değeriyle (<code>IOReturn</code>) taşınır.</dd></div>
+<div><dt>C++ RTTI yok</dt><dd>Standart <code>dynamic_cast</code>/<code>typeid</code> yerine libkern kendi tür bilgisini (OSMetaClass) kurar — aşağıda.</dd></div>
+<div><dt>çoklu kalıtım (multiple inheritance) yok</dt><dd>Nesne yerleşimi ve vtable karmaşası çekirdekte istenmez; hiyerarşi tek köklü ve tekil kalıtımlıdır.</dd></div>
+<div><dt>template ve C++ standart kütüphanesi yok</dt><dd>Kod şişmesini ve öngörülemeyen tahsisleri önlemek için; kapsayıcılar (container) el yazımı OSDictionary/OSArray sınıflarıdır.</dd></div>
+</div>
 <div class="manpage src-apple"><div class="ref">iokit fundamentals · overview</div><p class="orig">It is based on an object-oriented programming model implemented in a restricted form of C++ that omits features unsuitable for use within a multithreaded kernel.</p><p>Apple'ın kendi ifadesi: çok iş parçacıklı kernel için uygun olmayan C++ özellikleri kasıtlı olarak çıkarılmıştır. Bu yüzden IOKit kodu C++ gibi görünür ama exception kullanmaz, bellek yönetimi elle (reference counting) yapılır.</p></div>
 
-<h3>2. I/O Registry: çalışma anında aygıt ağacı</h3>
-<p>I/O Registry, o anda sistemde var olan donanımı ve sürücü nesnelerini tutan canlı bir ağaçtır. Her düğüm bir <code>IORegistryEntry</code>'dir; kökte platform expert, altında bus'lar (PCI, USB), onların altında aygıtlar ve onlara bağlanan sürücüler bulunur. Bir aygıt takılıp çıktıkça ağaç değişir — bu yüzden "çalışma anında" (dynamic) denir. <code>ioreg</code> komutu bu ağacı gezer.</p>
-<div class="manpage src-apple"><div class="ref">iokit fundamentals · registry</div><p class="orig">The I/O Registry, a database that tracks instantiated objects (such as driver instances) and provides information about them.</p><p>Registry statik bir liste değil, canlı bir veritabanıdır: hangi sürücünün hangi aygıta bağlı olduğunu ve aralarındaki provider/client ilişkisini anlık olarak yansıtır.</p></div>
+<h3>2. libkern C++ runtime: OSObject, OSMetaClass ve reference counting</h3>
+<p>IOKit'in altında <strong>libkern</strong> vardır: çekirdek içinde C++ nesnelerinin doğup ölmesini, tür bilgisini ve referans sayımını yöneten çalışma zamanı. Kök sınıf <code>OSMetaClassBase</code>, pratik taban sınıf ise <code>OSObject</code>'tir; neredeyse tüm IOKit sınıfları (<code>IORegistryEntry</code>, <code>IOService</code>, <code>IOUserClient</code>…) bu soydan gelir.</p>
+<div class="deflist">
+<div><dt>reference counting (<code>retain</code>/<code>release</code>)</dt><dd>Her OSObject bir referans sayacı (retain count) taşır. <code>retain()</code> artırır, <code>release()</code> azaltır; sayaç sıfıra inince <code>free()</code> çağrılır ve nesne serbest bırakılır. Garbage collector yoktur — ömür yönetimi tamamen bu çiftin doğru dengelenmesine bağlıdır.</dd></div>
+<div><dt>OSMetaClass (RTTI yerine)</dt><dd>Her sınıf, <code>OSDeclareDefaultStructors</code> / <code>OSDefineMetaClassAndStructors</code> makrolarıyla kendine bir <strong>metaclass</strong> kaydeder: sınıfın adı, üst sınıfı ve o an yaşayan örnek sayısı burada tutulur. Bu, derleyicinin C++ RTTI'si olmadan çalışma anında tür sorgusu yapmayı mümkün kılar.</dd></div>
+<div><dt><code>OSDynamicCast</code></dt><dd>Güvenli aşağı-dönüşüm (downcast): bir işaretçinin gerçekten beklenen sınıfın (veya alt sınıfının) örneği olup olmadığını metaclass zincirine bakarak kontrol eder; değilse <code>NULL</code> döndürür. Sürücü kodunun her yerinde "bu nesne gerçekten bir IOUSBHostDevice mi?" sorusu böyle yanıtlanır.</dd></div>
+<div><dt>container sınıfları</dt><dd><code>OSDictionary</code>, <code>OSArray</code>, <code>OSSet</code>, <code>OSString</code>, <code>OSSymbol</code>, <code>OSNumber</code>, <code>OSData</code>, <code>OSBoolean</code>: registry özellikleri ve matching dictionary'leri bu nesnelerle temsil edilir. <code>ioreg</code>'de gördüğün özellik ağacı aslında iç içe OSDictionary'lerdir.</dd></div>
+</div>
+<p>Bu yalnızca bir tasarım zarafeti değil, güvenlik araştırmasının kalbidir: bir OSObject'in referans sayımındaki dengesizlik (fazladan <code>release</code>) klasik bir <strong>use-after-free (UAF)</strong> doğurur; nesne hangi kalloc/zone boyutundaysa, saldırgan o boşluğa kontrollü bir nesne yerleştirmeye (heap grooming) çalışır. Ayrıntı: [[offensive-uaf]], [[macos-kalloc]], [[offensive-heap-grooming]].</p>
+<div class="manpage src-code"><div class="ref">libkern/c++ · OSObject.cpp / OSMetaClass.cpp</div><p>OSObject referans sayımını (<code>taggedRetain</code>/<code>taggedRelease</code> üzerinden) ve <code>free()</code> çağrısını yönetir; OSMetaClass her sınıf için ad/üst-sınıf/örnek-sayısı meta bilgisini kaydeder ve <code>OSMetaClassBase::safeMetaCast</code> ile <code>OSDynamicCast</code>'in temelini oluşturur. Sembol ve alan adları XNU sürümüne göre değişebilir; model sabittir: tek köklü hiyerarşi + el yazımı RTTI + elle referans sayımı.</p></div>
 
-<h3>3. Driver matching: doğru sürücüyü bulmak</h3>
-<p>Bir nub (aygıtı temsil eden geçici nesne) kendini duyurduğunda, çekirdek hangi sürücünün ona uyduğunu bir <strong>matching dictionary</strong> ile arar: sürücünün Info.plist'indeki personality (örn. IOProviderClass, vendor/product ID) registry özellikleriyle karşılaştırılır. Birden çok aday varsa <code>probe()</code> çağrılır ve her sürücü bir <strong>score</strong> döndürür; en yüksek skorlu kazanır. Bu, plug-and-play'in temelidir.</p>
-<div class="manpage src-apple"><div class="ref">iokit fundamentals · matching</div><p class="orig">A robust, efficient match-and-load mechanism that scales well to all bus types.</p><p>Aynı match-and-load mekanizması PCI, USB, Thunderbolt — her bus türünde çalışır. Sürücü koduna dokunmadan yeni aygıt desteği, çoğu zaman sadece bir matching dictionary eklemekle gelir.</p></div>
+<h3>3. I/O Registry: IORegistryEntry, planes ve özellikler</h3>
+<p>I/O Registry, o anda sistemde var olan donanımı ve sürücü nesnelerini tutan canlı bir ağaçtır. Her düğüm bir <code>IORegistryEntry</code>'dir; her düğümün bir <strong>özellik tablosu</strong> (property table — bir OSDictionary) vardır. Önemli bir ayrıntı: registry tek bir ağaç değil, birden çok <strong>plane</strong>'in (düzlem) üst üste bindiği bir yapıdır. Aynı nesne farklı plane'lerde farklı ebeveyn/çocuk ilişkisiyle görünebilir:</p>
+<div class="deflist">
+<div><dt>IOService plane</dt><dd>Sürücü/sağlayıcı-istemci ilişkisinin ana düzlemi — "hangi sürücü hangi nub'a bağlı" buradan okunur (<code>ioreg</code>'in varsayılan görünümü).</dd></div>
+<div><dt>IODeviceTree plane</dt><dd>Donanımın fiziksel/firmware topolojisi (boot sırasında Platform Expert'in kurduğu device tree'den gelir).</dd></div>
+<div><dt>IOPower plane</dt><dd>Güç yönetimi bağımlılıkları: bir aygıtın uykuya/uyanmaya hangi sırada gideceği bu düzlemdeki ağaçtan türetilir.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">iokit fundamentals · the i/o registry</div><p>Apple, registry'yi "canlı" (live) nesneleri izleyen dinamik bir veritabanı olarak tanımlar: statik bir liste değil, aygıt takılıp çıktıkça değişen, hangi sürücünün hangi aygıta bağlı olduğunu ve aralarındaki provider/client ilişkisini anlık yansıtan bir yapı. (Apple IOKit Fundamentals'tan paraphrase.)</p></div>
+<div class="manpage src-code"><div class="ref">iokit/Kernel · IORegistryEntry.cpp</div><p>IORegistryEntry düğümleri plane başına ayrı ebeveyn/çocuk listeleri tutar (<code>attachToParent</code>/<code>attachToChild</code>) ve her düğüm bir property table taşır; <code>setProperty</code>/<code>copyProperty</code> bu sözlüğe erişir. <code>ioreg</code> aracı bu yapıyı bir plane seçip gezer.</p></div>
 
-<h3>4. IOService yaşam döngüsü</h3>
+<h3>4. Driver matching: doğru sürücüyü bulmak</h3>
+<p>Bir nub (aygıtı temsil eden geçici nesne) <code>registerService()</code> ile kendini duyurduğunda, çekirdek hangi sürücünün ona uyduğunu bir <strong>matching dictionary</strong> ile arar. Her sürücünün <code>Info.plist</code>'inde bir veya daha fazla <strong>personality</strong> (kişilik) bildirilir (<code>IOKitPersonalities</code> anahtarı altında); eşleştirme üç kademede ilerler:</p>
+<div class="deflist">
+<div><dt>1 · class matching</dt><dd>Personality'deki <code>IOProviderClass</code>, nub'ın sınıfıyla uyuşmalı (ör. "ben IOPCIDevice sağlayıcıları ararım"). Uymazsa aday elenir.</dd></div>
+<div><dt>2 · passive (property) matching</dt><dd>Sözlükteki özellikler (ör. USB için <code>idVendor</code>/<code>idProduct</code>, PCI için vendor/device ID) nub'ın registry özellikleriyle karşılaştırılır. Donanıma özgü seçim burada olur.</dd></div>
+<div><dt>3 · active matching (<code>probe</code>)</dt><dd>Hâlâ birden çok aday varsa her birinin <code>probe()</code> metodu çağrılır; sürücü donanımı yoklar ve bir <strong>score</strong> (uygunluk puanı) döndürür. En yüksek skorlu kazanır, <code>start()</code> edilir; kaybedenler serbest bırakılır.</dd></div>
+</div>
+<p>Pratik sonuç: çoğu zaman yeni bir aygıt desteği, sürücü koduna hiç dokunmadan yalnızca Info.plist'e bir matching dictionary (yeni bir vendor/product ID) eklemekle gelir. Plug-and-play'in ve "doğru sürücünün otomatik yüklenmesinin" mekaniği budur.</p>
+<div class="manpage src-apple"><div class="ref">iokit fundamentals · driver matching</div><p>Apple matching'i, tüm bus türlerine ölçeklenen sağlam ve verimli bir "eşle-ve-yükle" (match-and-load) mekanizması olarak tanımlar. Aynı mantık PCI, USB, Thunderbolt'ta çalışır; sürücü sınıfı, bus-özgü anahtarlar ve probe skoru üç kademeli seçimi oluşturur. (Apple IOKit Fundamentals'tan paraphrase.)</p></div>
+
+<h3>5. IOService yaşam döngüsü ve work loop</h3>
 <p>Sürücüler <code>IOService</code>'ten türer ve matching'i kazanınca belirli bir sırayla hayata geçer. Bu sıra Linux'un <code>probe()</code>/<code>remove()</code> callback'lerine benzer ama daha ayrıntılıdır:</p>
 <div class="deflist">
 <div><dt>init / attach</dt><dd>Nesne kurulur ve provider'ına (üstündeki nub) registry'de bağlanır.</dd></div>
 <div><dt>probe</dt><dd>Sürücü donanımı yoklar ve bir match score döndürür — "bu aygıta ben ne kadar uygunum?".</dd></div>
-<div><dt>start</dt><dd>Kazanan sürücü başlar: kaynakları alır, kendi nub'larını yayınlar (registerService), aygıtı kullanılabilir yapar.</dd></div>
+<div><dt>start</dt><dd>Kazanan sürücü başlar: kaynakları alır, kendi nub'larını yayınlar (<code>registerService</code>), aygıtı kullanılabilir yapar.</dd></div>
 <div><dt>stop / free</dt><dd>Aygıt gidince ters sırada sökülür; free ile reference count sıfırlanınca bellek bırakılır.</dd></div>
 </div>
-<p>Senkronizasyon için IOKit <strong>work loop</strong> ve <code>IOCommandGate</code> kullanır: aygıta erişim tek bir work loop thread'inde seri hale getirilir, böylece interrupt ve istemci çağrıları çakışmaz.</p>
+<p>Eşzamanlılık (concurrency) için IOKit <strong>work loop</strong> ve <code>IOCommandGate</code> kullanır: bir aygıta erişim tek bir work loop thread'inde seri hale getirilir. Interrupt'lar (<code>IOInterruptEventSource</code>), zamanlayıcılar (<code>IOTimerEventSource</code>) ve kullanıcı istemcisinden gelen çağrılar bu kapıdan (gate) geçerek sıraya girer; böylece aynı sürücü durumuna iki thread aynı anda dokunmaz. Bu seri hale getirme, aksi halde ortaya çıkacak yarış koşullarını (race condition) baştan keser — ama gate'i yanlış kullanan sürücüler hâlâ klasik bir çekirdek bug sınıfı üretir.</p>
 
-<h3>5. User client: kullanıcı alanının çekirdeğe açılan kapısı</h3>
-<p>Kullanıcı alanı bir uygulama, bir sürücüyle doğrudan konuşamaz; bunun yerine bir <code>IOUserClient</code> açar ve <code>externalMethod</code> ile sürücüye çağrı yapar (Linux'taki <code>ioctl</code>'in karşılığı). Sürücü, her user client metodu için izin verilen argümanları ve sınırları tanımlar. Bu kapı güvenlik açısından kritiktir: kullanıcı alanından gelen her girdi düşman kabul edilmeli, doğrulanmalıdır. User client metodlarındaki eksik doğrulama, kullanıcı alanından çekirdeğe ulaşan en yaygın saldırı yüzeylerinden biridir (kavramsal — ofansif izleğe bakın).</p>
+<h3>6. Families: ortak davranışın toplandığı katman</h3>
+<p>Her sürücü türü için IOKit bir <strong>family</strong> (aile) sağlar: o sınıfın ortak protokolünü ve taban sınıflarını içeren bir çatı. Sürücü yazarı yalnızca aygıta özgü farkı yazar, gerisini aileden miras alır. Aileler birbirinin üzerine yığılır (bir nub, bir üst ailenin istemcisi + bir alt ailenin sağlayıcısıdır):</p>
+<div class="deflist">
+<div><dt>IOPCIFamily / IOUSBHostFamily</dt><dd>Veri yolu (bus) aileleri: numaralandırma (enumeration), yapılandırma alanı, güç. Üstlerine aygıt sürücüleri oturur.</dd></div>
+<div><dt>IOStorageFamily</dt><dd>Blok aygıtları ve ortam (media) katmanı: <code>IOBlockStorageDriver</code>, <code>IOMedia</code> — diskler ve bölümler.</dd></div>
+<div><dt>IONetworkingFamily</dt><dd>Ağ denetleyicileri: <code>IOEthernetController</code>, <code>IONetworkController</code> — paket kuyruğu ve BSD ağ yığınına köprü.</dd></div>
+<div><dt>IOHIDFamily</dt><dd>İnsan arabirim aygıtları: klavye, fare, trackpad, dokunmatik. Tarihsel olarak yoğun bir user client saldırı yüzeyi.</dd></div>
+<div><dt>IOGraphicsFamily / IOAudioFamily</dt><dd>Ekran/framebuffer ve ses — doğrudan kullanıcı alanıyla yoğun paylaşımlı bellek kullandıkları için güvenlik açısından hassastır.</dd></div>
+</div>
 
-<h3>6. DriverKit: sürücüler kullanıcı alanına taşınıyor</h3>
-<p>Geleneksel sürücüler kernel extension (kext) olarak çekirdeğin içinde çalışır — bir kext çökerse tüm sistem çöker ve kext kod imzalama/güvenlik için ağır bir yüktür. Apple bu yüzden DriverKit'i getirdi: sürücüler artık kullanıcı alanında, izole bir süreç (dext — driver extension) olarak çalışır. Bir dext çökerse çekirdek ayakta kalır. Bu, XPC/IPC üzerinden çekirdekle konuşan, saldırı yüzeyini daralmış bir modeldir.</p>
-<div class="manpage src-apple"><div class="ref">driverkit · overview</div><p class="orig">Develop device drivers that run in user space.</p><p>Tek cümlelik felsefe değişimi: sürücü artık çekirdekte değil, kullanıcı alanında. Linux da benzer bir yönde (UIO, VFIO ile bazı sürücüleri kullanıcı alanına taşıma) ilerliyor, ama DriverKit bunu tüm sürücü sınıfları için varsayılan hedef yapıyor.</p></div>`
+<h3>7. IOUserClient: kullanıcı alanının çekirdeğe açılan kapısı (saldırı yüzeyi)</h3>
+<p>Kullanıcı alanı bir uygulama bir sürücüyle doğrudan konuşamaz; önce <code>IOServiceOpen</code> ile bir <code>IOUserClient</code> örneği açar (çekirdek tarafında bunu sürücünün <code>newUserClient()</code>'i üretir), sonra <code>IOConnectCallMethod</code> ile çağrı yapar. Bu, Linux'taki <code>ioctl</code>'in IOKit karşılığıdır — ama taşıdığı argümanlar daha zengin ve dolayısıyla daha tehlikelidir. Tek bir çağrı şunları taşır:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">selector</span><span class="nm">uint32 metod no</span></div>
+  <div class="bitcell wide"><span class="r">input[]</span><span class="nm">scalar girdiler (uint64 dizisi)</span></div>
+  <div class="bitcell wide sec"><span class="r">inputStruct</span><span class="nm">yapı girdi (opak bayt bloğu + boyut)</span></div>
+  <div class="bitcell wide"><span class="r">output[]</span><span class="nm">scalar çıktılar</span></div>
+  <div class="bitcell wide"><span class="r">outputStruct</span><span class="nm">yapı çıktı + boyut</span></div>
+  <span class="legend">IOConnectCallMethod argümanları. Hepsi kullanıcı alanından gelir ve düşman kabul edilmelidir: selector sınır dışı olabilir, sayımlar/boyutlar tutarsız olabilir, struct bir tamsayı taşmasını tetikleyebilir.</span>
+</div>
+<p>Çekirdekte çağrı <code>IOUserClient::externalMethod(selector, args, ...)</code>'a iner. Modern ve güvenli yol, her metod için beklenen değerleri önceden tanımlayan bir <code>IOExternalMethodDispatch</code> tablosudur: izin verilen <code>checkScalarInputCount</code>, <code>checkStructureInputSize</code>, <code>checkScalarOutputCount</code>, <code>checkStructureOutputSize</code>. Dağıtıcı, kullanıcıdan gelen sayıları bu beklenenlerle karşılaştırıp uymazsa reddeder. Sorun şu ki: tarihsel olarak birçok sürücü bu kontrolleri <em>elle</em> (ya da eksik) yaptı.</p>
+<p>Bu yüzden IOUserClient, iOS/macOS yerel ayrıcalık yükseltme (local privilege escalation, LPE) tarihinin en zengin kaynağıdır: düşük yetkili (hatta sandbox'lı) bir süreçten gelen <em>güvenilmez girdi</em>, doğrudan çekirdek içindeki C++ koduna ulaşır. Kavramsal bug sınıfları (savunma çerçevesinde): sınır-dışı selector, struct boyutunda integer overflow, eksik <code>OSDynamicCast</code> → type confusion, paylaşımlı bellek ofset doğrulama hatası, referans sayımı yarışları. Somut sınıflar ve kamuya açık vaka analizleri: [[offensive-kernel]], [[offensive-primitives]], iOS zincirlerinde IOKit'in yeri: [[offensive-ios-chains]].</p>
+<div class="manpage src-code"><div class="ref">iokit/Kernel · IOUserClient.cpp — externalMethod()</div><p><code>externalMethod()</code> gelen selector'ı bir dispatch tablosunda arar ve argüman sayı/boyutlarını <code>IOExternalMethodDispatch</code>'teki beklenen değerlerle karşılaştırır; MIG tarafı (<code>io_connect_method</code>) scalar ve struct girdileri kullanıcı mesajından çözer. Doğrulama sürücünün sorumluluğundadır — çekirdek yalnızca iskeleti sağlar, iç mantığın güvenliğini değil.</p></div>
+
+<h3>8. IOMemoryDescriptor ve paylaşımlı bellek</h3>
+<p>Sürücüler çoğu zaman ham bellek bloklarıyla çalışır: DMA için fiziksel sayfalara sabitlenmiş (wired) tamponlar ya da kullanıcı alanıyla paylaşılan bölgeler. IOKit bunu <strong>IOMemoryDescriptor</strong> soyutlamasıyla modeller — bir bellek aralığını (sanal/fiziksel, hatta dağınık/scatter-gather) tanımlayan bir nesne.</p>
+<div class="deflist">
+<div><dt>IOBufferMemoryDescriptor</dt><dd>Çekirdekte yeni bir tampon ayırır; sürücünün kendi çalışma belleği ya da paylaşım için kaynak.</dd></div>
+<div><dt>prepare() / complete()</dt><dd>Belleği DMA süresince fiziksel olarak sabitler (wire) ve bitince serbest bırakır — donanım erişimi sırasında sayfanın takas edilmemesini garanti eder.</dd></div>
+<div><dt>IOMemoryMap / createMappingInTask()</dt><dd>Bir bellek tanımını belirli bir task'ın (sürecin) adres uzayına eşler. User client, <code>clientMemoryForType</code> ile sürücünün bir bölgesini doğrudan kullanıcıya haritalayabilir.</dd></div>
+</div>
+<p>Bu da bir saldırı yüzeyidir: paylaşımlı bir eşlemenin boyutu/ofseti doğrulanmazsa, kullanıcı alanı çekirdeğin niyet ettiğinden fazlasını okuyabilir/yazabilir. VM nesneleri, pmap ve eşleme tarafının derinliği için: [[macos-vm]].</p>
+<div class="manpage src-code"><div class="ref">iokit/Kernel · IOMemoryDescriptor.cpp</div><p>IOMemoryDescriptor bir aralığı tanımlar; <code>prepare()</code> sayfaları sabitler, <code>map()</code>/<code>createMappingInTask()</code> onu bir task'a eşleyip bir IOMemoryMap döndürür. Paylaşımlı eşlemelerde boyut ve izinler sürücü tarafından doğru hesaplanmalıdır; aksi halde kullanıcı-çekirdek sınırı aşılır.</p></div>
+
+<h3>9. DriverKit: sürücüler kullanıcı alanına taşınıyor</h3>
+<p>Geleneksel sürücüler <strong>kernel extension (kext)</strong> olarak çekirdeğin içinde çalışır — bir kext çökerse tüm sistem çöker ve kext yüklemek code signing/güvenlik açısından ağır bir risktir. Apple bu yüzden <strong>DriverKit</strong>'i getirdi: sürücüler artık kullanıcı alanında, izole bir süreç — <strong>dext</strong> (driver extension) — olarak çalışır ve bir uygulamanın içinde bir system extension olarak paketlenip dağıtılır.</p>
+<div class="deflist">
+<div><dt>çökme izolasyonu</dt><dd>Bir dext çökerse çekirdek ayakta kalır; sistem onu yeniden başlatabilir. Kernel panic yerine yerel bir sürücü hatası.</dd></div>
+<div><dt>entitlement + onay</dt><dd>Bir dext çalışmak için özel DriverKit entitlement'ları (ör. <code>com.apple.developer.driverkit.*</code>), geçerli bir imza ve çoğu zaman kullanıcı onayı ister. Rastgele kod sürücü olamaz.</dd></div>
+<div><dt>daralmış saldırı yüzeyi</dt><dd>dext çekirdek değil, kum havuzundaki (sandbox) bir süreçtir; çekirdekte kalan yalnızca onu bağlayan ince IOUserClient köprüsüdür. Bir dext bug'ı artık doğrudan ring-0 değildir.</dd></div>
+<div><dt>desteklenen aileler</dt><dd>USBDriverKit, HIDDriverKit, PCIDriverKit, NetworkingDriverKit, SerialDriverKit, AudioDriverKit… Tüm sürücü sınıfları henüz taşınmadı; bazıları hâlâ kext gerektirir.</dd></div>
+</div>
+<p>Apple Silicon'da kext'ler artık varsayılan olarak caydırılır: yüklemek için düşürülmüş güvenlik (reduced security) moduna geçmek ve yeniden başlatmak gerekir — yani DriverKit ileriye dönük hedef, kext ise istisna. IOKit'in sandbox ile ilişkisi ve iOS'taki daha sıkı erişim kontrolü için: [[macos-sandbox]]. Çekirdeğin açılışta IOKit'i nasıl ayağa kaldırdığı için: [[macos-kernel-boot]].</p>
+<div class="manpage src-apple"><div class="ref">developer.apple.com · DriverKit</div><p class="orig">Develop device drivers that run in user space.</p><p>Tek cümlelik felsefe değişimi: sürücü artık çekirdekte değil, kullanıcı alanında. Linux da benzer bir yönde (UIO, VFIO ile bazı sürücüleri kullanıcı alanına taşıma) ilerliyor, ama DriverKit bunu tüm yeni sürücü sınıfları için varsayılan hedef yapıyor.</p></div>
+
+<h3>10. IOKit, sandbox ve iOS sertleştirmesi</h3>
+<p>Bir user client'ın saldırı yüzeyi olması, her sürecin her sürücüye ulaşabildiği anlamına gelmez. macOS/iOS sandbox profilleri hangi IOKit sınıflarının açılabileceğini açıkça kısıtlar: <code>(allow iokit-open (iokit-user-client-class ...))</code> gibi kurallar, bir sürecin yalnızca izin verilen user client sınıflarını açmasına izin verir. iOS'ta çoğu güçlü user client ayrıca entitlement ister. Böylece erişilebilir saldırı yüzeyi, sürücü sayısından çok daha küçük bir alt kümeye iner.</p>
+<p>Üstüne iOS, çekirdek içi veriyi donanımla korur: Apple Silicon'da <strong>PAC</strong> (pointer authentication) fonksiyon işaretçilerini ve dönüş adreslerini imzalar, PPL/SPTM gibi mekanizmalar sayfa tablosu ve kod imzası verisini çekirdeğin geri kalanından bile yalıtır. Sonuç: bir IOKit bug'ı bulmak ile onu çalışır bir exploit'e çevirmek arasındaki mesafe iOS'ta macOS'tan çok daha uzundur. İşaretçi koruması tarafı için [[macos-pac]]; bir çekirdek bug'ının primitive'e ve tam zincire dönüşme adımları (savunma/kavram çerçevesinde) için [[offensive-kernel-exploit]].</p>`
   },
   underHood: {
-    html: '<p class="prose">IOKit tamamen çekirdek içinde C++ nesneleriyle çalışır; kullanıcı alanı yalnızca user client kapısından içeri konuşabilir. Eşleştirme ve başlatma yolu şöyledir:</p>' +
+    html: '<p class="prose">IOKit tamamen çekirdek içinde C++ nesneleriyle çalışır; kullanıcı alanı yalnızca user client kapısından içeri konuşabilir. Bir <code>IOConnectCallMethod</code> çağrısının kullanıcı alanından sürücünün metoduna kadarki tam yolu şöyledir (fonksiyon adları XNU sürümüne göre değişebilir; mantık sabittir):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">registerService()</span><span class="where">IOService</span><p>Bir nub kendini duyurur; çekirdek uygun sürücü kişiliklerini arar (matching).</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">probe() → start(provider)</span><span class="where">IOService</span><p>En yüksek skorlu sürücü seçilir; probe ile doğrulanır, start ile başlatılır ve ağaca istemci olarak eklenir.</p></div></li>' +
-      '<li class="boundary"><div>kullanıcı → çekirdek sınırı · IOUserClient</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/iokit" target="_blank" rel="noopener">IOConnectCallMethod → externalMethod()</a><span class="where">IOUserClient</span><p>Kullanıcı alanının çağrıları buraya iner. Argüman doğrulama hataları en sık görülen çekirdek saldırı yüzeyidir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">IOServiceOpen(service, mach_task_self(), type, &amp;conn)</span><span class="where">kullanıcı alanı · IOKitLib</span><p>Uygulama önce bir bağlantı (user client) açar. Bu çağrı bir Mach mesajına dönüşür ve sürücünün portuna gider.</p></div></li>' +
+      '<li class="boundary"><div>kullanıcı → çekirdek sınırı · Mach MIG (io_service_open_extended)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">IOService::newUserClient()</a><span class="where">iokit/Kernel/IOService.cpp</span><p>Çekirdek, sürücünün bir <code>IOUserClient</code> alt sınıfını üretmesini ister. Burada sandbox/entitlement kontrolü yapılır ve bağlantı için bir port döndürülür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">IOConnectCallMethod(conn, selector, input, inputCnt, inputStruct, ...)</span><span class="where">kullanıcı alanı · IOKitLib</span><p>Asıl çağrı: selector (metod numarası) + scalar girdiler + opak struct girdi. Hepsi kullanıcı alanından gelir.</p></div></li>' +
+      '<li class="boundary"><div>kullanıcı → çekirdek sınırı · MIG (io_connect_method)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/iokit" target="_blank" rel="noopener">IOUserClient::externalMethod(selector, args)</a><span class="where">iokit/Kernel/IOUserClient.cpp</span><p>Selector dispatch tablosunda aranır; <code>IOExternalMethodDispatch</code>\'teki beklenen scalar/struct sayı ve boyutları kullanıcıdan gelenlerle karşılaştırılır. <strong>Doğrulama hatalarının en sık görüldüğü nokta burasıdır.</strong></p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sürücünün metodu (dispatch.function)</span><span class="where">sürücü kodu · ring 0</span><p>Doğrulama geçilirse sürücünün asıl metodu çekirdekte çalışır: donanımı sürer, belleği okur/yazar, sonucu hazırlar.</p></div></li>' +
+      '<li class="boundary"><div>çekirdek → kullanıcı · copyout + eret</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sonuç kullanıcıya döner</span><span class="where">kullanıcı alanı</span><p>Scalar/struct çıktılar ve <code>IOReturn</code> kodu kullanıcı tamponlarına yazılır; <code>IOConnectCallMethod</code> geri döner.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Linux ile fark: Linux sürücüsü C ile yazılır ve <code>/dev</code> aygıt dosyası + <code>ioctl</code> ile erişilir; IOKit ise C++ nesne ağacı + user client kullanır. İkisinde de kullanıcı→çekirdek sınırındaki doğrulama güvenliğin can damarıdır.</p>'
+      '<p class="prose" style="margin-top:14px">Linux ile fark: Linux sürücüsü C ile yazılır ve <code>/dev</code> aygıt dosyası + <code>ioctl</code> ile erişilir; IOKit ise C++ nesne ağacı + user client kullanır. İkisinde de can damarı aynıdır — kullanıcı→çekirdek sınırındaki argüman doğrulaması. Bu sınır neden XNU\'da birden çok kapıya (BSD syscall, Mach trap, MIG, IOKit) ayrılır: [[macos-kernel-arch]]. Mach portlarının hak (right) modeli, user client\'ın dayandığı temeldir: [[macos-mach-ports]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. I/O Registry ağacını gez', p: 'macOS\'ta çalışan aygıt ve sürücü ağacının tamamını listele; sağlayıcı-istemci ilişkisini gör.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'ioreg -l | head -n 40', pre: '<span class="c">$</span> ioreg -l | head\n<span class="c"># +-o Root</span>\n<span class="c">#   +-o IOPlatformExpertDevice</span>\n<span class="c">#     +-o AppleACPIPlatformExpert ...</span>' }] },
-      { h3: '2. Belirli bir sınıfın örneklerini bul', p: 'Bir IOService alt sınıfının tüm canlı örneklerini (ör. ağ denetleyicileri) listele.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'ioreg -c IONetworkController', pre: '<span class="c">$</span> ioreg -c IONetworkController\n<span class="c"># eşleşen sürücü, sağlayıcı zinciri ve özellikleri</span>' }] }
+      { h3: '1. I/O Registry ağacını gez (yalnızca macOS)', p: 'macOS\'ta çalışan aygıt ve sürücü ağacını listele; sağlayıcı-istemci ilişkisini (girinti) gör. ioreg varsayılan olarak IOService plane\'ini gezer.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (temsilî)', copy: 'ioreg -l | head -n 20', pre: '<span class="c">$</span> ioreg -l | head -n 20\n+-o Root  &lt;class IORegistryEntry, ...&gt;\n  +-o <span class="y">IOPlatformExpertDevice</span>  &lt;class IOPlatformExpertDevice, ...&gt;\n    | {\n    |   <span class="g">"IOPlatformUUID"</span> = "XXXXXXXX-...."\n    |   <span class="g">"model"</span> = &lt;"Mac14,2"&gt;\n    | }\n    +-o AppleARMPE  &lt;class AppleARMPE, ...&gt;\n    +-o arm-io  &lt;class IOPlatformDevice, ...&gt;\n<span class="c"># girinti = provider → client; { } içi o düğümün özellik tablosu (OSDictionary)</span>' }] },
+      { h3: '2. Platform kök düğümünü sor (yalnızca macOS)', p: 'Ağacın kökündeki Platform Expert düğümünü ve özelliklerini (model, UUID, seri) doğrudan hedefle.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (temsilî)', copy: 'ioreg -c IOPlatformExpertDevice -d 1', pre: '<span class="c">$</span> ioreg -c IOPlatformExpertDevice -d 1\n+-o IOPlatformExpertDevice  &lt;class IOPlatformExpertDevice&gt;\n  {\n    <span class="g">"model"</span>            = &lt;"Mac14,2"&gt;\n    <span class="g">"manufacturer"</span>     = &lt;"Apple Inc."&gt;\n    <span class="g">"IOPlatformUUID"</span>  = "...."\n  }\n<span class="c"># -c: sınıfa göre filtrele, -d 1: yalnızca bir seviye derinlik</span>' }] },
+      { h3: '3. Belirli bir ailenin canlı örneklerini bul (yalnızca macOS)', p: 'Bir IOService alt sınıfının tüm canlı örneklerini listele — ör. HID (klavye/trackpad) ya da ağ denetleyicileri. Eşleşen sürücüyü ve sağlayıcı zincirini gör.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (temsilî)', copy: 'ioreg -c IOHIDDevice -r', pre: '<span class="c">$</span> ioreg -c IOHIDDevice -r\n+-o AppleHIDKeyboard...  &lt;class IOHIDInterface, registered, matched, active&gt;\n  {\n    <span class="g">"Product"</span> = "Apple Internal Keyboard"\n    <span class="g">"Transport"</span> = "SPI"\n  }\n<span class="c"># "matched, active" → eşleştirme kazanılmış ve sürücü start edilmiş</span>' }] },
+      { h3: '4. Aileyi kullanıcı aracıyla gör: system_profiler (yalnızca macOS)', p: 'ioreg ham ağacı verir; system_profiler aynı veriyi insan-okunur özetler. Ör. USB ağacı (IOUSBHostFamily\'nin kullanıcıya görünen yüzü).',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (temsilî)', copy: 'system_profiler SPUSBDataType', pre: '<span class="c">$</span> system_profiler SPUSBDataType\nUSB:\n    USB 3.1 Bus:\n        Host Controller Driver: AppleT6000USBXHCI\n        <span class="c"># ... bağlı aygıtlar, vendor/product ID, hız</span>\n<span class="c"># Host Controller Driver = o bus nub\'ına matching ile bağlanan sürücü</span>' }] },
+      { h3: '5. Yüklü çekirdek sürücülerini (kext) listele (yalnızca macOS)', p: 'Çekirdeğe yüklenmiş kext\'leri gör. kmutil modern yoldur (macOS 11+); eski sistemlerde kextstat. DriverKit\'e taşınmamış, hâlâ çekirdekte çalışan sürücülerdir.',
+        shells: [{ label: 'terminal · macOS 11+ · beklenen çıktı (temsilî)', copy: 'kmutil showloaded | head', pre: '<span class="c">$</span> kmutil showloaded | head\n  Index Refs Address  Size   Name (Version)\n    1    110 ...      ...    com.apple.kpi.bsd\n   52     3  ...      ...    com.apple.iokit.IOUSBHostFamily\n<span class="c"># çekirdek içindeki aileler ve sürücüler — her biri ring 0\'da</span>' }] },
+      { h3: '6. DriverKit sürücülerini (dext) listele (yalnızca macOS)', p: 'Kullanıcı alanında çalışan system extension\'ları (dext dahil) say. Bu süreçler çekirdekte değil; çökerlerse sistem ayakta kalır.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (temsilî)', copy: 'systemextensionsctl list', pre: '<span class="c">$</span> systemextensionsctl list\n1 extension(s)\n--- com.apple.system_extension.driver_extension\nenabled   active   teamID   bundleID (version)   name   [state]\n  *         *       XXXXXX   com.ornek.usbcam.dext ...    [activated enabled]\n<span class="c"># dext = kullanıcı alanında, sandbox\'lı sürücü (kext değil)</span>' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'IOKit sürücüleri hangi dille yazılır?', opts: ['Saf C', 'Gömülü C++ (Embedded C++)', 'Swift'], answer: 'Gömülü C++ (Embedded C++)',
-        ok: 'Doğru. IOKit, OSObject soyundan gelen sınıflarla gömülü bir C++ lehçesi kullanır — Linux\'un çoğunlukla C olan sürücü modelinden ayrılır.', no: 'İpucu: OSObject, sınıf, kalıtım... hangi dil ailesi?' },
+        ok: 'Doğru. IOKit, OSObject soyundan gelen sınıflarla gömülü bir C++ lehçesi kullanır — exception, C++ RTTI, çoklu kalıtım gibi özellikler çıkarılmıştır. Linux\'un çoğunlukla C olan sürücü modelinden ayrılır.', no: 'İpucu: OSObject, sınıf, kalıtım... hangi dil ailesi?' },
+      { q: 'libkern\'de bir OSObject\'in ömrü nasıl yönetilir?', opts: ['Garbage collector ile', 'retain/release reference counting ile', 'Çekirdek her saniye tarar'], answer: 'retain/release reference counting ile',
+        ok: 'Doğru. retain sayacı artırır, release azaltır; sıfıra inince free çağrılır. Dengesiz bir release klasik bir use-after-free doğurur — IOKit güvenlik araştırmasının sık hedefi.', no: 'İpucu: GC yok; exception de yok. Nesne ömrü elle sayılan bir şeyle yönetilir.' },
       { q: 'Kullanıcı alanı bir IOKit sürücüsüne nasıl ulaşır?', opts: ['Doğrudan bellek erişimiyle', 'Bir user client (IOConnectCallMethod) üzerinden', 'Dosya okuyarak'], answer: 'Bir user client (IOConnectCallMethod) üzerinden',
-        ok: 'Doğru. IOServiceOpen ile user client açılır, IOConnectCallMethod ile çağrı yapılır. Bu sınırdaki doğrulama hataları en kritik çekirdek saldırı yüzeyidir.', no: 'İpucu: çekirdeğe doğrudan dokunulamaz; aradaki ioctl-benzeri kapı nedir?' },
-      { q: 'DriverKit (dext) güvenliği nasıl artırır?', opts: ['Sürücüyü kullanıcı alanına, kum havuzuna taşıyarak', 'Sürücüyü imzalayarak', 'Sürücüyü hızlandırarak'], answer: 'Sürücüyü kullanıcı alanına, kum havuzuna taşıyarak',
-        ok: 'Doğru. dext çekirdek yerine izole bir kullanıcı-alanı sürecinde çalışır; çöküşü çekirdeği düşürmez ve saldırı yüzeyi daralır.', no: 'İpucu: dext çekirdekte mi çalışır, yoksa dışında mı?' }
+        ok: 'Doğru. IOServiceOpen ile user client açılır, IOConnectCallMethod ile selector + scalar/struct argümanlarıyla çağrı yapılır. Bu sınırdaki doğrulama hataları en kritik çekirdek saldırı yüzeyidir.', no: 'İpucu: çekirdeğe doğrudan dokunulamaz; aradaki ioctl-benzeri kapı nedir?' },
+      { q: 'IOUserClient neden iOS/macOS exploit tarihinin en zengin yerel saldırı yüzeyidir?', opts: ['Sürücüler yavaş olduğu için', 'Güvenilmez kullanıcı girdisi (selector, sayım, struct boyutu) doğrudan çekirdek C++ koduna ulaştığı için', 'Dext kullanmadığı için'], answer: 'Güvenilmez kullanıcı girdisi (selector, sayım, struct boyutu) doğrudan çekirdek C++ koduna ulaştığı için',
+        ok: 'Doğru. Düşük yetkili bir süreçten gelen selector/sayım/boyut argümanları, eksik doğrulanırsa type confusion, integer overflow veya OOB erişime dönüşür — doğrudan ring 0\'da.', no: 'İpucu: argümanlar nereden geliyor ve nereye varıyor?' },
+      { q: 'DriverKit (dext) güvenliği nasıl artırır?', opts: ['Sürücüyü kullanıcı alanına, kum havuzuna taşıyarak', 'Sürücüyü hızlandırarak', 'Sürücüyü şifreleyerek'], answer: 'Sürücüyü kullanıcı alanına, kum havuzuna taşıyarak',
+        ok: 'Doğru. dext çekirdek yerine izole bir kullanıcı-alanı sürecinde çalışır; çöküşü çekirdeği düşürmez ve çekirdekte kalan yalnızca ince bir köprüdür — saldırı yüzeyi daralır.', no: 'İpucu: dext çekirdekte mi çalışır, yoksa dışında mı?' }
     ]
   },
-  next: { eyebrow: 'Sıradaki · macOS Modül 15', title: 'Kod imzalama', desc: 'İmza formatı, requirement\'lar ve code directory: bir ikilinin çalışmasına kim izin verir?' },
+  next: { eyebrow: 'Sıradaki · macOS Modül 15', title: 'Kod imzalama', desc: 'İmza formatı, requirement\'lar ve code directory: bir ikilinin (ve bir dext\'in) çalışmasına kim izin verir?' },
   sources: [
-    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — OS Internals Cilt II', note: 'Bölüm 19: I/O Kit' },
-    { href: 'https://developer.apple.com/documentation/iokit', text: 'Apple — IOKit' },
-    { href: 'https://developer.apple.com/documentation/driverkit', text: 'Apple — DriverKit' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'iokit/' }
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'iokit/ + libkern/ (birincil)' },
+    { href: 'https://developer.apple.com/documentation/iokit', text: 'Apple — IOKit', note: 'IOService, IOUserClient API' },
+    { href: 'https://developer.apple.com/documentation/driverkit', text: 'Apple — DriverKit', note: 'dext / kullanıcı-alanı sürücü' },
+    { href: 'https://developer.apple.com/documentation/systemextensions', text: 'Apple — System Extensions', note: 'dext paketleme ve onay' },
+    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — *OS Internals Cilt II', note: 'Bölüm: I/O Kit (paraphrase)' },
+    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'IOKit saldırı yüzeyi (güvenlik görünümü)' }
   ],
   pageTitle: 'IOKit ve DriverKit'
 };

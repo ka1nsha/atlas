@@ -26,8 +26,28 @@
 .lane .item.locked { border-color: var(--warn); color: var(--warn); font-weight: 600; }
 .lane .item.open { border-color: var(--ok); color: var(--ok); font-weight: 600; }
 .lane .item.muted { color: var(--muted); }
+/* derinlemesine: anahtar yetkileri / blob bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* derinlemesine: TEE ↔ StrongBox karşılaştırma (macos-sep .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -36,7 +56,7 @@ var MODULE = {
   eyebrow: 'Modül 17 · Android · Kimlik doğrulama ve şifreleme',
   titleHTML: 'Parolanın <code>anahtara</code> dönüşmesi',
   lede: 'Telefonun kilidini açtığın parola, aslında /data bölümünün şifresini çözen anahtarı serbest bırakır. Ama bu anahtar hiçbir zaman Android\'in göreceği yerde durmaz: parola doğrulama ve anahtar açma işi güvenli dünyada (TEE) yapılır. Bu modül, bir parola girişinin veriyi nasıl eriştirdiğini adım adım izler.',
-  meta: ['~16 dk', 'ön koşul: TrustZone/TEE', 'bağlam: Android şifreleme'],
+  meta: ['~30 dk', 'ön koşul: TrustZone/TEE', 'bağlam: Android şifreleme', 'derinlik: AOSP belgeleri + developer.android.com + deney'],
   intuition: {
     paras: [
       'Bir telefon kaybolduğunda tek savunma, diskin şifreli olmasıdır. Ama şifre bir anahtar ister ve o anahtar bir yerde durmalıdır. Çözüm: anahtarı kullanıcının parolasına ve cihazın donanım köküne bağlamak. Parola bilinmeden ve o cihazda olunmadan anahtar türetilemez (key derivation).',
@@ -119,56 +139,118 @@ var MODULE = {
   },
   deepDive: {
     heading: 'Derinlemesine: anahtarlar nerede, veri nasıl korunur?',
-    html: `<p class="lead">Android'in şifreleme güvenliği tek bir ilkeye dayanır: hassas sır (anahtar, parola doğrulaması) normal dünyadan — yani Android'in, uygulamaların ve hatta çekirdeğin görebildiği yerden — uzak tutulur. Bu bölüm Keystore, Gatekeeper ve file-based encryption'ın bu ilkeyi nasıl uyguladığını AOSP belgelerine dayanarak açar.</p>
+    html: `<p class="lead">Android'in şifreleme güvenliği tek bir ilkeye dayanır: hassas sır (anahtar, parola doğrulaması) normal dünyadan — yani Android'in, uygulamaların ve hatta Linux çekirdeğinin görebildiği yerden — uzak tutulur. Bu bölüm, bir uygulama anahtarının <code>keystore2</code> + KeyMint ile nasıl korunduğundan başlayıp, kilit ekranı parolasının Gatekeeper'da nasıl doğrulandığına ve /data'nın dosya-başına (FBE) nasıl şifrelendiğine kadar iner. Kaynak: AOSP güvenlik belgeleri (<code>source.android.com/docs/security</code>), <code>developer.android.com</code> ve — işaretlendiği yerde — Levin'in <em>Android Internals</em>'ından paraphrase.</p>
 
-<h3>1. Hardware-backed Keystore: anahtarı kullan ama görme</h3>
-<p>Keystore, uygulamaların kriptografik anahtarlar üretip kullanmasını sağlar; ama asıl numara, anahtarın uygulamanın (hatta Android'in) eline hiç geçmemesidir. Anahtar, TEE veya StrongBox içinde üretilir ve orada kalır. Uygulamaya verilen şey bir <strong>keyblob</strong>'tur: anahtarın yalnızca o güvenli donanımın çözebileceği şifreli bir sarmalı.</p>
-<div class="manpage src-aosp"><div class="ref">keystore · key blobs</div><p class="orig">encrypted so Keystore can store them but not use or reveal them.</p><p>Yani Keystore keyblob'u saklar ama içindeki ham anahtarı ne kullanabilir ne de açığa çıkarabilir. Gerçek kriptografik işlem (imzalama, şifreleme) için keyblob güvenli donanıma gönderilir; iş orada yapılır, sonuç geri döner. Uygulama "bununla imzala" der, anahtarı asla görmez.</p></div>
-<div class="manpage src-aosp"><div class="ref">keystore · trusted boundary</div><p class="orig">HAL implementations don't perform any sensitive operations in user space, or even in kernel space.</p><p>Hassas işlemler user space'te — hatta kernel space'te — yapılmaz; tamamı güvenli dünyaya devredilir. Bu, Android çekirdeği tamamen ele geçirilse bile saldırganın ham anahtarları çıkaramaması demektir: güven sınırı çekirdeğin de üstündedir.</p></div>
-<h4>Key attestation</h4>
-<p>Bir anahtarın gerçekten güvenli donanımda üretildiğini uzaktan kanıtlamak gerekir (örn. banka uygulaması). Key attestation bunu yapar:</p>
-<div class="manpage src-aosp"><div class="ref">keystore · attestation</div><p class="orig">provides public key certificates that contain a detailed description of the key</p><p>Donanım, anahtarı ve özelliklerini (nerede üretildi, dışa çıkarılabilir mi, hangi koşullarda kullanılabilir) tanımlayan, üretici köküne zincirlenmiş bir sertifika verir. Sunucu bu zinciri doğrulayınca anahtarın StrongBox/TEE'de olduğundan emin olur. StrongBox ise ayrı bir güvenlik yongasıdır: AOSP onu "device-unique attestation in StrongBox" olarak ayrı bir yetenek sayar.</p></div>
+<h3>1. keystore2 ve KeyMint: anahtarı kullan ama görme</h3>
+<p>Android Keystore, uygulamaların kriptografik anahtar üretip kullanmasını sağlar; asıl numara, anahtarın uygulamanın (hatta Android sistem süreçlerinin) eline <em>hiç</em> geçmemesidir. Mimari iki parçadan oluşur. Normal dünyada <strong>keystore2</strong> çalışır: Android 12'den beri Rust ile yazılmış, Binder/AIDL üzerinden hizmet veren sistem servisi (eski C++ <code>keystore</code> daemon'unun yerini aldı). keystore2 anahtarları saklar ve erişim denetimi yapar ama kriptografiyi kendisi <em>yapmaz</em>. Gerçek işlem güvenli dünyadaki <strong>KeyMint</strong> (eski adıyla Keymaster) HAL'ına devredilir; bu HAL TEE (TrustZone) içinde ya da StrongBox yongasında koşar.</p>
+<div class="manpage src-aosp"><div class="ref">keystore · trusted boundary</div><p class="orig">HAL implementations don't perform any sensitive operations in user space, or even in kernel space.</p><p>Hassas işlemler user space'te — hatta kernel space'te — yapılmaz; tamamı güvenli dünyaya devredilir. Bu, Android çekirdeği tamamen ele geçirilse bile saldırganın ham anahtarları çıkaramaması demektir: güven sınırı Linux çekirdeğinin de üstündedir. keystore2 yalnızca sarmalı anahtarı taşır, içini açamaz. Uygulamanın gördüğü API ise <code>AndroidKeyStore</code> sağlayıcısıdır (bkz. [[android-trustzone]]).</p></div>
+<p>Uygulama "bununla imzala/şifre çöz" der; istek keystore2 → KeyMint HAL → (SMC ile) güvenli dünya hattından geçer, iş orada yapılır, yalnızca <em>sonuç</em> geri döner. Bu, Apple tarafındaki "ana çekirdek SEP'e rica eder, anahtarı görmez" modelinin Android karşılığıdır: [[macos-sep]].</p>
 
-<h3>2. Gatekeeper: parolayı doğrula, kaba kuvveti yavaşlat</h3>
-<p>Parola/PIN doğrulaması Android'de olsaydı, cihazı ele geçiren biri belleği okuyup sınırsız deneme yapabilirdi. Bunun yerine Gatekeeper, doğrulamayı güvenli dünyada (TEE) yapar ve iki şeyi garanti eder: (1) ham parola doğrulayıcısı güvenli dünyadan çıkmaz; (2) yanlış denemelere <strong>throttling</strong> (artan gecikme) uygular. Birkaç yanlış denemeden sonra her deneme saniyelerce — sonra dakikalarca — bekletilir, böylece 6 haneli bir PIN bile kaba kuvvetle pratikte kırılamaz. Deneme sayacının kendisi, saldırganın sıfırlayamaması için güvenli donanımda (bazı cihazlarda ayrı Weaver yongasında) tutulur.</p>
+<h3>2. Key blob: donanıma bağlı sarmalanmış anahtar</h3>
+<p>Peki KeyMint ürettiği anahtarı nerede tutar? Güvenli donanımın kalıcı depolaması çoğu cihazda kısıtlıdır; bu yüzden anahtar, güvenli dünyaya özgü, dışa çıkarılamaz bir <strong>donanım-bağlı anahtarla</strong> şifrelenip (wrap) bir <strong>key blob</strong> olarak normal dünyaya verilir ve dosya sisteminde (tipik olarak <code>/data/misc/keystore</code>) keystore2'nin veritabanında saklanır. Blob'u yalnızca onu üreten güvenli donanım çözebilir; AP (application processor) ham anahtarı asla görmez.</p>
+<div class="manpage src-aosp"><div class="ref">keystore · key blobs</div><p class="orig">encrypted so Keystore can store them but not use or reveal them.</p><p>Yani keystore2 blob'u saklar ama içindeki ham anahtarı ne kullanabilir ne de açığa çıkarabilir. Her işlemde blob güvenli donanıma gönderilir, orada açılır (unwrap), iş yapılır, ham anahtar işlem bitince güvenli dünya belleğinden silinir. Dosya sistemine düşen şey hep şifreli sarmaldır.</p></div>
+<p>Bir keyblob yalnızca ham anahtar baytlarını taşımaz; içinde anahtarın <em>yetki listesi</em> (aşağıda) de donanım-bağlı olarak mühürlüdür. Böylece saldırgan blob'u kopyalasa bile ne içindeki anahtarı okuyabilir ne de izin verilenin dışında bir amaçla kullandırabilir.</p>
 
-<h3>3. File-based encryption (FBE): tek anahtar değil, çok anahtar</h3>
-<p>Eski tam disk şifrelemesi (full-disk encryption) tüm /data'yı tek anahtarla şifreliyordu; bu, "her şey ya kilitli ya açık" demekti ve Direct Boot gibi özellikleri imkânsız kılıyordu. FBE farklıdır:</p>
-<div class="manpage src-aosp"><div class="ref">fbe · per-file keys</div><p class="orig">File-based encryption allows different files to be encrypted with different keys that can be unlocked independently.</p><p>Farklı dosyalar farklı anahtarlarla şifrelenir ve bu anahtarlar birbirinden bağımsız açılabilir. Böylece cihaz, bazı verileri (telefon, alarm) kilit açılmadan kullanılabilir tutarken en hassas verileri parolaya kilitli tutabilir.</p></div>
+<h3>3. Anahtar yetkileri (authorizations / tags): amaç, auth-bound, geri-alma</h3>
+<p>KeyMint'te her anahtar bir <strong>yetki listesiyle (authorization list)</strong> doğar: anahtarın ne için, nasıl ve hangi koşulda kullanılabileceğini belirleyen, donanımca zorlanan etiketler (tags). Bu, "anahtar sızmasa bile yanlış kullanılmasın" katmanıdır. Uygulama bunları Android API'sinde <code>KeyGenParameterSpec</code> ile kurar; KeyMint bu kısıtları güvenli dünyada denetler.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">Tag::PURPOSE</span><span class="nm">SIGN / DECRYPT …</span></div>
+  <div class="bitcell"><span class="r">ALGORITHM</span><span class="nm">EC / RSA / AES</span></div>
+  <div class="bitcell"><span class="r">DIGEST · PADDING</span><span class="nm">izinli şema</span></div>
+  <div class="bitcell"><span class="r">USER_AUTH</span><span class="nm">auth-bound</span></div>
+  <div class="bitcell"><span class="r">ORIGIN</span><span class="nm">GENERATED (içeride üretildi)</span></div>
+  <div class="bitcell wide sec"><span class="r">OS_VERSION · PATCHLEVEL</span><span class="nm">geri-alma (rollback) koruması</span></div>
+  <span class="legend">Yetkiler blob'a donanım-bağlı mühürlenir. Anahtar yalnızca PURPOSE'una uygun işlemde, izinli digest/padding ile ve (auth-bound ise) geçerli kullanıcı doğrulamasıyla kullanılabilir.</span>
+</div>
+<div class="deflist">
+<div><dt>purpose</dt><dd>Anahtar yalnızca atandığı amaçla kullanılır: imzalama için üretilen anahtarla şifre çözülemez. Yanlış-amaç kullanımını güvenli donanım reddeder.</dd></div>
+<div><dt>auth-bound (user authentication required)</dt><dd><code>setUserAuthenticationRequired(true)</code> ile işaretlenen anahtar, ancak kullanıcı yakın zamanda kimlik doğruladıysa (PIN/parmak izi) kullanılabilir. Doğrulama kanıtı bir <strong>HardwareAuthToken (HAT)</strong>'tır (bkz. §6).</dd></div>
+<div><dt>rollback koruması</dt><dd>Anahtara üretildiği andaki OS sürümü/yama seviyesi (<code>OS_VERSION</code>, <code>OS_PATCHLEVEL</code>) mühürlenir; cihaz eski, zafiyetli bir sürüme düşürülürse anahtar kullanılamaz hale gelir. Saldırganın "önce downgrade et, sonra kır" yolunu kapatır.</dd></div>
+<div><dt>origin</dt><dd>Anahtarın güvenli donanımda mı üretildiği (<code>GENERATED</code>) yoksa dışarıdan mı alındığı (<code>IMPORTED</code>) kaydedilir — attestation bunu da raporlar.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">developer.android.com · KeyGenParameterSpec</div><p>Geliştirici belgeleri, bir anahtarın izin verilen amaç, blok modu, digest ve padding'lerinin üretim anında kilitlendiğini vurgular; sonradan farklı bir işlemle kullanılamaz. <code>setUserAuthenticationRequired</code> ve <code>setUserAuthenticationParameters</code> ise anahtarı bir kilit-açma/biyometri olayına bağlar. — Bu, sırrın kendisini değil, <em>kullanımını</em> sınırlayan savunma katmanıdır.</p></div>
+
+<h3>4. StrongBox: ayrı güvenlik elemanı (secure element)</h3>
+<p>Anahtar TEE'de mi yoksa daha da sağlam bir yerde mi duruyor? KeyMint'in iki güvenlik seviyesi vardır: <code>TRUSTED_ENVIRONMENT</code> (TEE, ana SoC içindeki secure world) ve <code>STRONGBOX</code>. <strong>StrongBox</strong>, Android 9'dan (API 28) beri desteklenen, ana işlemciden fiziksel olarak ayrı, kurcalamaya-dirençli (tamper-resistant) bir güvenlik yongasıdır — kendi CPU'su, kendi güvenli deposu ve donanım rastgele sayı üreteci vardır (Pixel'de Titan M). Uygulama <code>setIsStrongBoxBacked(true)</code> ile anahtarını buraya koymak ister.</p>
+<div class="duo">
+  <div class="col"><h5>TEE / TrustZone (TRUSTED_ENVIRONMENT)</h5><ul>
+    <li>Ana SoC içinde "secure world" (aynı silikon)</li>
+    <li>SMC ile normal dünyadan ayrılır</li>
+    <li>Hızlı; RSA/EC işlemleri performanslı</li>
+    <li>Fiziksel/yan-kanal yüzeyi AP ile paylaşımlı</li>
+  </ul></div>
+  <div class="col mach"><h5>StrongBox (secure element)</h5><ul>
+    <li>Fiziksel olarak ayrı yonga (ör. Titan M)</li>
+    <li>Kendi CPU'su, güvenli deposu, donanım RNG'si</li>
+    <li>Kurcalamaya ve yan-kanala dirençli</li>
+    <li>Daha yavaş; kısıtlı algoritma kümesi</li>
+  </ul></div>
+</div>
+<p class="duo-link">ikisi de amaç olarak "anahtarı AP'den ayır" der; fark, ayrımın aynı silikonda mı yoksa ayrı yongada mı olduğudur</p>
+<p>Bu ayrım, Apple'ın <strong>Secure Enclave</strong>'i (ayrı fiziksel işlemci) ile aynı felsefeyi paylaşır — StrongBox, Android dünyasındaki en yakın karşılıktır: [[macos-sep]]. TEE ↔ StrongBox farkının donanım tarafı [[android-trustzone]] modülünde ayrıntılıdır; en kritik sayaç/kök sırların ayrı yongaya konması oradaki "discrete secure element" tartışmasının aynısıdır.</p>
+
+<h3>5. Key attestation: donanım kökünü uzaktan kanıtlamak</h3>
+<p>Bir sunucu (örn. banka), karşısındaki anahtarın gerçekten güvenli donanımda üretildiğini — yazılımda taklit edilmediğini — nasıl bilir? <strong>Key attestation</strong> bunu yapar: KeyMint, anahtarı ve yetkilerini tanımlayan, üretici/Google köküne zincirlenmiş bir X.509 sertifika zinciri verir.</p>
+<div class="manpage src-aosp"><div class="ref">keystore · attestation</div><p class="orig">provides public key certificates that contain a detailed description of the key</p><p>Donanım, anahtarı ve özelliklerini (nerede üretildi, dışa çıkarılabilir mi, auth-bound mı, hangi güvenlik seviyesinde) betimleyen bir sertifika üretir. İmzalayan attestation anahtarı fabrikada sağlanır ve güvenilir bir köke zincirlenir; sunucu bu zinciri doğrulayınca anahtarın TEE/StrongBox'ta olduğundan emin olur. Zincir ayrıca Verified Boot durumunu da taşıyabilir.</p></div>
+<p>Attestation sertifikasındaki uzantı, §3'teki yetki listesini ve cihazın önyükleme bütünlüğünü taşır; doğrulama tarafının ayrıntısı ayrı bir modüldedir: [[android-attestation]]. (Not: attestation anahtarlarının sağlanma yöntemi cihaz nesline göre değişir — eski cihazlarda fabrika-gömülü, yenilerde uzaktan anahtar sağlama/RKP; tam ayrıntı cihaza bağlıdır.)</p>
+
+<h3>6. Gatekeeper, HardwareAuthToken ve Weaver</h3>
+<p>Kilit ekranı parolası/PIN'i nerede doğrulanır? Android'de olsaydı, cihazı ele geçiren biri belleği okuyup sınırsız deneme yapardı. Bunun yerine <strong>Gatekeeper</strong>, doğrulamayı güvenli dünyada (TEE) yapar. Kayıt (enroll) sırasında paroladan donanım-bağlı bir HMAC ile bir <em>doğrulayıcı (verifier)</em> üretir; doğrulama (verify) sırasında girilen parolayı bununla karşılaştırır. İki garanti: (1) ham parola doğrulayıcısı güvenli dünyadan çıkmaz; (2) yanlış denemelere <strong>throttling</strong> (artan gecikme) uygular — birkaç denemeden sonra her biri saniyelerce, sonra dakikalarca bekletilir, böylece 6 haneli PIN bile pratikte kaba kuvvetle kırılamaz.</p>
+<div class="manpage src-aosp"><div class="ref">authentication · Gatekeeper</div><p class="orig">The Gatekeeper subsystem performs device pattern/password authentication in a Trusted Execution Environment (TEE).</p><p>Gatekeeper, desen/parola doğrulamasını TEE içinde yürütür ve donanım destekli bir gizli anahtarla HMAC üreterek parolayı doğrular. Başarılı doğrulamada, auth-bound anahtarların kullanımına izin veren imzalı bir jeton (HardwareAuthToken) üretir.</p></div>
+<p>Gatekeeper ile KeyMint arasındaki köprü <strong>HardwareAuthToken (HAT)</strong>'tır: başarılı doğrulamada Gatekeeper, iki bileşenin paylaştığı bir HMAC anahtarıyla imzalanmış bir jeton üretir. Auth-bound bir anahtar (§3) kullanılmak istendiğinde KeyMint, gelen HAT'ın imzasını ve tazeliğini (timestamp) doğrular; geçerliyse işlemi yapar. Böylece "kullanıcı gerçekten az önce doğruladı mı?" sorusu, normal dünyaya güvenmeden güvenli dünyada yanıtlanır.</p>
+<p><strong>Weaver</strong>, bazı cihazlarda (ör. Pixel) Gatekeeper'ın donanım kökünü güçlendirir: deneme sayacını ve bir sırrı StrongBox benzeri ayrı, kurcalamaya-dirençli bir elemanda tutar. Amaç daha iyi entropi ve anti-replay'dir — saldırgan deneme sayacını eski bir duruma "geri oynatarak" sıfırlayamaz. Modern Android bu yapıyı bir <strong>synthetic password (SP)</strong> ara katmanıyla kullanır: parola doğrudan dosya anahtarını açmaz; önce Gatekeeper/Weaver üzerinden SP'ye, SP de donanım köküyle gerçek anahtarlara bağlanır. Faydası: kullanıcı parolasını değiştirince tüm /data'nın yeniden şifrelenmesi gerekmez, yalnızca SP'nin sarmalı yenilenir. (Not: Weaver'ın yuva/anahtar/değer protokolünün tam ayrıntısı cihaza özgüdür ve AOSP'de üst düzey belgelenir.)</p>
+
+<h3>7. File-Based Encryption (FBE): tek anahtar değil, çok anahtar</h3>
+<p>Eski tam disk şifrelemesi (full-disk encryption, FDE) tüm /data'yı tek anahtarla şifreliyordu; "her şey ya kilitli ya açık" demekti ve Direct Boot gibi özellikleri imkânsız kılıyordu. FBE, Linux çekirdeğinin <strong>fscrypt</strong> özelliğini (ext4/f2fs) kullanır ve farklı dosyaları farklı, bağımsız açılabilen anahtarlarla şifreler.</p>
+<div class="manpage src-aosp"><div class="ref">fbe · per-file keys</div><p class="orig">File-based encryption allows different files to be encrypted with different keys that can be unlocked independently.</p><p>Farklı dosyalar farklı anahtarlarla şifrelenir ve bu anahtarlar birbirinden bağımsız açılabilir. İçerik için varsayılan AES-256-XTS, dosya adları için AES-256-CTS kullanılır (<code>ro.crypto.volume.filenames_mode</code>). Böylece cihaz bazı verileri (telefon, alarm) kilit açılmadan kullanılabilir tutarken en hassas verileri parolaya kilitli tutabilir.</p></div>
 <h4>İki şifreleme sınıfı: CE vs DE</h4>
 <div class="deflist">
-<div><dt>Credential Encrypted (CE)</dt><dd>Varsayılan konum. Yalnızca kullanıcı cihazı en az bir kez kilit açtıktan sonra erişilebilir — en hassas veri buradadır (mesajlar, fotoğraflar, uygulama verisi).</dd></div>
-<div><dt>Device Encrypted (DE)</dt><dd>Direct Boot sırasında, kullanıcı kilit açmadan önce erişilebilir. Alarm, erişilebilirlik hizmetleri, gelen çağrı gibi temel işlevler buraya yazar.</dd></div>
+<div><dt>Credential Encrypted (CE)</dt><dd>Varsayılan konum (<code>/data/user/&lt;id&gt;</code>). Yalnızca kullanıcı cihazı en az bir kez kilit açtıktan sonra erişilebilir; anahtarı kullanıcı kimliğine (parola → Gatekeeper/SP → donanım) bağlıdır. En hassas veri buradadır (mesaj, foto, uygulama verisi).</dd></div>
+<div><dt>Device Encrypted (DE)</dt><dd>Direct Boot konumu (<code>/data/user_de/&lt;id&gt;</code>). Kullanıcı kilit açmadan, açılıştan hemen sonra erişilebilir; anahtarı cihaza bağlıdır (parolaya değil). Alarm, erişilebilirlik, gelen çağrı gibi temel işlevler buraya yazar.</dd></div>
 </div>
-<div class="manpage src-aosp"><div class="ref">fbe · credential encrypted</div><p class="orig">Credential Encrypted (CE) storage, which is the default storage location and only available after the user has unlocked the device.</p><p>CE deposu varsayılandır ve ancak kullanıcı kilidi açtıktan sonra erişilir olur. Bu yüzden telefonu yeniden başlattığında ilk kilit açışından önce bazı uygulamalar "veriniz henüz hazır değil" davranışı gösterir: CE anahtarları henüz türetilmemiştir. İlk kilit açış, CE sınıf anahtarını parolaya bağlar.</p></div>
+<div class="manpage src-aosp"><div class="ref">fbe · credential encrypted</div><p class="orig">Credential Encrypted (CE) storage, which is the default storage location and only available after the user has unlocked the device.</p><p>CE deposu varsayılandır ve ancak kullanıcı kilidi açtıktan sonra erişilir olur. Bu yüzden telefonu yeniden başlattığında ilk kilit açıştan önce bazı uygulamalar "veriniz henüz hazır değil" davranışı gösterir: CE anahtarı henüz türetilmemiştir. Bu ayrım, Apple'ın "Complete / After First Unlock" sınıflarıyla birebir aynı fikirdir: [[macos-dataprotection]].</p></div>
 
-<h3>4. Metadata encryption: boşluğu kapatmak</h3>
-<p>FBE dosya içeriklerini ve adlarını şifreler, ama dizin yapısı, dosya boyutları, varlık/yokluk gibi metadata'nın bir kısmı kilit açılmadan görünür olabilir. Metadata encryption bu boşluğu kapatır:</p>
-<div class="manpage src-aosp"><div class="ref">fbe · metadata encryption</div><p class="orig">these directories aren't truly unencrypted but rather are protected by the metadata encryption key</p><p>Görünüşte "şifresiz" olan bu dizinler aslında ayrı bir metadata encryption key ile korunur; bu anahtar donanım köküne bağlıdır ve açılışta kullanılabilir. Böylece disk fiziksel olarak sökülse bile dosya sistemi yapısı okunamaz. FBE (içerik, kullanıcıya bağlı) + metadata encryption (yapı, cihaza bağlı) birlikte tam kapsama verir.</p></div>
+<h3>8. Metadata encryption (dm-default-key): FBE'nin kapatamadığı boşluk</h3>
+<p>FBE dosya <em>içeriklerini</em> ve <em>adlarını</em> şifreler; ama dizin yapısı, dosya boyutları, zaman damgaları ve dosyaların varlık/yokluğu gibi bazı metadata, CE anahtarları açılmadan önce de görünür olabilir. Bu boşluğu <strong>metadata encryption</strong> kapatır: <code>dm-default-key</code> adlı device-mapper hedefi, FBE'nin şifrelemediği <em>her şeyi</em> alt katmanda şifreler. Anahtarı donanım köküne (Keymaster/KeyMint, Verified Boot) bağlıdır ve açılışta kullanılabilir — yani cihaza bağlıdır, kullanıcıya değil.</p>
+<div class="manpage src-aosp"><div class="ref">fbe · metadata encryption</div><p class="orig">these directories aren't truly unencrypted but rather are protected by the metadata encryption key</p><p>Görünüşte "şifresiz" olan bu dizinler aslında ayrı bir metadata encryption key ile korunur; bu anahtar donanım köküne bağlıdır ve açılışta kullanılabilir. Böylece disk fiziksel olarak sökülse bile dosya sistemi yapısı okunamaz. İş bölümü nettir: FBE içeriği (kullanıcıya bağlı), metadata encryption yapıyı (cihaza bağlı) korur; ikisi birlikte /data'yı tam kapsar.</p></div>
+<p>Bu katman, bölümlerin (partition) nasıl düzenlendiği ve <code>/data</code>'nın nasıl bağlandığıyla iç içedir: [[android-partitions]]. Metadata encryption'ın anahtarı Verified Boot durumuna bağlandığından, açılış zinciriyle de ilişkilidir: [[android-boot]].</p>
 
-<h3>5. Zincirin özü: bildiğin + sahip olduğun</h3>
-<p>Tüm sistem tek bir denklemde toplanır: şifre çözme anahtarı, <strong>kullanıcının bildiği</strong> (parola/PIN) ile <strong>cihazın sahip olduğu</strong> (donanım kök anahtarı, dışa çıkarılamaz) birleşiminden türetilir. İkisinden biri eksikse anahtar üretilemez — ne parolasız başka bir cihazda, ne de doğru cihazda parolasız. Modern Android'de bu türetme "synthetic password" denen bir ara katmanla yapılır: parola doğrudan anahtarı açmaz, önce Gatekeeper token'ına, o da donanım köküyle gerçek anahtara bağlanır; böylece kullanıcı parolasını değiştirdiğinde tüm dosyaların yeniden şifrelenmesi gerekmez. TrustZone modülündeki iki-dünya sınırı, burada tüm veri gizliliğinin dayandığı temeldir.</p>`
+<h3>9. Adiantum: AES donanımı olmayan cihazlar için</h3>
+<p>FBE ve metadata encryption, hız için donanımsal AES hızlandırmasına güvenir. Peki çok düşük maliyetli cihazlarda (eski ARM, AES komut seti yok) ne olur? AES'i yazılımda koşmak çok yavaş olurdu ve şifreleme kapatılırsa veri açıkta kalır. Google'ın çözümü <strong>Adiantum</strong>'dur: XChaCha12 akış şifresi + Poly1305 + tek bir AES çağrısı üzerine kurulu, AES donanımı olmadan da hızlı çalışan bir şifreleme yapısı.</p>
+<div class="manpage src-docs"><div class="ref">source.android.com · Adiantum</div><p>AOSP belgeleri Adiantum'u, AES komutları bulunmayan düşük uçlu cihazlarda FBE ve metadata encryption için tasarlanmış, ChaCha tabanlı bir şifreleme olarak tanımlar. Böylece en ucuz cihazlar bile şifreleme kapatılmadan, kabul edilebilir performansla korunur. — Amaç kapsamadır: "şifreleme pahalı" diye hiçbir cihaz korumasız kalmasın.</p></div>
+
+<h3>10. Neden donanım-destekli önemli (savunma) ve Conscrypt/BoringSSL</h3>
+<p>Tüm bu karmaşa tek bir savunma kazancı içindir: bir <em>yazılım</em> anahtarı süreç belleğinde veya diskte durur; bir root exploit ya da çevrimdışı disk analizi onu <strong>çalabilir</strong>. Bir <em>TEE/StrongBox</em> anahtarı ise <em>kullanılabilir</em> ama <strong>çıkarılamaz</strong> — çekirdek tümüyle ele geçse bile. Ek olarak kullanım auth-bound (§3/§6) ve throttled olabildiğinden, saldırgan anahtarı ele geçiremediği gibi sınırsız da kullanamaz. Root'un neyi aşıp neyi aşamadığının çerçevesi: [[android-rooting]].</p>
+<p>Burada sık karışan bir ayrım var: <strong>Conscrypt</strong> (BoringSSL üstüne kurulu Java güvenlik sağlayıcısı) TLS ve genel kripto <em>ilkelerini</em> (hash, imza, AEAD) sağlar; bu bir <em>yazılım</em> sağlayıcısıdır ve çoğu işi normal bellekte yapar. <code>AndroidKeyStore</code> sağlayıcısı ise ayrıdır: anahtarı donanıma koyar. Yani "TLS yapıyorum" ile "anahtarım donanımda" farklı katmanlardır — Conscrypt uygulamanın ağ trafiğini korur, Keystore/KeyMint ise uzun ömürlü sırrı donanıma bağlar.</p>
+<p>Son çerçeve: Android'in "bildiğin + sahip olduğun" denklemi — parola/PIN (kullanıcının bildiği) ile dışa çıkarılamaz donanım kök anahtarı (cihazın sahip olduğu) — Apple'ın SEP + Data Protection modeliyle aynı sacayağına oturur: anahtarı AP'den ayır, parolayı güvenli donanımda doğrula, offline kaba kuvveti donanıma bağla. Fark detaydadır (TrustZone zaman-paylaşımlı secure world'e karşı SEP/T2'nin ayrı fiziksel çekirdeği), ilke aynıdır: [[macos-sep]], [[macos-dataprotection]]. TrustZone modülündeki iki-dünya sınırı, burada tüm veri gizliliğinin dayandığı temeldir: [[android-trustzone]].</p>`
   },
   underHood: {
-    heading: 'Bileşenler: hangi dünyada, neyi korur',
-    html: '<p class="prose">Android\'in kimlik doğrulama ve şifreleme yığını, güvenli dünya (TEE) ile normal dünya arasında paylaşılır. Roller yongadan bağımsız aynıdır:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Bileşen</th><th>Nerede çalışır</th><th>Neyi korur</th></tr></thead><tbody>' +
-      '<tr><td><b>Kilit ekranı / biyometrik</b></td><td>Normal dünya</td><td>Kullanıcı girdisini toplar; kararı kendi vermez, TEE\'ye iletir</td></tr>' +
-      '<tr><td><b>Gatekeeper</b></td><td>Güvenli dünya (TEE)</td><td>Parola/PIN doğrular, yanlış denemelere gecikme (throttling) dayatır</td></tr>' +
-      '<tr><td><b>Weaver</b></td><td>Ayrı yonga (varsa)</td><td>Deneme sayacını ve sırrı StrongBox\'ta tutar (Gatekeeper\'ın donanım kökü)</td></tr>' +
-      '<tr><td><b>Keystore / keymaster</b></td><td>Güvenli dünya / StrongBox</td><td>Uygulama anahtarları; imzalar/şifreler ama ham anahtarı vermez</td></tr>' +
-      '<tr><td><b>fscrypt (FBE)</b></td><td>Çekirdek (normal dünya)</td><td>Dosyaları sınıf anahtarlarıyla şeffafça şifreler/çözer</td></tr>' +
-      '<tr><td><b>vold / fsck</b></td><td>Normal dünya (daemon)</td><td>Depolamayı bağlar, anahtar yönetimini düzenler (anahtarın kendisini görmeden)</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">İki şifreleme sınıfı önemlidir: <strong>Credential Encrypted (CE)</strong> dosyalar yalnızca kullanıcı en az bir kez kilit açtıktan sonra erişilebilir (en hassas veri). <strong>Device Encrypted (DE)</strong> dosyalar ise açılıştan hemen sonra, kilit açılmadan erişilebilir (alarm, telefon gibi temel işlevler). Bu yüzden telefon yeniden başlatıldığında ilk kilit açışından önce bazı uygulamalar sınırlı çalışır — CE verileri henüz çözülmemiştir.</p>' +
-      '<p class="prose">Tüm zincirin özü tek cümlede: <em>anahtar, kullanıcının bildiği (parola) ile cihazın sahip olduğu (donanım kök anahtarı) birleşiminden türetilir ve ham hâli güvenli dünyadan hiç çıkmaz.</em> TrustZone modülünde gördüğümüz iki-dünya sınırı, burada tüm veri gizliliğinin temeli olur.</p>'
+    heading: 'Bir anahtar kullanımı: uygulamadan KeyMint-in-TEE\'ye',
+    html: '<p class="prose">Lab, parolanın /data\'yı nasıl açtığını gösterdi. Burada ikinci kritik akışı izleyelim: bir uygulama <strong>donanım-destekli anahtarıyla imza atmak</strong> istediğinde istek hangi katmanlardan geçer? Kritik gözlem: ham anahtar hiçbir adımda normal dünyaya (keystore2, çekirdek, uygulama belleği) düşmez.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Signature.sign()</span><span class="where">uygulama · AndroidKeyStore</span><p>Uygulama <code>AndroidKeyStore</code> sağlayıcısından aldığı bir anahtar <em>tanıtıcısıyla</em> (handle) imza ister. Elinde ham anahtar yoktur; yalnızca "şu anahtarla imzala" diyebilir.</p></div></li>' +
+      '<li class="boundary"><div>Binder/AIDL sınırı · uygulama → sistem servisi</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">keystore2</span><span class="where">normal dünya · Rust daemon</span><p>Çağıranın bu anahtara erişim iznini doğrular, veritabanından ilgili <strong>key blob</strong>\'u bulur ve işlemi KeyMint HAL\'ına iletir. Blob şifrelidir; keystore2 içini açamaz, ham anahtarı görmez.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">KeyMint HAL</span><span class="where">normal dünya → köprü</span><p>HAL istemci tarafı, işlemi (ve varsa auth-bound anahtar için HardwareAuthToken\'ı) güvenli dünyaya taşımak üzere <code>SMC</code> ile güvenli monitöre geçişi tetikler.</p></div></li>' +
+      '<li class="boundary"><div>SMC · normal dünya → güvenli dünya (TEE / StrongBox)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">KeyMint TA</span><span class="where">TEE / StrongBox</span><p>Güvenilir uygulama blob\'u donanım-bağlı anahtarla açar (unwrap). Yetkileri denetler: PURPOSE imzalama mı? auth-bound ise HAT\'ın imzası ve tazeliği geçerli mi? OS/yama seviyesi uygun mu? Hepsi geçerse ham anahtarla veriyi imzalar.</p></div></li>' +
+      '<li class="boundary"><div>yalnızca sonuç döner · güvenli dünya → normal dünya</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">imza geri döner</span><span class="where">uygulama</span><p>keystore2 üzerinden uygulamaya yalnızca <strong>imza</strong> ulaşır. Ham anahtar güvenli dünya belleğinde doğdu, orada kullanıldı, orada kaldı — AP onu bir an bile görmedi.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Aynı iskelet veri akışında da geçerlidir: FBE sınıf anahtarları KeyMint/Gatekeeper ile açılır, çekirdeğin <code>fscrypt</code>\'ine verilir ve dosyalar okundukça şeffafça çözülür — ama ham donanım kök anahtarı yine güvenli dünyadan çıkmaz. Tüm zincirin özü tek cümlede: <em>anahtar, kullanıcının bildiği (parola) ile cihazın sahip olduğu (donanım kök anahtarı) birleşiminden türetilir ve ham hâli güvenli dünyadan hiç çıkmaz.</em></p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Şifreleme türünü gör', p: 'Cihazın dosya bazlı mı yoksa eski tam disk şifrelemesi mi kullandığını ve FBE ayrıntılarını özellik (property) üzerinden görebilirsin.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell getprop ro.crypto.type', pre: '<span class="c">$</span> adb shell getprop ro.crypto.type\nfile   <span class="c"># "file" = FBE (dosya bazlı); "block" = eski tam disk</span>\n<span class="c">$</span> adb shell getprop ro.crypto.volume.filenames_mode\naes-256-cts' }] },
-      { h3: '2. Anahtar güvenli donanımda mı?', p: 'Keystore anahtarının TEE mi yoksa StrongBox (ayrı yonga) tarafından mı korunduğu güvenlik seviyesinden anlaşılır. Bu, anahtarın normal bellekten ne kadar uzak olduğunu söyler.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell dumpsys android.security.keystore', pre: '<span class="c">$</span> adb shell dumpsys | grep -i securitylevel\n<span class="c"># SecurityLevel: TRUSTED_ENVIRONMENT  → TEE</span>\n<span class="c"># SecurityLevel: STRONGBOX          → ayrı güvenlik yongası</span>' }] }
+      { h3: '1. Şifreleme türü ve durumu', p: 'Cihazın dosya bazlı (FBE) mı yoksa eski tam disk (FDE) şifrelemesi mi kullandığını ve şifreli olup olmadığını özellik (property) üzerinden görebilirsin. adb gerektirir; cihaza/Android sürümüne göre değer değişir.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell getprop ro.crypto.type', pre: '<span class="c">$</span> adb shell getprop ro.crypto.type\nfile    <span class="c"># "file" = FBE (dosya bazlı), "block" = eski FDE, "" = yok</span>\n<span class="c">$</span> adb shell getprop ro.crypto.state\nencrypted   <span class="c"># encrypted / unencrypted / unsupported</span>' }] },
+      { h3: '2. FBE ayrıntıları ve adiantum', p: 'FBE\'nin içerik/dosya-adı şifreleme modunu ve (düşük uçlu cihazsa) adiantum kullanıp kullanmadığını özelliklerden okuyabilirsin. AES hızlandırması olmayan cihazlarda burada adiantum görürsün.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell getprop ro.crypto.volume.filenames_mode', pre: '<span class="c">$</span> adb shell getprop ro.crypto.volume.contents_mode\naes-256-xts    <span class="c"># içerik şifreleme (AES\'li cihaz)</span>\n<span class="c">$</span> adb shell getprop ro.crypto.volume.filenames_mode\naes-256-cts\n<span class="c"># düşük uçlu, AES donanımı yoksa: contents/filenames = adiantum</span>' }] },
+      { h3: '3. Anahtar TEE\'de mi StrongBox\'ta mı?', p: 'Bir Keystore anahtarının TRUSTED_ENVIRONMENT (TEE) mi yoksa STRONGBOX (ayrı yonga) seviyesinde mi olduğu, anahtarın normal bellekten ne kadar uzak olduğunu söyler. Not: modern keystore2\'de dumpsys çıktısı sınırlıdır; güvenlik seviyesi asıl olarak API tarafında (KeyInfo) görünür.',
+        shells: [{ label: 'adb · not: çıktı sınırlı/temsilî', copy: 'adb shell dumpsys android.security.keystore', pre: '<span class="c">$</span> adb shell dumpsys android.security.keystore\n<span class="c"># keystore2\'de ayrıntı sınırlıdır; kavramsal olarak:</span>\n<span class="c"># SecurityLevel: TRUSTED_ENVIRONMENT  → TEE (secure world)</span>\n<span class="c"># SecurityLevel: STRONGBOX            → ayrı güvenlik yongası (ör. Titan M)</span>' }] },
+      { h3: '4. KeyGenParameterSpec: anahtarı donanıma ve doğrulamaya bağla', p: 'Bir uygulama bir anahtarı StrongBox\'a koymak ve yalnızca kullanıcı doğruladıktan sonra kullanılabilir (auth-bound) yapmak isterse, anahtarı şöyle üretir. Bu kavramsal bir API taslağıdır (Android geliştirme) — cihazda çalıştırmak değil, niyeti göstermek içindir.',
+        shells: [{ label: 'Kotlin · kavramsal (developer.android.com)', copy: 'val spec = KeyGenParameterSpec.Builder("odeme", PURPOSE_SIGN)\n    .setDigests(DIGEST_SHA256)\n    .setIsStrongBoxBacked(true)\n    .setUserAuthenticationRequired(true)\n    .setAttestationChallenge(challenge)\n    .build()', pre: '<span class="c">// anahtar üretimi: StrongBox + auth-bound + attestation</span>\n<span class="y">val</span> spec = KeyGenParameterSpec.Builder(<span class="g">"odeme"</span>, PURPOSE_SIGN)\n    .setDigests(DIGEST_SHA256)\n    .setIsStrongBoxBacked(<span class="y">true</span>)        <span class="c">// ayrı güvenlik yongası</span>\n    .setUserAuthenticationRequired(<span class="y">true</span>) <span class="c">// HAT ister (Gatekeeper/biyometri)</span>\n    .setAttestationChallenge(challenge)   <span class="c">// donanım kökünü kanıtla</span>\n    .build()\n<span class="c">// anahtar güvenli donanımda doğar; uygulama ham anahtarı hiç görmez</span>' }] },
+      { h3: '5. Düşün: root bu anahtarı çalabilir mi?', p: 'Bir saldırgan cihazda root (çekirdek üzerinde tam yetki) elde etse, yukarıdaki StrongBox anahtarını çıkarabilir mi? Neden çıkaramaz? Root\'un sınırları için: [[android-rooting]].',
+        shells: [{ label: 'cevap', pre: '<span class="c">#</span> Hayır: ham anahtar TEE/StrongBox dışına hiç çıkmaz.\n<span class="c">#</span> Root, blob\'u kopyalayabilir ama içini açamaz (donanım-bağlı sarmal).\n<span class="c">#</span> auth-bound ise geçerli HAT olmadan kullandıramaz da.\n<span class="c">#</span> Yazılım anahtarı çalınır; donanım anahtarı yalnızca KULLANILIR,\n<span class="c">#</span> çıkarılamaz — izolasyonun savunma değeridir.' }] }
     ]
   },
   quiz: {
@@ -178,15 +260,22 @@ var MODULE = {
       { q: 'Parola doğrulaması nerede ve neden gecikmeli yapılır?', opts: ['Android\'de, hız için', 'Güvenli dünyada (TEE), kaba kuvveti yavaşlatmak için', 'Bulutta'], answer: 'Güvenli dünyada (TEE), kaba kuvveti yavaşlatmak için',
         ok: 'Doğru. Gatekeeper TEE\'de doğrular ve yanlış denemelere artan gecikme koyar; çalınan cihazda parolayı deneyerek bulmayı imkânsız kılar.', no: 'İpucu: doğrulama Android\'de olsaydı, cihazı ele geçiren sınırsız deneyebilirdi. Nerede olmalı?' },
       { q: 'Yeniden başlatmadan sonra, ilk kilit açışından ÖNCE hangi veri erişilemez?', opts: ['Device Encrypted (DE)', 'Credential Encrypted (CE)', 'Hiçbiri'], answer: 'Credential Encrypted (CE)',
-        ok: 'Doğru. CE verileri kullanıcı en az bir kez kilit açana kadar şifreli kalır; DE verileri (alarm, telefon) açılışta erişilebilir. Bu yüzden ilk açılışta bazı uygulamalar kısıtlı çalışır.', no: 'İpucu: en hassas veri kullanıcı kimliğine (parolaya) bağlıdır. Hangi sınıf buydu?' }
+        ok: 'Doğru. CE verileri kullanıcı en az bir kez kilit açana kadar şifreli kalır; DE verileri (alarm, telefon) açılışta erişilebilir. Bu yüzden ilk açılışta bazı uygulamalar kısıtlı çalışır.', no: 'İpucu: en hassas veri kullanıcı kimliğine (parolaya) bağlıdır. Hangi sınıf buydu?' },
+      { q: 'Cihazda root alan bir saldırgan, donanım-destekli (StrongBox/TEE) bir Keystore anahtarını neden çıkaramaz?', opts: ['Ham anahtar güvenli donanım dışına hiç çıkmaz; blob donanım-bağlı sarmalıdır', 'Anahtar çok uzun olduğu için', 'Root yetersiz olduğu için'], answer: 'Ham anahtar güvenli donanım dışına hiç çıkmaz; blob donanım-bağlı sarmalıdır',
+        ok: 'Doğru. keystore2 yalnızca şifreli key blob\'u tutar; ham anahtar TEE/StrongBox içinde doğar ve kalır. Root blob\'u kopyalayabilir ama açamaz — anahtar kullanılır, çıkarılamaz. Yazılım anahtarıyla fark budur.', no: 'İpucu: anahtar nerede duruyor ve blob\'u kim açabiliyor?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 18', title: 'Bütünlük ve attestation', desc: 'Verified Boot, dm-verity ve Play Integrity cihazın kurcalanmadığını nasıl kanıtlar?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt III, Bölüm 3-4' },
-    { href: 'https://source.android.com/docs/security/features/encryption/file-based', text: 'AOSP — File-Based Encryption' },
-    { href: 'https://source.android.com/docs/security/features/keystore', text: 'AOSP — Hardware-backed Keystore' },
-    { href: 'https://source.android.com/docs/security/features/authentication', text: 'AOSP — Gatekeeper ve Authentication' }
+    { href: 'https://source.android.com/docs/security/features/keystore', text: 'AOSP — Hardware-backed Keystore', note: 'keystore2, KeyMint, key blob (birincil)' },
+    { href: 'https://source.android.com/docs/security/features/keystore/attestation', text: 'AOSP — Key Attestation', note: 'sertifika zinciri, donanım kökü' },
+    { href: 'https://source.android.com/docs/security/features/encryption/file-based', text: 'AOSP — File-Based Encryption', note: 'CE/DE, fscrypt, modlar' },
+    { href: 'https://source.android.com/docs/security/features/encryption/metadata', text: 'AOSP — Metadata Encryption', note: 'dm-default-key' },
+    { href: 'https://source.android.com/docs/security/features/encryption/adiantum', text: 'AOSP — Adiantum', note: 'AES donanımı olmayan cihazlar' },
+    { href: 'https://source.android.com/docs/security/features/authentication', text: 'AOSP — Authentication / Gatekeeper', note: 'Gatekeeper, HAT, Weaver' },
+    { href: 'https://developer.android.com/privacy-and-security/keystore', text: 'developer.android.com — Android Keystore', note: 'AndroidKeyStore, güvenlik seviyeleri' },
+    { href: 'https://developer.android.com/reference/android/security/keystore/KeyGenParameterSpec', text: 'developer.android.com — KeyGenParameterSpec', note: 'StrongBox, auth-bound, attestation API' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt III (paraphrase)' }
   ],
   pageTitle: 'Kimlik Doğrulama ve Şifreleme'
 };

@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Mobil uygulama RE: iOS ve Android</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.pkg { display: grid; gap: 7px; }
+.pkg .row { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 11px; font-size: 12.5px; opacity: .5; transition: opacity .15s, border-color .15s, background .15s; }
+.pkg .row.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.pkg .row b { font-family: var(--f-mono); font-size: 12px; color: var(--track); }
+.pkg .row p { margin: 3px 0 0; color: var(--muted); }
+.pkg .row.on p { color: var(--ink); }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+@media (max-width: 560px){ .cols { grid-template-columns: 1fr; } }
+.cols .col { border: 1.5px solid var(--line); border-radius: 10px; padding: 9px 11px; }
+.cols .col h4 { margin: 0 0 6px; font-size: 12px; font-family: var(--f-mono); color: var(--track); }
+.cols .col ul { margin: 0; padding-left: 16px; font-size: 12px; color: var(--muted); }
+/* bu modüle özel: bit/alan şeritleri (Mach-O yük komutu, DEX başlığı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'reverse',
+  crumbs: 'tersine mühendislik › mobil RE › modül 6',
+  eyebrow: 'Modül 6 · Tersine mühendislik · Mobil',
+  titleHTML: 'Mobil uygulama RE: APK ve IPA\'nın içine bakmak',
+  lede: 'Mobil uygulamalar, masaüstü ikililerinden farklı paketlenir: Android\'de DEX bytecode taşıyan APK, iOS\'ta imzalı (ve çoğu zaman FairPlay ile şifreli) Mach-O taşıyan IPA. Bu modül iki platformda da bir uygulamayı nasıl açacağını, paket yapısını nasıl haritalayacağını, statik inceleyeceğini (jadx/apktool · class-dump) ve Frida ile çalışırken nasıl gözlemleyeceğini — hepsi savunma ve kendi uygulamanı test etme çerçevesinde — spec ve araç dokümanı seviyesinde gösterir.',
+  meta: ['~25 dk', 'ön koşul: RE izleği · DEX/Mach-O modülleri', 'platform: Android + iOS', 'derinlik: paket + runtime + savunma'],
+  ethic: 'Mobil RE yalnızca kendi uygulamanda, analiz/pentest yetkin olan hedeflerde veya kasıtlı zafiyetli eğitim uygulamalarında yapılmalıdır. Amaç, istemci-tarafı güvenin sınırlarını anlayıp daha dayanıklı uygulama yazmaktır. FairPlay/DRM çözmek, mağaza şartlarını ve telif korumalarını aşmak bu modülün kapsamı dışıdır; mağaza şartlarına ve yerel hukuka uy.',
+  intuition: {
+    paras: [
+      'Mobil uygulamada "ikili" tek bir dosya değil, bir <b>paket</b>tir. <b>APK</b> aslında bir ZIP\'tir: içinde <code>classes.dex</code> (Dalvik bytecode), <code>AndroidManifest.xml</code> (bileşenler ve izinler, ikili XML biçiminde), native kütüphaneler (<code>lib/&lt;abi&gt;/*.so</code>), derlenmiş kaynaklar (<code>resources.arsc</code>) ve imza (<code>META-INF/</code>) bulunur. <b>IPA</b> da bir ZIP\'tir: içinde <code>Payload/App.app</code> paketi, imzalı bir Mach-O yürütülebilir, <code>Info.plist</code> ve varlıklar vardır. İlk adım her zaman paketi açıp yapısını haritalamaktır.',
+      'İki platform iki farklı statik analiz yolu açar. Android\'de DEX bytecode <b>Java/Kotlin kaynağına yakın</b> decompile edilebilir (jadx), çünkü bytecode tip ve metod bilgisini korur — bu yüzden Android RE çoğu zaman masaüstü native RE\'den daha okunurdur. iOS\'ta ise Mach-O <b>native ARM64</b>\'tür ve App Store ikilileri FairPlay ile şifreli gelir; statik analize başlamadan önce çalışan süreçten çözülmüş hâli almak gerekir. Dinamik tarafta ikisini de birleştiren araç <b>Frida</b>\'dır: çalışan uygulamaya bağlanıp fonksiyonları canlı gözlemlemeyi (hook) sağlar.'
+    ],
+    ideas: [
+      { b: 'Paket = ZIP', span: 'APK ve IPA birer arşivdir; ilk adım açıp manifest/plist, kod ve imzayı ayırmaktır.' },
+      { b: 'Android daha okunur', span: 'DEX bytecode tip/metod bilgisi taşır, bu yüzden jadx ile Java\'ya yakın çıktı alınır; iOS native ARM64\'tür ve şifreli gelebilir.' },
+      { b: 'İstemci güveni kırılgandır', span: 'Cihaz kullanıcının kontrolündedir; istemciye gömülü sır, kontrol ya da anahtar RE ile görünür olur. Asıl ders budur.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir APK\'yı aç ve haritasını çıkar',
+    intro: 'Bir Android uygulamasının paketini açıp bileşenlerini ve statik analiz yolunu adım adım izle. Aynı mantık IPA için de geçerlidir (sağdaki karşılaştırmaya bak).',
+    codeLabel: 'apk analiz akışı',
+    cmd: 'unzip app.apk',
+    foot: 'Yalnızca kendi/izinli uygulamalar. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c"># 1) paketi aç (ZIP)</span>' },
+      { t: 'unzip app.apk -d app/' },
+      { t: '<span class="c"># 2) manifest ve bileşenler</span>' },
+      { t: 'aapt dump xmltree app.apk AndroidManifest.xml' },
+      { t: '<span class="c"># 3) DEX → okunur kod</span>' },
+      { t: 'jadx -d out app.apk' },
+      { t: '<span class="c"># 4) native kütüphaneler</span>' },
+      { t: 'file app/lib/arm64-v8a/*.so' },
+      { t: '<span class="c"># 5) çalışırken gözlemle</span>' },
+      { t: 'frida -U -n app' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Paketi aç', on: 0,
+        text: 'APK bir ZIP olduğu için doğrudan açılır. İçeride <code>classes.dex</code>, <code>AndroidManifest.xml</code>, <code>lib/</code>, <code>res/</code> ve <code>META-INF/</code> (imza) belirir. Yapıyı görmek analiz planını kurar.',
+        term: ['classes.dex, AndroidManifest.xml', 'lib/arm64-v8a/libnative.so', 'META-INF/ (imza)'] },
+      { pc: [3,4], title: 'Manifest: saldırı yüzeyi', on: 1,
+        text: '<code>AndroidManifest.xml</code> uygulamanın <b>dışa açık yüzeyini</b> anlatır: hangi Activity/Service <code>exported</code>, hangi izinler isteniyor, hangi deep link\'ler tanımlı. Bir güvenlik incelemesi çoğu zaman buradan başlar — dışa açık bir bileşen bir giriş noktasıdır.',
+        term: ['permission: INTERNET, CAMERA', 'exported Activity: LoginActivity', 'deep link: app://pay/...'] },
+      { pc: [5,6], title: 'DEX → Java', on: 2,
+        text: '<b>jadx</b> DEX bytecode\'u Java kaynağına yakın decompile eder. Metod adları, string\'ler ve mantık büyük ölçüde okunur çıkar (obfuscation yoksa). Burada gömülü API anahtarları, sabit parolalar veya zayıf kontroller sık bulunur.',
+        term: ['LoginActivity.checkPin() çözüldü', 'string: "api_key=AIza..." (gömülü!)'] },
+      { pc: [7,8], title: 'Native katman', on: 3,
+        text: 'Uygulamanın hassas mantığı çoğu zaman JNI üzerinden bir <code>.so</code> native kütüphaneye taşınır (RE\'yi zorlaştırmak için). Bunlar ARM64 Mach-O değil ELF\'tir; Ghidra/IDA ile masaüstü native RE gibi incelenir — tam da bu izleğin önceki modüllerinin konusu.',
+        term: ['libnative.so: ELF arm64', 'JNI_OnLoad, Java_com_app_crypt...'] },
+      { pc: [9,10], title: 'Frida ile canlı gözlem', on: 4,
+        text: '<b>Frida</b> çalışan uygulamaya bağlanır ve fonksiyonları canlı <b>hook</b> eder: bir metodun argümanını/dönüşünü yazdırmak, bir kontrolü anlık gözlemlemek. Statik analiz "ne yazıyor"u, Frida "çalışırken ne oluyor"u verir. İkisi birlikte uygulamanın gerçek davranışını ortaya çıkarır — ve bir kök tespiti ya da pinning kontrolünün neden istemci tarafında zayıf olduğunu gösterir.',
+        term: ['frida: app\'e bağlandı', 'hook: checkPin("1234") → false gözlendi', '(davranış runtime\'da görünür)'] }
+    ],
+    render: function (s, el, u) {
+      var rows = [
+        { b: 'app.apk (ZIP)', p: 'paket açıldı: dex + manifest + lib + imza' },
+        { b: 'AndroidManifest.xml', p: 'exported bileşenler, izinler, deep link' },
+        { b: 'classes.dex → jadx', p: 'Java\'ya yakın okunur kod' },
+        { b: 'lib/*.so', p: 'native ELF — Ghidra/IDA ile' },
+        { b: 'Frida', p: 'çalışan uygulamada canlı hook' }
+      ];
+      var apk = rows.map(function (r, i) {
+        return '<div class="row' + (i === s.on ? ' on' : '') + '"><b>' + r.b + '</b><p>' + r.p + '</p></div>';
+      }).join('');
+      var cols = '<div class="cols"><div class="col"><h4>Android (APK)</h4><ul><li>ZIP → classes.dex</li><li>DEX bytecode → jadx (okunur)</li><li>native: lib/*.so (ELF)</li><li>manifest: bileşen + izin</li></ul></div>' +
+        '<div class="col"><h4>iOS (IPA)</h4><ul><li>ZIP → Payload/App.app</li><li>Mach-O ARM64 (çoğu şifreli/imzalı)</li><li>statik: Ghidra/IDA (assembly)</li><li>Info.plist: yetki + yapılandırma</li></ul></div></div>';
+      el.innerHTML = '<p class="lab-label">APK analiz haritası</p><div class="pkg">' + apk + '</div>' + cols;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: iki paket, iki dünya',
+    html: `<p class="lead">Mobil RE, bu izleğin tüm araçlarını (assembly, statik, dinamik) mobil paketleme ve platform güvenliğiyle birleştirir. Bu bölüm paket biçimlerini, DEX ve Mach-O\'nun geri çevrilme yollarını, iOS FairPlay şifrelemesinin neden çalışan bir dökümü (dump) zorunlu kıldığını, Frida ile dinamik gözlemi ve pinning/jailbreak tespiti gibi engelleri araç-dokümanı ve Apple spec\'i seviyesinde açar. Apple tarafında paraphrase edilen kaynaklar "iOS App Reverse Engineering" ve "Advanced Apple Debugging &amp; Reverse Engineering" kitaplarıdır.</p>
+
+<h3>1. İki paket, iki kod biçimi</h3>
+<p>Her iki paket de bir ZIP arşividir, ama taşıdıkları kod temelden farklıdır: Android taşınabilir <strong>bytecode</strong> taşır, iOS doğrudan <strong>native makine kodu</strong>.</p>
+<div class="deflist">
+<div><dt>APK / DEX</dt><dd>APK bir ZIP\'tir; kod <code>classes.dex</code>, <code>classes2.dex</code> … (multidex) içinde Dalvik bytecode olarak durur. Bytecode tip ve metod imzalarını koruduğu için jadx/baksmali ile yüksek seviyeye iyi geri çevrilir. Native kısımlar <code>lib/&lt;abi&gt;/*.so</code> içinde ELF\'tir.</dd></div>
+<div><dt>IPA / Mach-O</dt><dd>IPA bir ZIP\'tir; <code>Payload/App.app</code> içinde imzalı bir Mach-O yürütülebilir vardır. App Store ikilileri FairPlay ile şifreli gelir; statik analiz için çalışan süreçten çözülmüş hâlin alınması gerekir. Kod native ARM64/ARM64e\'dir — bytecode değil.</dd></div>
+<div><dt>Semboller ve segmentler</dt><dd>Her iki tarafta da string tabloları, import edilen çerçeveler/kütüphaneler ve segment düzeni analizin ilk haritasıdır. DEX başlığı ve Mach-O yük komutları (load commands) bu atlasın [[android-dex]] ve [[macos-macho]] modülleriyle doğrudan bağlıdır.</dd></div>
+</div>
+
+<h3>2. APK anatomisi: ZIP içinde ne var?</h3>
+<p>Bir APK\'yı <code>unzip -l</code> ile listelemek analizin ilk haritasını verir. Standart girişler:</p>
+<div class="deflist">
+<div><dt>classes.dex (+ classesN.dex)</dt><dd>Dalvik Executable: tüm uygulama sınıfları tek bir register-tabanlı bytecode dosyasında. 64K metod sınırını aşan uygulamalar birden çok DEX (multidex) taşır. Asıl kod burasıdır.</dd></div>
+<div><dt>AndroidManifest.xml</dt><dd>İnsan-okunur değil: derlenmiş <strong>ikili XML (AXML)</strong>. <code>aapt dump xmltree</code> ya da <code>apktool</code> ile çözülür. Bileşenleri (Activity/Service/Receiver/Provider), <code>exported</code> bayraklarını, izinleri ve deep link intent-filter\'larını tanımlar — yani saldırı yüzeyini.</dd></div>
+<div><dt>resources.arsc</dt><dd>Derlenmiş kaynak tablosu: string, renk, boyut ve kaynak kimlikleri. Genelde ZIP içinde sıkıştırılmadan (STORED) tutulur; gömülü string\'ler burada da aranmalıdır.</dd></div>
+<div><dt>lib/&lt;abi&gt;/*.so</dt><dd>Her ABI (<code>arm64-v8a</code>, <code>armeabi-v7a</code>, <code>x86_64</code>) için native kütüphaneler — ELF biçiminde. Hassas mantık sıkça buraya taşınır.</dd></div>
+<div><dt>META-INF/ + imza</dt><dd>Klasik v1 (JAR) imzası <code>MANIFEST.MF</code>, <code>*.SF</code>, <code>*.RSA/EC</code> ile burada durur. Modern APK Signature Scheme v2/v3 imzası ise ZIP merkezi dizininden önce bir <strong>imza bloğunda</strong> (signing block) tutulur; tek bir baytın değişmesi imzayı bozar — "APK\'yı değiştirip yeniden imzala" adımının nedeni budur.</dd></div>
+</div>
+<div class="manpage src-aosp"><div class="ref">source.android.com — APK Signature Scheme v2</div><p>v2 imzası, ZIP\'in "Central Directory"sinden hemen önce yerleştirilen bir "APK Signing Block" içinde tüm dosyanın bütünlüğünü korur; v1\'in aksine tek tek giriş özetleri değil, arşivin bütünü imzalanır. Bu yüzden değiştirilmiş (patched) bir APK\'yı kurmak için yeniden imzalamak (ve cihazda imzaya izin vermek) gerekir.</p></div>
+
+<h3>3. DEX\'i geri çevirmek: smali, jadx, dex2jar</h3>
+<p>DEX\'ten anlamlı çıktıya üç farklı yol vardır; hangisini seçeceğin amaca bağlıdır.</p>
+<div class="deflist">
+<div><dt>apktool → smali</dt><dd><code>apktool d app.apk</code> DEX\'i <strong>smali</strong>\'ye çevirir: Dalvik bytecode\'un birebir, insan-okunur assembly karşılığı. Ayrıca AXML manifest\'i ve kaynakları çözer. Kaybı en az olan temsildir; değiştirip <code>apktool b</code> ile yeniden paketlemek mümkündür. Decompile kadar okunur değildir ama her zaman çalışır (obfuscation decompiler\'ı yener ama smali hep üretilir).</dd></div>
+<div><dt>jadx → Java</dt><dd>DEX\'i doğrudan Java kaynağına yakın decompile eder. En okunur çıktı budur; metod adları, string\'ler ve akış görünür. Obfuscation varsa adlar <code>a.a.a()</code> gibi anlamsızlaşır ama yapı yine çıkar. Hızlı keşif için ilk araç.</dd></div>
+<div><dt>dex2jar → JAR → decompiler</dt><dd><code>dex2jar</code> DEX\'i standart Java <code>.class</code>\'lara (JAR) çevirir; ardından herhangi bir Java decompiler (CFR, Procyon, jd-gui) kullanılır. jadx yaygınlaşmadan önceki klasik yol; hâlâ ikinci bir görüş için faydalıdır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">apktool — d / b</div><p>apktool, <code>d</code> (decode) ile bir APK\'yı smali koduna, çözülmüş AXML manifest\'ine ve kaynaklara açar; <code>b</code> (build) ile bunları yeniden bir APK\'ya paketler. Resmî belge, yeniden paketlenen APK\'nın kurulmadan önce <strong>yeniden imzalanması</strong> gerektiğini vurgular — araç imza üretmez. Bu, "analiz et, değiştir, test et" döngüsünün standart akışıdır.</p></div>
+
+<h3>4. Native katman: JNI ve .so</h3>
+<p>Android uygulamaları performans ya da gizleme için mantığın bir kısmını C/C++ ile yazıp <code>lib/&lt;abi&gt;/*.so</code> içinde taşır. Java tarafı <code>System.loadLibrary("native")</code> çağırır; bu, kütüphanenin <code>JNI_OnLoad</code> fonksiyonunu tetikler. Native fonksiyonlar iki şekilde Java\'ya bağlanır:</p>
+<ul>
+<li><strong>Statik adlandırma:</strong> <code>Java_com_app_Crypt_encrypt</code> gibi, paket+sınıf+metod adından türeyen semboller. Dışa açık (exported) oldukları için <code>nm -D</code> / Ghidra ile hemen görünürler.</li>
+<li><strong>Dinamik kayıt:</strong> <code>JNI_OnLoad</code> içinde <code>RegisterNatives</code> ile çalışma anında bağlanır; sembol tabloda görünmez, bu yüzden RE\'yi zorlaştırmak için tercih edilir.</li>
+</ul>
+<p>Bu <code>.so</code> dosyaları ARM64 Mach-O değil <strong>ELF</strong>\'tir; yani bu izleğin masaüstü native RE adımları (assembly okuma, statik çözümleme) burada aynen uygulanır. DEX ↔ native sınırı ve JNI çağrı kuralları için: [[android-dex]].</p>
+
+<h3>5. IPA anatomisi ve Mach-O</h3>
+<p>Bir IPA\'yı açınca iç yapı APK\'dan farklıdır:</p>
+<div class="deflist">
+<div><dt>Payload/App.app/</dt><dd>Uygulamanın kök paketi. İçindeki, uzantısız ve uygulamayla aynı adı taşıyan dosya asıl <strong>Mach-O yürütülebilir</strong>dir.</dd></div>
+<div><dt>Info.plist</dt><dd>Bundle kimliği, izin açıklamaları (<code>NSCameraUsageDescription</code> …), URL şemaları (iOS\'un deep link\'i) ve yetenekler. iOS\'ta saldırı yüzeyi haritasının başlangıcı — Android manifest\'inin karşılığı.</dd></div>
+<div><dt>_CodeSignature/ + embedded.mobileprovision</dt><dd>Kod imzası ve provizyon profili. İmza, çalıştırmaya izin veren güven zincirinin parçasıdır: [[macos-codesign]].</dd></div>
+<div><dt>Frameworks/ · Assets.car · *.nib</dt><dd>Gömülü dylib\'ler, derlenmiş varlık kataloğu ve arayüz dosyaları.</dd></div>
+</div>
+<p>Mach-O\'nun kendisi yük komutlarıyla (load commands) başlar: <code>LC_SEGMENT_64</code> segmentleri (<code>__TEXT</code> kod, <code>__DATA</code> veri), <code>LC_LOAD_DYLIB</code> bağımlılıkları, <code>LC_CODE_SIGNATURE</code> imza konumunu söyler. Bu yapıyı tanımak — segment/section ayrımı, <code>__objc_*</code> bölümleri — iOS statik analizinin temelidir: [[macos-macho]].</p>
+
+<h3>6. FairPlay şifrelemesi: neden çalışan bir dump gerekir?</h3>
+<p>App Store\'dan indirilen bir uygulamanın Mach-O\'sunu doğrudan Ghidra\'ya atınca kod bölümü çöp görünür: çünkü <code>__TEXT</code> bölümü <strong>FairPlay</strong> ile şifrelidir. Mach-O\'da bunu söyleyen bir yük komutu vardır:</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">cmd</span><span class="nm">LC_ENCRYPTION_INFO_64</span></div>
+  <div class="bitcell"><span class="r">cryptoff</span><span class="nm">0x4000</span></div>
+  <div class="bitcell"><span class="r">cryptsize</span><span class="nm">0x2DC000</span></div>
+  <div class="bitcell sec"><span class="r">cryptid</span><span class="nm">1 = şifreli</span></div>
+  <span class="legend">cryptid=1 → cryptoff\'tan başlayan cryptsize baytlık kod bölümü şifreli; statik araçlar çöp görür. cryptid=0 → çözülmüş (dump alınmış) ikili.</span>
+</div>
+<p>Şifre çözümü <strong>çalışma anında</strong> olur: uygulama başlatılınca çekirdek (AMFI/ilgili altyapı), imza ve FairPlay denetiminden sonra kod sayfalarını bellekte çözer. Mantık şu: diskteki dosya şifreli kalır, ama süreç <em>çalışırken</em> belleğindeki kod sayfaları artık düz metindir. Dolayısıyla analiz için gereken, diski kırmak değil — <strong>çalışan sürecin çözülmüş kod sayfalarını belleğinden okuyup diske yazmaktır</strong>. Bu "decrypted dump" yaklaşımı kavramsal olarak iki araçla anılır: <code>dumpdecrypted</code> (sürece bir dylib enjekte edip <code>__TEXT</code>\'i dosyaya yazar) ve <code>frida-ios-dump</code> (Frida ile aynı işi yapıp çözülmüş IPA\'yı toplar). Her ikisi de jailbreak\'li bir cihaz ve ilgili uygulamaya meşru erişim gerektirir. Çözülmüş ikilide <code>cryptid</code> 0\'a düşer ve statik araçlar artık gerçek kodu görür. Bu akışın kod-imzası/çalıştırma-izni bağlamı için: [[macos-amfi]].</p>
+<div class="manpage src-apple"><div class="ref">Apple · Mach-O loader.h — encryption_info_command</div><p><code>encryption_info_command</code> (ve 64-bit\'i), şifreli kod bölümünün dosya içindeki ofsetini (<code>cryptoff</code>), boyutunu (<code>cryptsize</code>) ve şifreleme sistemini belirten <code>cryptid</code> alanını taşır. <code>cryptid</code> sıfırdan farklıysa o aralık şifrelidir; çekirdek yürütmeden önce bu aralığı çözer. Bu yüzden diskteki ikili okunamaz görünse de çalışan sürecin belleğindeki karşılığı düz koddur.</p></div>
+
+<h3>7. Objective-C runtime metadata, class-dump ve Swift mangling</h3>
+<p>Mach-O ARM64 assembly okumak yorucu olsa da iOS\'un güçlü bir kozu vardır: Objective-C çalışma zamanı, sınıf/metod/property bilgisini ikili içinde <strong>metadata</strong> olarak tutar (<code>__objc_classlist</code>, <code>__objc_methname</code> gibi bölümlerde). <strong>class-dump</strong> bu metadata\'yı okuyup sınıfların <code>@interface</code> başlıklarını — metod imzalarını ve property\'leri — yeniden üretir. Bu, "hangi metodlar var, ne alıyorlar" haritasını assembly okumadan verir; dinamik hook için isabet noktalarını buradan çıkarırsın. Önemli iki koşul: (1) class-dump <strong>çözülmüş</strong> bir ikiliye ihtiyaç duyar (FairPlay\'li dosyada metadata da şifrelidir); (2) macOS üzerinde çalışır.</p>
+<p>Swift tarafı farklıdır: Swift metodları Objective-C runtime\'a (<code>@objc</code> ile işaretlenmedikçe) kaydolmaz, bu yüzden class-dump\'ta görünmezler. Bunun yerine Swift sembolleri <strong>mangling</strong> edilir: tip ve imza bilgisi ad içine kodlanır (<code>$s</code> / <code>_$s</code> önekiyle başlar). <code>swift-demangle</code> bu adları insan-okunur hâle çevirir. Objective-C/Swift çalışma zamanının RE açısından ayrıntısı — <code>objc_msgSend</code> gönderimi, metadata düzeni — için: [[macos-objc-re]].</p>
+<div class="manpage src-book"><div class="ref">Advanced Apple Debugging &amp; Reverse Engineering — yaklaşım</div><p>Kitabın temel öğretisi, Apple ikililerinde sembol ve runtime bilgisinin analizin kaldıracı olduğudur: bir metodun adını ve imzasını bildiğinde LLDB ile ona breakpoint koyabilir, çağrıldığı anı yakalayıp argümanlarını okuyabilirsin. Statik metadata (class-dump\'ın verdiği) ile dinamik gözlemi (debugger/enjeksiyon) birbirine bağlayan şey işte bu isim haritasıdır; obfuscation bu haritayı bulandırdığında dinamik gözlem daha da önem kazanır.</p></div>
+
+<h3>8. Frida: statik ile dinamik arasındaki köprü</h3>
+<p>Frida, her iki platformda da çalışan bir sürece JavaScript tabanlı bir enstrümantasyon motoru enjekte eder ve fonksiyonları <strong>hook</strong> etmeyi sağlar: bir metod çağrıldığında araya girip argümanları okumak/değiştirmek, dönüş değerini zorlamak, ya da gizli bir fonksiyonu doğrudan çağırmak. Üç ana giriş noktası vardır:</p>
+<ul>
+<li><strong>Interceptor</strong> — native fonksiyonları (ELF\'teki JNI, Mach-O\'daki C fonksiyonları) adres/sembol üzerinden sarar: <code>onEnter</code>/<code>onLeave</code> ile argüman ve dönüşe erişilir.</li>
+<li><strong>ObjC / Java köprüsü</strong> — yüksek seviye metodlara isimleriyle erişir: <code>ObjC.classes.LoginVC["- checkPIN:"]</code> ya da <code>Java.use("com.app.Login")</code> ile bir Java metodu anında geçersiz kılınır (override).</li>
+<li><strong>frida-trace</strong> — bir desene uyan tüm metodlara otomatik hook üretip çağrıları akış hâlinde döker (method tracing); hangi fonksiyonların gerçekten çağrıldığını keşfetmenin hızlı yolu.</li>
+</ul>
+<p>Bu, statik analizde "şu kontrol var" diye gördüğün bir şeyi dinamik olarak "şu kontrolü atlat ve ne olur gör" hâline getirir. Frida\'nın enjeksiyon mekaniği, process\'e kod sokma ve genel dinamik enstrümantasyon disiplini için: [[offensive-instrumentation]] ve [[reverse-dynamic]].</p>
+<div class="manpage src-docs"><div class="ref">Frida — Interceptor / frida-ps</div><p><code>frida-ps -U</code>, USB ile bağlı cihazdaki çalışan süreçleri listeler; <code>-U</code> "USB device" demektir. <code>Interceptor.attach(target, { onEnter, onLeave })</code> bir fonksiyon çağrısının başına ve sonuna geri çağrı bağlar; <code>onEnter</code> argümanları, <code>onLeave</code> dönüş değerini görür ve değiştirebilir. Belge, hedefin bir <code>NativePointer</code> (adres/sembol) olabileceğini, Java/ObjC köprülerinin ise yüksek seviye metodları ad üzerinden sardığını anlatır.</p></div>
+
+<h3>9. Engeller: TLS pinning ve jailbreak/root tespiti</h3>
+<p>Gerçek uygulamalar analizi zorlaştıran iki yaygın savunma koyar; ikisi de <em>istemci tarafında</em> çalıştığı için dinamik olarak aşılabilir — ve bu zaten savunmanın zayıflığının kanıtıdır.</p>
+<div class="deflist">
+<div><dt>Certificate / public-key pinning</dt><dd>Uygulama yalnızca gömülü bir sertifika/anahtara güvenir; böylece araya giren bir proxy (kendi CA\'n) reddedilir ve trafiği göremezsin. Pinning kontrolü bir fonksiyondur (ör. OkHttp <code>CertificatePinner</code>, iOS <code>SecTrustEvaluate</code> sarmalayıcıları); Frida ile bu fonksiyonu hook\'layıp "her zaman geçerli" döndürmek pinning\'i devre dışı bırakır. Mantık: kontrol cihazda olduğu için cihaz sahibi onu değiştirebilir.</dd></div>
+<div><dt>Jailbreak / root tespiti</dt><dd>Uygulama ortamın "ele geçirilmiş" olup olmadığını anlamak için ipuçları arar: belirli dosyaların (<code>/Applications/Cydia.app</code>, <code>su</code>, Magisk) varlığı, yazılmaması gereken yollara yazma denemesi, şüpheli yüklü dylib\'ler, <code>ptrace</code> ile hata ayıklayıcı tespiti. Bunların her biri bir fonksiyon çağrısıdır; hook\'lanıp "temiz cihaz" sonucu döndürülerek atlatılır.</dd></div>
+</div>
+<p>Bu iki konu bu atlasta ayrı ayrı derinleşir: tespitlerin nasıl kurulduğu ve hangi noktalardan atlatıldığı [[offensive-jbdetect]]\'te, mobil uygulama katmanının saldırı yüzeyi bütünüyle [[offensive-mobile-app]]\'te ele alınır. Gerçek iOS zincirlerinde bu engellerin nereye oturduğu için: [[offensive-ios-chains]].</p>
+
+<h3>10. Asıl ders: istemci-tarafı güvenin sınırı</h3>
+<p>Mobil RE\'nin savunmacıya en değerli öğretisi şudur: <strong>cihaz kullanıcının kontrolündedir, bu yüzden istemciye gömülen hiçbir sır gerçekten gizli değildir.</strong> Gömülü API anahtarları çıkarılabilir, istemci-tarafı doğrulamalar (PIN kontrolü, root/jailbreak tespiti, certificate pinning) Frida ile atlatılabilir, FairPlay/obfuscation yalnızca maliyeti artırır. Sonuç bir "güvenlik yok" değil, doğru mimari ilkesidir: <strong>güven sunucuda uygulanmalı</strong>, sırlar istemcide tutulmamalı, kritik kararlar sunucu-tarafı doğrulanmalıdır. Son halka <strong>attestation</strong>\'dır: cihaz/uygulama bütünlüğünün donanım-destekli kanıtı (Android Play Integrity, iOS App Attest) istemci güvenini sunucuya bağlar — ki o kanıtın neden "istemci-tarafı tespitten" güçlü olduğu [[android-attestation]]\'da işlenir. Mobil RE öğrenmek, bu ilkelerin neden zorunlu olduğunu somut olarak görmektir.</p>
+<div class="manpage src-book"><div class="ref">iOS App Reverse Engineering — yaklaşım</div><p>Kitabın temel öğretisi, iOS uygulama analizinin üç ayağı olduğudur: paket yapısını ve imzayı anlamak, Mach-O ikilisini (çözüldükten sonra) statik çözmek, ve çalışan uygulamayı araçlarla (debugger, enjeksiyon, hook) gözlemlemek. Asıl mesaj, statik ve dinamiğin birbirini tamamladığıdır: şifreli ya da obfuscate edilmiş bir ikilide statik görüntü eksiktir, çalışır gözlem onu doldurur — ve bu tamamlayıcılık, istemci-tarafı sırların neden tutunamadığını da açıklar.</p></div>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: uçtan uca bir mobil RE iş akışı',
+    html: '<p class="prose">Bir mobil uygulamayı anlamak tek bir araçla olmaz; paketi açmaktan çalışan süreci gözlemlemeye uzanan bir zincirdir. Statik taraf "ne yazıyor"u, dinamik taraf "çalışırken ne oluyor"u verir; ikisinin arasındaki sınır Frida ile köprülenir. İzlenen tipik yol (Android ve iOS ortak):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">unzip / apktool d</span><span class="where">paket · host</span><p>APK/IPA bir ZIP; açılır ve haritalanır. APK\'da <code>classes.dex</code> + AXML manifest + <code>lib/*.so</code>; IPA\'da <code>Payload/App.app</code> + Mach-O + <code>Info.plist</code>. Saldırı yüzeyi (exported bileşenler, URL şemaları, izinler) buradan okunur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">jadx / baksmali · class-dump</span><span class="where">statik kod · host</span><p>Android: DEX → Java (jadx) ya da smali (apktool). iOS: önce çözülmüş ikili, sonra class-dump ile <code>@interface</code> haritası ve Ghidra/IDA ile ARM64. Gömülü string, anahtar ve kontroller burada görünür.</p></div></li>' +
+      '<li class="boundary"><div>statik → dinamik sınırı · dosya → çalışan süreç</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://frida.re/docs/home/" target="_blank" rel="noopener">frida-ps -U → enjeksiyon</a><span class="where">cihaz · runtime</span><p>Frida çalışan sürece bir JS motoru enjekte eder. iOS\'ta FairPlay\'li kod bellekte çözülmüş olduğundan, dinamik gözlem statik körlüğü (şifreli/obfuscate) telafi eder.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Interceptor / ObjC / Java · frida-trace</span><span class="where">hook &amp; trace</span><p>Statikte bulunan metodlara hook bağlanır: argüman/dönüş okunur veya zorlanır. <code>frida-trace</code> bir desene uyan tüm çağrıları döker; gerçek davranış ortaya çıkar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">pinning / jbdetect bypass</span><span class="where">engelleri aş</span><p>Pinning ve root/jailbreak tespiti birer istemci-tarafı fonksiyondur; hook\'lanıp "geçerli/temiz" döndürülerek atlatılır. Bu, istemci güveninin neden kırılgan olduğunu kanıtlar.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (yalnızca kendi/izinli uygulamalar)',
+    items: [
+      { h3: '1. APK\'yı listele ve yapısını gör', p: 'Paketi açmadan içeriğini listele: DEX, manifest, kaynaklar, native kütüphaneler ve imza tek bakışta görünür. <code>unzip</code> çoğu sistemde hazırdır.',
+        shells: [
+          { label: 'terminal', copy: 'unzip -l app.apk | head', pre: '<span class="c">$</span> unzip -l app.apk | head' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: 'Archive:  app.apk\n  Length      Date    Time    Name\n---------  ---------- -----   ----\n     4012  2024-01-01 00:00   <span class="y">AndroidManifest.xml</span>\n  3221404  2024-01-01 00:00   <span class="y">classes.dex</span>\n   118233  2024-01-01 00:00   <span class="y">resources.arsc</span>\n   884120  2024-01-01 00:00   <span class="y">lib/arm64-v8a/libnative.so</span>\n      N/A  2024-01-01 00:00   META-INF/\n<span class="c"># AXML + DEX + ELF + imza: analiz planı buradan çıkar</span>' }
+        ] },
+      { h3: '2. apktool ile smali\'ye aç', p: 'apktool DEX\'i smali\'ye, ikili manifest\'i okunur XML\'e çözer. Kurulum gerekir (<code>apt install apktool</code> ya da resmî JAR). Yeniden paketleme için yeniden imza gerektiğini unutma.',
+        shells: [
+          { label: 'terminal', copy: 'apktool d -f app.apk -o apkout && ls apkout', pre: '<span class="c">$</span> apktool d -f app.apk -o apkout\n<span class="c">$</span> ls apkout' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: 'I: Using Apktool 2.9.3 on app.apk\nI: Baksmaling classes.dex...\nI: Decoding AndroidManifest.xml with resources...\nI: Decoding resources...\nI: Copying original files...\n\n<span class="g">AndroidManifest.xml</span>  apktool.yml  <span class="g">res/</span>  <span class="g">smali/</span>  <span class="g">lib/</span>\n<span class="c"># smali/ altında sınıfların okunur bytecode\'u</span>' }
+        ] },
+      { h3: '3. jadx ile DEX\'i Java\'ya çevir', p: 'jadx en okunur çıktıyı verir. Kurulum gerekir (<code>jadx</code> paketi ya da GitHub sürümü). Çözülen kaynakta gömülü sır aramak klasik ilk adımdır.',
+        shells: [
+          { label: 'terminal', copy: 'jadx -d out app.apk && grep -rniE "api_key|secret|http://" out/sources | head', pre: '<span class="c">$</span> jadx -d out app.apk\n<span class="c">$</span> grep -rniE "api_key|secret|http://" out/sources | head' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: 'INFO  - loading ...\nINFO  - processing ...\nINFO  - done\nout/sources/com/app/Login.java:42:  <span class="hi">String api_key = "AIza...";</span>  <span class="c"># gömülü!</span>\nout/sources/com/app/Net.java:17:   String base = "http://..."; \n<span class="c"># obfuscation yoksa mantık ve string\'ler okunur</span>' }
+        ] },
+      { h3: '4. IPA\'yı listele (iOS paket yapısı)', p: 'IPA da bir ZIP\'tir; <code>Payload/</code> altındaki <code>.app</code> paketini ve asıl Mach-O\'yu gör. Herhangi bir sistemde çalışır (yalnızca listeleme).',
+        shells: [
+          { label: 'terminal', copy: 'unzip -l app.ipa | grep -E "\\.app/|Info.plist|_CodeSignature"', pre: '<span class="c">$</span> unzip -l app.ipa | grep -E "\\.app/|Info.plist|_CodeSignature"' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '  Payload/MyApp.app/<span class="y">MyApp</span>                 <span class="c"># asıl Mach-O (uzantısız)</span>\n  Payload/MyApp.app/<span class="y">Info.plist</span>\n  Payload/MyApp.app/<span class="y">_CodeSignature/</span>CodeResources\n  Payload/MyApp.app/embedded.mobileprovision\n  Payload/MyApp.app/Frameworks/libswiftCore.dylib\n<span class="c"># MyApp dosyası = imzalı (ve App Store\'da FairPlay şifreli) ikili</span>' }
+        ] },
+      { h3: '5. Mach-O\'da FairPlay bitini oku (macOS)', p: 'Bir Mach-O\'nun şifreli olup olmadığını <code>cryptid</code> söyler. <code>otool</code> macOS/Xcode araçlarındandır (Linux\'ta <code>llvm-otool</code> benzeri). cryptid 1 → şifreli; analiz için çözülmüş dump gerekir.',
+        shells: [
+          { label: 'terminal · macOS', copy: 'otool -l Payload/MyApp.app/MyApp | grep -A4 LC_ENCRYPTION', pre: '<span class="c">$</span> otool -l Payload/MyApp.app/MyApp | grep -A4 LC_ENCRYPTION' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '          cmd LC_ENCRYPTION_INFO_64\n      cmdsize 24\n     cryptoff 16384\n    cryptsize 2998272\n       <span class="hi">cryptid 1</span>            <span class="c"># 1 = __TEXT şifreli (App Store)</span>\n<span class="c"># çözülmüş bir dump\'ta cryptid 0 görünür → class-dump/Ghidra artık işe yarar</span>' }
+        ] },
+      { h3: '6. Frida ile cihazdaki süreçleri listele', p: 'frida-ps çalışan süreçleri listeler; dinamik gözlemin ilk adımıdır. Cihazda Frida çalışır olmalı (jailbreak\'li/root\'lu ya da geliştirici cihaz, kendi uygulaman). <code>pip install frida-tools</code> ile gelir.',
+        shells: [
+          { label: 'terminal', copy: 'frida-ps -U', pre: '<span class="c">$</span> frida-ps -U' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', pre: '  PID  Name\n-----  ------------\n 1442  <span class="y">MyApp</span>\n  318  SpringBoard\n  977  backboardd\n<span class="c"># -U = USB cihaz. Ardından: frida -U -n MyApp ile hook betiği yazılır</span>' }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Android DEX, iOS Mach-O\'ya göre neden genelde daha okunur decompile edilir?', opts: ['Daha küçük olduğu için', 'DEX bytecode tip ve metod bilgisini koruduğu için jadx Java\'ya yakın çıktı üretebilir', 'İmzasız olduğu için'], answer: 'DEX bytecode tip ve metod bilgisini koruduğu için jadx Java\'ya yakın çıktı üretebilir',
+        ok: 'Doğru. Bytecode yüksek seviye bilgiyi taşır; Mach-O ise native ARM64\'tür ve assembly seviyesinde incelenir.', no: 'İpucu: bytecode ile native kod arasındaki bilgi farkını düşün.' },
+      { q: 'App Store\'dan indirilen bir iOS ikilisi neden doğrudan statik analiz edilemez?', opts: ['Çünkü Mach-O değil ELF\'tir', 'Çünkü __TEXT bölümü FairPlay ile şifrelidir; çözüm çalışma anındadır, bu yüzden çalışan süreçten dump gerekir', 'Çünkü DEX formatındadır'], answer: 'Çünkü __TEXT bölümü FairPlay ile şifrelidir; çözüm çalışma anındadır, bu yüzden çalışan süreçten dump gerekir',
+        ok: 'Doğru. cryptid=1 kod şifreli demektir; çekirdek yürütürken bellekte çözer, bu yüzden class-dump/Ghidra için çözülmüş bir dump (ör. frida-ios-dump/dumpdecrypted kavramı) alınır.', no: 'İpucu: LC_ENCRYPTION_INFO ve cryptid neyi söylüyordu? Çözüm ne zaman oluyor?' },
+      { q: 'Frida ne sağlar?', opts: ['Statik olarak kodu şifre çözer', 'Çalışan sürece enjekte olup fonksiyonları canlı hook ederek davranışı gözlemlemeyi/değiştirmeyi sağlar', 'APK\'yı imzalar'], answer: 'Çalışan sürece enjekte olup fonksiyonları canlı hook ederek davranışı gözlemlemeyi/değiştirmeyi sağlar',
+        ok: 'Doğru. Frida statik ile dinamik arasındaki köprüdür; Interceptor/ObjC/Java köprüleriyle "şu kontrolü atlat ve gör" demeyi mümkün kılar.', no: 'İpucu: Frida çalışma zamanı enstrümantasyonudur.' },
+      { q: 'Mobil RE\'nin savunmacıya asıl öğrettiği ilke nedir?', opts: ['Obfuscation yeterlidir', 'Cihaz kullanıcıdadır; istemciye gömülü sır/kontrol gerçekten gizli değildir, güven sunucuda uygulanmalı ve attestation ile bağlanmalıdır', 'İstemci-tarafı PIN kontrolü güvenlidir'], answer: 'Cihaz kullanıcıdadır; istemciye gömülü sır/kontrol gerçekten gizli değildir, güven sunucuda uygulanmalı ve attestation ile bağlanmalıdır',
+        ok: 'Doğru. Gömülü anahtarlar çıkarılır, istemci kontrolleri (pinning, jbdetect) atlatılır; çözüm sunucu-tarafı doğrulama ve attestation\'dır.', no: 'İpucu: cihaz kimin kontrolünde — bu her şeyi belirler.' }
+    ]
+  },
+  next: { eyebrow: 'İzlek tamamlandı', title: 'Tersine mühendislik izleği · 6/6', desc: 'Giriş → assembly → statik → dinamik → LLDB/DTrace → mobil. Zararlı yazılım ve ofansif izleklerle devam edebilirsin.' },
+  sources: [
+    { href: 'https://github.com/skylot/jadx', text: 'jadx', note: 'DEX → Java decompiler' },
+    { href: 'https://apktool.org/', text: 'Apktool', note: 'APK → smali + kaynak çözme' },
+    { href: 'https://frida.re/docs/home/', text: 'Frida', note: 'dinamik enstrümantasyon' },
+    { href: 'https://github.com/AloneMonkey/frida-ios-dump', text: 'frida-ios-dump', note: 'çözülmüş IPA dökümü (kavramsal)' },
+    { href: 'https://github.com/nygard/class-dump', text: 'class-dump', note: 'Obj-C runtime metadata → başlık' },
+    { href: 'https://source.android.com/docs/security/features/apksigning', text: 'Android APK signing', note: 'v1/v2/v3 imza şemaları' },
+    { href: 'https://mas.owasp.org/', text: 'OWASP Mobile Application Security', note: 'savunma + test rehberi' },
+    { href: 'https://www.wiley.com/en-us/iOS+App+Reverse+Engineering', text: 'iOS App Reverse Engineering', note: 'iOS yaklaşımının ana kaynağı' }
+  ],
+  pageTitle: 'Mobil uygulama RE: iOS ve Android'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>V8 Internals: JavaScript motorunun içi</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.pipe5 { display: grid; gap: 7px; }
+.pipe5 .s { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 12px; opacity: .45; transition: opacity .15s, border-color .15s, background .15s; }
+.pipe5 .s.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.pipe5 .s b { font-family: var(--f-mono); font-size: 11.5px; color: var(--track); }
+.pipe5 .s p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); }
+.pipe5 .s.on p { color: var(--ink); }
+.pipe5 .s.deopt { border-color: var(--bad); }
+.pipe5 .s.deopt.on { background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.obj2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; font-family: var(--f-mono); font-size: 12px; }
+@media (max-width:560px){ .obj2 { grid-template-columns: 1fr; } }
+.obj2 .o { border: 1.5px solid var(--line); border-radius: 10px; padding: 9px 11px; background: var(--surface); }
+.obj2 .o h4 { margin: 0 0 6px; font-size: 11px; color: var(--track); }
+.obj2 .o .f { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0; border-bottom: 1px dashed var(--line); }
+.obj2 .o .f:last-child { border-bottom: 0; } .obj2 .o .f span { color: var(--muted); }
+/* bu modüle özel: etiketli sözcük (Smi/pointer) ve Map geçiş zinciri */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+.mapchain { display: flex; flex-wrap: wrap; align-items: stretch; gap: 6px; margin: 14px 0; }
+.mapnode { border: 1.5px solid var(--line); border-radius: 9px; padding: 8px 11px; background: var(--surface); min-width: 0; display: grid; gap: 3px; }
+.mapnode .mt { font-family: var(--f-mono); font-size: 11px; font-weight: 700; color: var(--track); }
+.mapnode .mf { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); }
+.mapnode.k { border-color: var(--track); background: var(--track-soft); }
+.maparrow { align-self: center; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'browser',
+  crumbs: 'tarayıcı › V8 internals › modül 5',
+  eyebrow: 'Modül 5 · Tarayıcı · JS motoru',
+  titleHTML: 'V8 Internals: bir JavaScript motoru içeride nasıl düşünür?',
+  lede: 'V8, Chrome ve Node\'un JavaScript (ve WebAssembly) motorudur. Bu modül V8\'in iki temelini açıklar: kodu çalıştıran boru hattı (Ignition yorumlayıcı → TurboFan JIT) ve nesnelerin bellekteki temsili (Map/hidden class, Smi etiketleme). Ardından JIT\'in neden tekrar eden bir bug kaynağı olduğunu — kavramsal olarak — gösteririz.',
+  meta: ['~32 dk', 'ön koşul: tarayıcı mimarisi, bellek bug sınıfları', 'kaynak: v8.dev docs + deney', 'derinlik: motor iç yapısı + node/d8 deneyi'],
+  ethic: 'JS motoru sömürüsü burada yalnızca kavram düzeyinde — bir JIT tip varsayımının neden tehlikeli olabileceği — anlatılır; çalışır exploit, addrOf/fakeObj zinciri veya shellcode verilmez. Amaç, tarayıcı savunmasının (W^X JIT, sandbox, site isolation) neyi neden yaptığını anlamaktır. Tüm deneyler zararsızdır ve node ya da kendi derlediğin d8 üzerinde çalışır.',
+  intuition: {
+    paras: [
+      'JavaScript dinamik ve tip-gevşek bir dildir; naif yorumlama yavaş olurdu. V8 bunu <b>katmanlı (tiered)</b> bir yürütmeyle çözer: kod önce <b>Ignition</b> ile bytecode\'a çevrilip yorumlanır (hızlı başlangıç, az bellek); bir fonksiyon "sıcak" (çok çağrılan) hâle gelince <b>TurboFan</b> onu optimize makine koduna derler. TurboFan hız için <b>varsayımlar</b> yapar — "bu değişken hep bir sayıdır" gibi. Varsayım bozulursa koddan geri düşülür (<b>deoptimization</b>).',
+      'İkinci temel, nesnelerin bellekteki düzenidir. V8 her nesnenin şeklini (hangi alanlar, hangi ofsette) bir <b>Map</b> (gizli sınıf / hidden class) ile tanımlar; aynı şekle sahip binlerce nesne tek bir Map\'i paylaşır. Küçük tamsayılar (<b>Smi</b>) ayrı bir nesne olarak değil, işaretçinin içine <b>etiketlenerek</b> (tagging) gömülür — düşük bit, bir değerin işaretçi mi yoksa tamsayı mı olduğunu söyler. Bu tasarım V8\'i çok hızlı yapar; aynı tasarımın ayrıntıları, güvenlik araştırmasının da inceleme alanıdır.'
+    ],
+    ideas: [
+      { b: 'Katmanlı yürütme', span: 'Ignition yorumlar (hızlı başla), TurboFan sıcak kodu derler (hızlı çalış). WebAssembly için Liftoff temel derleyicidir.' },
+      { b: 'Map = gizli sınıf', span: 'Nesnenin şekli Map\'te; aynı şekilli nesneler Map\'i paylaşır. Yeni alan eklemek bir Map geçişi (transition) üretir.' },
+      { b: 'Varsayım = risk', span: 'TurboFan\'ın tip/aralık varsayımı çalışma davranışından saparsa, tarihsel olarak birçok JIT bug\'ı tam buradan doğmuştur.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir fonksiyon Ignition\'dan TurboFan\'a ve geri',
+    intro: 'Bir fonksiyonun yorumlanmaktan optimize edilmeye yükselişini ve bir varsayım bozulunca geri düşüşünü (deopt) izle. d8\'de <code>--trace-opt</code>/<code>--trace-deopt</code> ile bu gerçek olarak gözlemlenebilir.',
+    codeLabel: 'add.js',
+    cmd: 'd8 --allow-natives-syntax add.js',
+    foot: 'Kavramsal; çalışır exploit değil. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="k">function</span> <span class="f">topla</span>(a, b) {' },
+      { t: '  <span class="k">return</span> a + b;   <span class="c">// a,b sayı varsayılır</span>' },
+      { t: '}' },
+      { t: '<span class="k">for</span> (<span class="k">let</span> i=0; i&lt;100000; i++) <span class="f">topla</span>(i, i);' },
+      { t: '<span class="f">topla</span>(<span class="s">"x"</span>, <span class="s">"y"</span>); <span class="c">// varsayım bozulur!</span>', danger: true }
+    ],
+    steps: [
+      { pc: [1,2,3], title: 'Ignition: bytecode', stage: 0,
+        text: 'Fonksiyon ilk kez çalışırken <b>Ignition</b> onu bytecode\'a çevirir ve yorumlar. Hızlı başlar, az bellek kullanır. V8 bu arada <b>tip geri bildirimi (feedback)</b> toplar: "a ve b hep küçük tamsayı geldi".',
+        term: ['Ignition: topla → bytecode', 'feedback: a,b = Smi (tamsayı)'] },
+      { pc: [4], title: 'Sıcak oldu', stage: 1,
+        text: 'Döngü fonksiyonu binlerce kez çağırır; V8 onu "sıcak" işaretler. Toplanan geri bildirim "bu hep tamsayı toplaması" diyor. V8 optimize etmeye karar verir.',
+        term: ['topla: 100000 çağrı → sıcak', 'optimize kuyruğuna alındı'] },
+      { pc: [1,2], title: 'TurboFan: optimize kod', stage: 2,
+        text: '<b>TurboFan</b> fonksiyonu, "a ve b tamsayıdır" <b>varsayımıyla</b> hızlı makine koduna derler. Tip kontrolü minimuma iner, toplama doğrudan tamsayı aritmetiğine çevrilir. Çok hızlı — ama varsayıma bağımlı.',
+        term: ['TurboFan: optimized topla', 'varsayım: a,b Smi (guard kuruldu)'] },
+      { pc: [5], title: 'Varsayım bozulur → deopt', stage: 3, deopt: true,
+        text: 'Şimdi <code>topla("x","y")</code> çağrılır — artık string! TurboFan\'ın kurduğu <b>tip guard\'ı</b> bunu yakalar ve kod <b>deoptimize</b> edilir: V8 güvenli Ignition yorumuna geri döner ve string birleştirmesini doğru yapar. Deopt, güvenliğin normal çalışan parçasıdır.',
+        term: ['guard: a,b Smi mi? HAYIR (string)', 'deopt → Ignition\'a geri dön', 'sonuç: "xy" (doğru)'] },
+      { pc: [], title: 'Bug teması (kavramsal)', stage: 4, deopt: true,
+        text: 'Peki ya derleyicinin varsayımı ile çalışma gerçeği, guard yakalayamadan ayrışırsa? Tarihsel JIT bug\'larının çoğu tam bu boşluktan doğdu: TurboFan bir değerin tip/aralığını yanlış çıkarır, bir sınır kontrolünü (bounds check) gereksiz sanıp eler, ve bir dizi erişimi sınır dışına taşar. Bu, bu atlasın "bellek güvenliği" modülündeki OOB\'nin JIT\'teki yüzüdür. Savunma: sürekli fuzzing, güçlendirilmiş tip sistemi ve W^X JIT sayfaları.',
+        term: ['kavram: yanlış tip/aralık çıkarımı', '→ elenen bounds check → OOB', '(ayrıntı yok; yalnızca mekanizma)'] }
+    ],
+    render: function (s, el, u) {
+      var stages = [
+        { b: 'IGNITION', p: 'bytecode yorumlayıcı — hızlı başlangıç + tip feedback' },
+        { b: 'SICAK', p: 'çok çağrıldı → optimize kuyruğu' },
+        { b: 'TURBOFAN', p: 'varsayımla optimize makine kodu' },
+        { b: 'DEOPT', p: 'varsayım bozuldu → güvenli yoruma dön', deopt: true },
+        { b: 'BUG TEMASI', p: 'guard\'ın kaçırdığı sapma = JIT bug kaynağı (kavramsal)', deopt: true }
+      ];
+      var pipe = '<p class="lab-label">Yürütme boru hattı</p><div class="pipe5">' +
+        stages.map(function (x, i) {
+          return '<div class="s' + (x.deopt ? ' deopt' : '') + (i === s.stage ? ' on' : '') + '"><b>' + x.b + '</b><p>' + x.p + '</p></div>';
+        }).join('') + '</div>';
+      var obj = '<div class="obj2"><div class="o"><h4>Nesne (JSObject)</h4>' +
+        '<div class="f"><span>Map</span><b>→ shape #1</b></div>' +
+        '<div class="f"><span>properties</span><b>{x, y}</b></div>' +
+        '<div class="f"><span>elements</span><b>PACKED_SMI</b></div></div>' +
+        '<div class="o"><h4>Değer etiketleme</h4>' +
+        '<div class="f"><span>Smi (tamsayı)</span><b>…0 (düşük bit)</b></div>' +
+        '<div class="f"><span>HeapObject</span><b>…1 (işaretçi)</b></div>' +
+        '<div class="f"><span>ayrım</span><b>düşük bit</b></div></div></div>';
+      el.innerHTML = pipe + obj;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: motorun içinde ne oluyor?',
+    html: `<p class="lead">Lab, boru hattını iki vitese indirir (Ignition ve TurboFan). Gerçek V8 bundan daha katmanlıdır ve asıl ayrıntı üç yerde saklıdır: kodun hangi vitese nasıl yükseldiği, nesnelerin bellekte hangi şekille (Map) ve hangi etiketle (Smi/pointer) temsil edildiği, ve optimize edicinin güvendiği varsayımların neden hem hızın hem de bütün bir bug sınıfının kaynağı olduğu. Bu bölüm o katmanı v8.dev belgeleri seviyesinde açar. V8 hızlı değiştiği için bazı düzen ve sürüm ayrıntıları derlemeye bağlıdır.</p>
+
+<h3>1. Katmanlı yürütme: tek yorumlayıcı değil, dört vites</h3>
+<p>V8 her fonksiyonu aynı hızda çalıştırmaz; kodu kullanıldıkça daha pahalı ama daha hızlı derleyicilere "yükseltir" (tier-up). Bugünkü V8'te dört vites vardır:</p>
+<div class="deflist">
+<div><dt>Ignition</dt><dd>Bytecode yorumlayıcı (interpreter). Kod ilk kez burada çalışır: hızlı başlangıç, düşük bellek. Çalışırken <b>tip geri bildirimi (feedback)</b> toplar.</dd></div>
+<div><dt>Sparkplug</dt><dd>Temel (baseline) derleyici. Bytecode'u ara temsil (IR) olmadan, neredeyse birebir düz makine koduna çevirir. Çok hızlı derlenir; optimize etmez ama yorumlama ek yükünü kaldırır.</dd></div>
+<div><dt>Maglev</dt><dd>Orta vites optimize edici. SSA tabanlı, feedback'e dayalı hafif optimizasyon yapar: TurboFan kadar agresif değil ama çok daha hızlı derlenir.</dd></div>
+<div><dt>TurboFan</dt><dd>Üst vites optimize edici. "Sea of Nodes" IR'si ve tip/aralık analiziyle en hızlı makine kodunu üretir — ama varsayımlara bağımlıdır.</dd></div>
+</div>
+<p>Yükseltme kararı bir sayaç/bütçe (interrupt budget) ile verilir: bir fonksiyon yeterince "sıcak" olunca bir sonraki vitese alınır. Labdaki iki kutuluk anlatım bu zincirin sadeleştirilmiş hâlidir; WebAssembly tarafında benzer rolü Liftoff (baseline) ve TurboFan üstlenir.</p>
+<div class="manpage src-docs"><div class="ref">v8.dev blog · Sparkplug &amp; Maglev</div><p>V8 ekibinin yazılarına göre Sparkplug, yorumlayıcı ile optimize edici arasındaki boşluğu dolduran, IR kurmadan bytecode üzerinden tek geçişte makine kodu üreten bir temel derleyicidir; Maglev ise Sparkplug'ın hızı ile TurboFan'ın kod kalitesi arasında duran SSA tabanlı bir orta-vites JIT'tir. Fikir: her fonksiyona, ne kadar sıcaksa o kadar yatırım yapmak.</p></div>
+
+<h3>2. Ignition: bytecode ve feedback vector</h3>
+<p>Ignition bir yazmaç (register) makinesidir ve bir "accumulator" yazmacı üzerinde çalışır. Her fonksiyonun yanında bir <b>feedback vector</b> (geri bildirim vektörü) tutulur: her erişim/çağrı bytecode'u için ayrı bir yuva (slot), orada görülen tipleri ve Map'leri kaydeder. "Bu toplama hep Smi gördü", "bu özellik erişiminde hep şu Map geldi" bilgisi burada birikir. Üst vitesler (Maglev, TurboFan) tam olarak bu vektörü okuyup varsayımlarını kurar — yani optimize edicinin "gördüğü dünya", Ignition'ın topladığı istatistiktir. Bu da şu demektir: bir fonksiyonu ilk çağrılarda hangi tiple beslediğin, sonradan nasıl optimize edileceğini belirler.</p>
+
+<h3>3. Map (hidden class): dinamik nesneye sabit şekil vermek</h3>
+<p>Bir JavaScript nesnesi kavramsal olarak bir sözlüktür (ad → değer); her erişimde sözlük araması yapmak yavaş olurdu. V8 bunun yerine her nesneye bir <b>Map</b> (başka motorlarda "hidden class" ya da "shape") bağlar. Map nesnenin <i>şeklini</i> tutar: hangi alan hangi ofsette, nesnenin prototipi ne, dizi ise elements kind'ı ne. Aynı yoldan üretilen binlerce nesne tek bir Map'i paylaşır; böylece <code>o.x</code> erişimi "Map'i doğrula, sabit ofsetten oku" kadar ucuzlar.</p>
+<p>Alanlar ya nesnenin içinde (in-object properties) ya da ayrı bir "properties" dizisinde saklanır. Nesneye çok fazla alan eklenir ya da alan silinirse Map yaklaşımı pahalılaşır ve V8 nesneyi <b>dictionary (slow) mode</b>'a düşürür: artık gerçek bir sözlük kullanılır, şekil paylaşımı biter. Bu yüzden "nesneyi sonradan delete ile boşaltmak" sessizce yavaşlatır.</p>
+<div class="manpage src-docs"><div class="ref">v8.dev · Hidden classes</div><p>V8 belgeleri hidden class'ı şöyle özetler: JavaScript'te tipler çalışma anında belli olsa da, aynı şekle sahip nesneler paylaşılan bir gizli sınıfta gruplanır; bu sınıf her alanı sabit bir ofsete bağlar, böylece motor özelliğe her seferinde sözlük araması yapmadan erişebilir.</p></div>
+
+<h3>4. Map geçişleri (transitions): şekil bir ağaçta yürür</h3>
+<p>Var olan bir nesneye yeni alan eklemek Map'i yerinde <i>değiştirmez</i>; yeni bir Map'e <b>geçiş (transition)</b> üretir ve eski Map'ten yenisine bir kenar kurulur. Aynı sırada alan ekleyen bütün nesneler aynı geçiş zincirini izler, yani Map'ler paylaşılır:</p>
+<div class="mapchain">
+  <div class="mapnode"><span class="mt">Map M0</span><span class="mf">{ } boş nesne</span></div>
+  <span class="maparrow">+ x →</span>
+  <div class="mapnode"><span class="mt">Map M1</span><span class="mf">{ x @0 }</span></div>
+  <span class="maparrow">+ y →</span>
+  <div class="mapnode k"><span class="mt">Map M2</span><span class="mf">{ x @0, y @1 }</span></div>
+</div>
+<p>Önemli sonuç: alanları <b>farklı sırada</b> eklemek (<code>{x,y}</code> yerine <code>{y,x}</code>) farklı bir ağaç dalı üretir; iki nesne "aynı alanlara" sahip görünse bile Map'leri farklı olur ve erişim noktaları gereksiz yere polimorfikleşir. Bu yüzden nesneleri hep aynı sırayla ve tercihen yapıcıda (constructor) doldurmak Map paylaşımını ve aşağıdaki inline cache'leri hızlı tutar. "Kendin dene"deki <code>%HaveSameMap</code> deneyi bu paylaşımı birebir gösterir.</p>
+
+<h3>5. Inline cache (IC): monomorphic, polymorphic, megamorphic</h3>
+<p>Bir özellik/metod erişim noktası, orada gördüğü Map'leri önbelleğe alır (inline cache). Gördüğü farklı Map sayısına göre üç durumdan birine girer:</p>
+<div class="deflist">
+<div><dt>Monomorphic</dt><dd>Tek bir Map görüldü. En hızlısı: "Map bu mu? Evet → sabit ofsetten oku."</dd></div>
+<div><dt>Polymorphic</dt><dd>Birkaç (tipik olarak 2–4) farklı Map görüldü. Küçük bir kontrol listesi: Map'lerden hangisiyse ona göre oku.</dd></div>
+<div><dt>Megamorphic</dt><dd>Çok fazla farklı Map görüldü. V8 pes eder ve genel (yavaş) bir arama yoluna döner; artık siteye özel hız yoktur.</dd></div>
+</div>
+<p>Nesne şekillerini tekdüze tutmak erişim noktalarını monomorphic'te tutar — hem Ignition'daki IC'ler hem de TurboFan'ın varsayımları bundan beslenir. Bu "Map + IC" makinesi, optimize edicinin <i>güvendiği</i> tam veridir; bir sonraki başlıkların güvenlik bağlantısı da buradan doğar.</p>
+<div class="manpage src-docs"><div class="ref">mathiasbynens.be · Shapes and Inline Caches</div><p>Benedikt Meurer ve Mathias Bynens'in motor-temelleri yazısı "Shape" (V8'deki Map) ile inline cache ilişkisini anlatır: bir erişim noktasının gördüğü shape sayısı arttıkça monomorphic → polymorphic → megamorphic yolunda yavaşlar; aynı shape'i paylaşan nesneler daima en hızlı yoldadır.</p></div>
+
+<h3>6. Değer temsili: Smi, HeapObject ve pointer tagging</h3>
+<p>V8'te bir JavaScript değerini tutan makine sözcüğü <b>etiketlidir (tagged)</b>: sözcüğün en düşük biti içeriğin ne olduğunu söyler. Küçük bir tamsayı (<b>Smi</b> — small integer) ayrı bir nesne olarak heap'e konmaz, doğrudan sözcüğe gömülür. Diğer her şey (nesne, dizi, string ve Smi'ye sığmayan ondalık sayılar) heap'teki bir nesneye <b>işaretçidir (HeapObject)</b>.</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">üst bitler (payload)</span><span class="nm">tamsayı değeri (31 ya da 32 bit)</span></div>
+  <div class="bitcell k"><span class="r">bit 0</span><span class="nm">0 → Smi</span></div>
+  <span class="legend">Smi: düşük bit 0 → sözcüğün geri kalanı doğrudan tamsayıdır, heap'e gidiş yok.</span>
+</div>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">üst bitler</span><span class="nm">heap nesnesinin (sıkıştırılmış) adresi</span></div>
+  <div class="bitcell sec"><span class="r">bit 0</span><span class="nm">1 → HeapObject</span></div>
+  <span class="legend">İşaretçi: düşük bit 1 → sözcük bir adres; gerçek değer (JSObject, String, HeapNumber…) heap'tedir.</span>
+</div>
+<p>Smi'ye sığmayan bir ondalık (ör. 3.14 ya da çok büyük bir tamsayı) heap'te bir <b>HeapNumber</b> olarak kutulanır (boxing). Tek bir bit kontrolüyle "bu değer tamsayı mı, işaretçi mi?" sorusunun yanıtlanması, motorun aritmetiği ve çöp toplamayı çok hızlı yapmasının temelidir.</p>
+<p><b>Pointer compression:</b> 64-bit sistemde her işaretçiyi 8 bayt tutmak bellek ve önbellek israfıdır. V8 bunun yerine heap'i 4 GB'lık bir "cage" (kafes) içine alır ve işaretçileri 32-bit <i>ofset</i> olarak saklar; tam adres = cage tabanı + 32-bit ofset. Böylece tagged alanlar 32-bit olur, Smi yükü 31 bite iner. Bu sıkıştırma aynı zamanda 10. başlıktaki sandbox'ın da temelidir.</p>
+<div class="manpage src-docs"><div class="ref">v8.dev · Pointer compression</div><p>V8'in anlatımına göre pointer compression, 64-bit yığın işaretçilerini 4 GB'lık bir bölge içinde 32-bit ofsete indirir; tagged alanların çoğu yarı boyuta düştüğü için bellek kullanımı belirgin biçimde azalır. Smi'ler de bu düzende 31-bit yük taşır.</p></div>
+
+<h3>7. TurboFan: spekülatif optimizasyon, guard ve deoptimization</h3>
+<p>TurboFan, feedback vector'deki gözlemleri "spekülatif varsayımlara" çevirir: "a ve b hep Smi geldi → Smi toplaması derle", "bu dizinin erişimi hep sınır içinde kaldı → bu bounds check gereksiz". Bu varsayımları korumak için koda <b>guard</b>'lar yerleştirir (Map kontrolü, CheckSmi, tip/aralık kontrolü). Çalışma anında bir guard tutmazsa — gelen değer varsayıma uymuyorsa — kod <b>deoptimize</b> edilir: TurboFan çıktısı atılır, V8 o fonksiyonu Ignition/baseline karesine geri kurar ve güvenli yoldan devam eder.</p>
+<p>İki tür deopt vardır: <b>eager</b> (bir guard anında tetikler; ör. string gelince Smi guard'ı) ve <b>lazy</b> (bir varsayımın dayanağı sonradan geçersizleşir — sabit sanılan bir fonksiyon yeniden atanır ya da bir nesnenin Map'i değişir). Deopt bir hata değil, tasarımın normal çalışan parçasıdır: motorun agresif optimize edip yanıldığında güvenli yere düşmesini sağlar. Labdaki son iki adım tam olarak bu guard→deopt anını gösterir.</p>
+
+<h3>8. Neden JIT tekrar eden bir bug kaynağı? (kavramsal)</h3>
+<p>Bütün bu makine tek bir varsayıma dayanır: optimize edici, gözlediği şekil/tipin <i>gelecekte de</i> geçerli kalacağına güvenir ve bu güvene dayanarak kontrolleri eler. Sorun, derleyicinin <b>çıkarımı</b> ile çalışma <b>gerçeği</b> arasına bir guard'ın kapatamadığı bir boşluk girdiğinde başlar. İki klasik kavramsal örnek:</p>
+<ul>
+<li><b>Elenen bounds check → OOB:</b> TurboFan bir dizinin uzunluğu/aralığı hakkında yanlış bir sonuç çıkarır, gereksiz sandığı bir sınır kontrolünü kaldırır; erişim dizinin dışına taşar (out-of-bounds okuma/yazma).</li>
+<li><b>Guard'lanmamış şekil değişimi → type confusion:</b> Optimize kod bir nesneyi bir Map'e göre yorumlar; bir yan etki (side effect) o şekli guard'ın göremediği bir anda değiştirir; motor bir tipi başka bir tipmiş gibi kullanır (tip karışıklığı).</li>
+</ul>
+<p>Bunlar bu atlasın bellek güvenliği modüllerindeki bug sınıflarının ([[offensive-uaf]], [[offensive-bugclasses]]) JIT'teki yüzüdür; oradan info leak ve keyfi okuma/yazma ilkellerine ([[offensive-primitives]]) giden yol <i>kavramsaldır</i> ve burada ayrıntılandırılmaz. JS motoru saldırı yüzeyinin geniş resmi için: [[browser-engine]].</p>
+<div class="manpage src-book"><div class="ref">expl0ring_V8 · Variables in Memory &amp; Exploitation Primitives</div><p>Bu topluluk belgeleri güvenlik araştırmasının bakışını özetler: bir JIT tip/aralık hatası ya da elements-kind karışıklığı kavramsal olarak bir OOB dizi erişimine, oradan da "bir nesnenin adresini öğrenmek" (addrOf) ve "bir adreste sahte nesne kurgulamak" (fakeObj) gibi ilkellere bağlanabilir. Burada yalnızca mekanizma aktarılır; belgelerdeki çalışır exploit kodu kasıtlı olarak alınmamıştır.</p></div>
+
+<h3>9. Çöp toplama (GC): kuşaklı tasarım ve Orinoco</h3>
+<p>V8 belleği <b>kuşaklara (generational)</b> ayırır çünkü nesnelerin çoğu çok kısa yaşar ("generational hypothesis"):</p>
+<div class="deflist">
+<div><dt>Young generation (nursery)</dt><dd>Yeni nesneler burada doğar. Küçük ve sık <b>minor GC</b> (Scavenger) ile toplanır: yaşayan nesneler iki yarı-uzay (from/to-space) arasında kopyalanır (Cheney algoritması), birkaç kez hayatta kalanlar old generation'a terfi ettirilir.</dd></div>
+<div><dt>Old generation</dt><dd>Uzun yaşayan nesneler burada. Daha seyrek ve pahalı <b>major GC</b> ile toplanır: <b>Mark-Compact</b> — erişilebilir nesneler işaretlenir, gerisi süpürülür, sonra parçalanmayı (fragmentation) azaltmak için sıkıştırılır.</dd></div>
+</div>
+<p><b>Orinoco</b>, V8'in GC'yi büyük ölçüde <b>eşzamanlı/paralel/artımlı (concurrent/parallel/incremental)</b> hâle getiren projesidir: işaretlemenin çoğu arka plan iş parçacıklarında, program çalışırken yapılır; böylece "stop-the-world" durakları kısalır. Kuşaklı toplamanın çalışması için <b>write barrier</b> gerekir: old→young işaretçiler bir "remembered set"te tutulur, yoksa Scavenger tüm old generation'ı taramak zorunda kalırdı. GC'nin nesneleri taşıması, nesne adreslerinin sabit olmadığı anlamına da gelir — mutlak adrese güvenen her mantık (saldırı dâhil) bununla uğraşmak zorundadır.</p>
+<div class="manpage src-docs"><div class="ref">v8.dev blog · Trash talk (Orinoco)</div><p>V8 ekibinin GC yazısına göre toplayıcı kuşaklıdır: genç nesneler için kopyalayan bir Scavenger, yaşlı nesneler için mark-sweep-compact kullanılır; Orinoco ile işaretleme ve süpürmenin önemli bölümü eşzamanlı ve paralel yürütülerek ana iş parçacığındaki duraklar en aza indirilir.</p></div>
+
+<h3>10. V8 sandbox ve cage: tek bir bug neden yetmez?</h3>
+<p>V8 ekibi "bellek bozulması bug'ları olacaktır" varsayımıyla çalışır ve etkiyi sınırlamak için <b>V8 Sandbox</b> adlı bir katman ekler. Bu katman pointer compression'ın kafesi (cage) üzerine kurulur: heap içindeki bütün işaretçiler kafese göre <i>ofsettir</i>, yani bir heap bozulmasıyla üretilen sahte işaretçi bile kafes dışını gösteremez. Kafes dışına çıkan referanslar (ör. harici bellek, ArrayBuffer taban işaretçileri) ayrı ve sınırlandırılmış tablolardan (external pointer table) geçer. Amaç: heap içindeki bir keyfi okuma/yazma ilkelini, tüm sürecin belleğine erişime <i>çevirmeyi</i> zorlaştırmak.</p>
+<p>Sandbox tek başına durmaz; tarayıcı savunması katmanlıdır ve bu modül her katmanın <i>nereyi kestiğini</i> gösterir: <b>W^X JIT</b> sayfaları aynı anda yazılabilir+çalıştırılabilir değildir (klasik "JIT belleğine shellcode yaz" yolu kapanır); <b>renderer sandbox ve site isolation</b> ([[browser-arch]]) bir V8 OOB'sinin tek başına sistemi ele geçirmesini engeller — gerçek zarar için ayrıca bir sandbox kaçışı zincirlenmelidir; ve V8 ekibi sürekli <b>fuzzing</b> ile bu bug sınıfını daraltır. Savunmanın bütünü ve korumaların neden tek başına yetmediği için: [[offensive-mitigations]]. Aynı sanal bellek/sayfa korumalarının çekirdek tarafı: [[linux-vm]].</p>
+<div class="manpage src-docs"><div class="ref">v8.dev blog · The V8 Sandbox</div><p>V8 ekibine göre sandbox, V8 heap'ini sınırlı bir sanal adres bölgesine hapseder ve bu bölge içindeki işaretçileri taban-göreli hâle getirir; böylece heap içindeki bir bellek bozulması, varsayılan olarak sürecin geri kalanına erişime dönüşemez. Sandbox bir "ilk savunma" değil, bir V8 bug'ının etkisini sınırlayan ek bir settir — bu yüzden tam bir saldırı hâlâ bir sandbox kaçışı gerektirir.</p></div>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir fonksiyonun vites yükseltmesi',
+    html: `<p class="prose">Bir fonksiyonun "soğuktan" en hızlı vitese yükselişi ve bir varsayım bozulunca geri düşüşü. Her kutu V8 kaynağındaki ilgili bileşeni gösterir (ana dal; yollar sürüme göre değişebilir):</p>
+<ol class="chain">
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/v8/v8/tree/main/src/interpreter" target="_blank" rel="noopener">Ignition</a><span class="where">src/interpreter</span><p>Kaynak ayrıştırılıp bytecode'a çevrilir ve yorumlanır. Her çağrıda feedback vector dolar: görülen tipler ve Map'ler kaydedilir. Hızlı başlangıç, az bellek.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/v8/v8/tree/main/src/execution" target="_blank" rel="noopener">Tier-up kararı</a><span class="where">src/execution · interrupt budget</span><p>Her çağrı/döngü bir bütçeyi azaltır; bütçe bitince fonksiyon "sıcak" sayılır ve bir üst vitese alınır. Ne kadar sıcaksa o kadar pahalı derleyici.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/v8/v8/tree/main/src/baseline" target="_blank" rel="noopener">Sparkplug</a><span class="where">src/baseline</span><p>Bytecode'u IR kurmadan düz makine koduna çevirir. Optimize etmez ama yorumlama ek yükünü kaldırır; neredeyse anında derlenir.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/v8/v8/tree/main/src/maglev" target="_blank" rel="noopener">Maglev</a><span class="where">src/maglev</span><p>SSA tabanlı orta vites. Feedback'e dayalı hafif spekülatif optimizasyon; TurboFan'dan hızlı derlenir, Sparkplug'dan hızlı kod üretir.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/v8/v8/tree/main/src/compiler" target="_blank" rel="noopener">TurboFan</a><span class="where">src/compiler · Sea of Nodes</span><p>En hızlı kod. Feedback'i spekülatif varsayımlara çevirir, guard'lar ekler (Map/Smi/bounds kontrolleri), gereksiz sandığı kontrolleri eler.</p></div></li>
+<li class="boundary"><div>guard başarısız · optimize kod → yorumlayıcı</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/v8/v8/tree/main/src/deoptimizer" target="_blank" rel="noopener">Deoptimizer</a><span class="where">src/deoptimizer</span><p>Bir guard çalışma anında tutmazsa (deopt): optimize kod atılır, V8 Ignition karesini geri kurar ve güvenli yoldan devam eder. Değer yeniden ısınırsa fonksiyon yeniden optimize edilir.</p></div></li>
+</ol>`
+  },
+  tryIt: {
+    heading: 'Kendin dene (node veya kendi d8 derlemen)',
+    items: [
+      { h3: '1. Vites yükseltmeyi ve deopt\u2019u izle', p: `Bir fonksiyonu tamsayılarla ısıt, sonra string vererek varsayımını boz. <code>--trace-opt</code> tier-up\u2019ı, <code>--trace-deopt</code> bailout\u2019u gösterir. Aynı bayraklar d8\u2019de de geçerlidir.`,
+        shells: [{ label: 'terminal · node 18 gerçek çıktı (Kali)', copy: `node --trace-opt --trace-deopt -e "function topla(a,b){return a+b} for(let i=0;i<200000;i++)topla(i,i); topla('x','y');"`, pre: `<span class="c">$</span> node --trace-opt --trace-deopt -e "function topla(a,b){return a+b} ... topla('x','y')"
+[optimizing 0x... &lt;JSFunction topla&gt; (target <span class="y">TURBOFAN</span>) - took 0.01, 0.71, 0.04 ms]
+[bailout (kind: deopt-eager, reason: <span class="hi">Insufficient type feedback for call</span>): begin. deoptimizing 0x... &lt;JSFunction topla&gt;, opt id 0, bytecode offset 51 ...]
+<span class="c"># tamsayıyla ısındı → TURBOFAN; string gelince tip varsayımı bozuldu → deopt</span>` }] },
+      { h3: '2. Map (hidden class) kimliğini doğrula', p: `Aynı sırayla kurulan iki nesne Map\u2019ini paylaşır; fazladan alan eklenen nesne bir geçiş (transition) ile ayrı Map\u2019e düşer. <code>%HaveSameMap</code> bunu birebir gösterir (natives syntax gerekir).`,
+        shells: [{ label: 'terminal · node 18 gerçek çıktı (Kali)', copy: `node --allow-natives-syntax -e "let a={x:1,y:2}, b={x:9,y:8}, c={x:1,y:2,z:3}; console.log(%HaveSameMap(a,b), %HaveSameMap(a,c));"`, pre: `<span class="c">$</span> node --allow-natives-syntax -e "...%HaveSameMap(a,b), %HaveSameMap(a,c)"
+<span class="g">true</span> <span class="y">false</span>
+<span class="c"># a,b aynı şekil → aynı Map. c\u2019de fazladan z → geçiş → farklı Map.</span>` }] },
+      { h3: '3. Nesnenin iç temsilini oku (%DebugPrint)', p: `<code>%DebugPrint</code> nesnenin Map\u2019ini (hidden class), FastProperties/dictionary durumunu ve dizinin elements kind\u2019ını (ör. <code>PACKED_SMI_ELEMENTS</code>) gösterir.`,
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: `node --allow-natives-syntax -e "let o=[1,2,3]; %DebugPrint(o);"`, pre: `<span class="c">$</span> node --allow-natives-syntax -e "let o=[1,2,3]; %DebugPrint(o)"
+DebugPrint: 0x...: [JSArray]
+ - map: 0x... [<span class="y">FastProperties</span>]
+ - elements: 0x... [<span class="hi">PACKED_SMI_ELEMENTS</span>]
+ - length: 3
+<span class="c"># bir sonraki satıra 1.5 eklersen elements kind PACKED_DOUBLE\u2019a geçer</span>` }] },
+      { h3: '4. Optimizasyon durumunu sor', p: `Bir fonksiyonu elle optimize ettirip durumunu bir bit alanı olarak oku. Modern V8\u2019te <code>%OptimizeFunctionOnNextCall</code>\u2019dan önce <code>%PrepareFunctionForOptimization</code> gerekir.`,
+        shells: [{ label: 'terminal · node 18 gerçek çıktı (Kali)', copy: `node --allow-natives-syntax -e "function f(a,b){return a+b} %PrepareFunctionForOptimization(f); f(1,2); f(3,4); %OptimizeFunctionOnNextCall(f); f(5,6); console.log((%GetOptimizationStatus(f)).toString(2));"`, pre: `<span class="c">$</span> node --allow-natives-syntax -e "...%GetOptimizationStatus(f).toString(2)"
+1010001   <span class="c"># node 18 V8 gerçek değer; "optimize edildi" biti set (TurboFan)</span>
+<span class="c"># ham sayı ve bit düzeni sürüme göre değişir; önemli olan optimize bitinin set olması</span>` }] },
+      { h3: '5. Bytecode\u2019a (ve istenirse optimize koda) bak', p: `Ignition\u2019ın ürettiği bytecode\u2019u <code>--print-bytecode</code> ile yazdır; optimize makine kodu için <code>--print-opt-code</code> kullanılır. d8 ile aynı bayraklar geçerlidir.`,
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: `node --print-bytecode -e "function f(a){return a+1} f(1);"`, pre: `<span class="c">$</span> node --print-bytecode -e "function f(a){return a+1} f(1);"
+[generated bytecode for function: f (...)]
+...
+   <span class="y">Ldar</span> a0
+   <span class="y">AddSmi</span> [1], [0]
+   <span class="y">Return</span>
+<span class="c"># AddSmi: toplama Smi (küçük tamsayı) için özelleşmiş bytecode</span>` }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: `V8\u2019de bir fonksiyon neden önce Ignition\u2019da yorumlanıp sonra TurboFan\u2019a devredilir?`, opts: [`Güvenlik için`, `Hızlı başlangıç + az bellek (Ignition) ile sıcak kodda yüksek hız (TurboFan) birlikte elde edilsin diye`, `TurboFan her kodu yavaş derlediği için`], answer: `Hızlı başlangıç + az bellek (Ignition) ile sıcak kodda yüksek hız (TurboFan) birlikte elde edilsin diye`,
+        ok: `Doğru. Katmanlı yürütme her iki hedefi dengeler; yalnızca sıcak kod üst viteslere (Sparkplug/Maglev/TurboFan) alınır.`, no: `İpucu: her katman farklı bir ödünü (başlangıç vs çalışma hızı) optimize eder.` },
+      { q: `V8\u2019de bir "Map" (hidden class) neyi tanımlar ve yeni bir alan eklemek ne üretir?`, opts: [`Bir dizinin uzunluğunu; alan eklemek onu artırır`, `Nesnenin şeklini (hangi alan hangi ofsette); yeni alan bir Map geçişi (transition) üretir`, `JIT kod sayfasını; alan eklemek onu yeniden derler`], answer: `Nesnenin şeklini (hangi alan hangi ofsette); yeni alan bir Map geçişi (transition) üretir`,
+        ok: `Doğru. Map alan erişimini sabit ofsete indirger; alan eklemek eski Map\u2019ten yeniye bir geçiş kurar, aynı sırayla kurulan nesneler Map\u2019i paylaşır.`, no: `İpucu: Map nesnenin "şekli"dir; onu değiştirmek yeni bir Map doğurur.` },
+      { q: `V8 bir makine sözcüğünde bir değerin Smi mi yoksa heap işaretçisi mi olduğunu nasıl ayırır?`, opts: [`Ayrı bir tip tablosundan`, `Sözcüğün en düşük bitinden (tag): Smi\u2019de 0, HeapObject işaretçisinde 1`, `Değerin bayt boyutundan`], answer: `Sözcüğün en düşük bitinden (tag): Smi\u2019de 0, HeapObject işaretçisinde 1`,
+        ok: `Doğru. Düşük bit etiketi: 0 → Smi (tamsayı doğrudan gömülü), 1 → HeapObject (heap\u2019e işaretçi). Tek bitlik kontrol aritmetiği ve GC\u2019yi hızlandırır.`, no: `İpucu: tagging tek bir bitle yapılır — en düşük bit.` },
+      { q: `Tarihsel JIT zafiyetlerinin büyük kısmı hangi boşluktan doğar?`, opts: [`Şifreleme hatası`, `Derleyicinin tip/aralık varsayımının çalışma gerçeğinden sapması (ör. elenen bir bounds check → OOB)`, `Yavaş garbage collection`], answer: `Derleyicinin tip/aralık varsayımının çalışma gerçeğinden sapması (ör. elenen bir bounds check → OOB)`,
+        ok: `Doğru. "Varsayım ≠ gerçek" boşluğu OOB ya da type confusion\u2019a dönüşebilir; bu, bellek güvenliği modüllerindeki bug sınıflarının JIT yüzüdür.`, no: `İpucu: TurboFan varsayımlarla optimize eder; bir guard sapmayı kaçırırsa ne olur?` }
+    ]
+  },
+  next: { eyebrow: 'İzlek tamamlandı', title: 'Tarayıcı güvenliği izleği · 5/5', desc: 'Mimari → güven modeli → XSS → JS motoru saldırı yüzeyi → V8 internals. eBPF izleğine göz atabilirsin.' },
+  sources: [
+    { href: 'https://v8.dev/blog', text: 'V8 resmi blog', note: 'motor iç yapısı (genel)' },
+    { href: 'https://v8.dev/blog/sparkplug', text: 'V8: Sparkplug', note: 'baseline derleyici' },
+    { href: 'https://v8.dev/blog/maglev', text: 'V8: Maglev', note: 'orta vites JIT' },
+    { href: 'https://v8.dev/docs/hidden-classes', text: 'V8: Hidden classes', note: 'Map / nesne şekli' },
+    { href: 'https://mathiasbynens.be/notes/shapes-ics', text: 'Shapes and Inline Caches', note: 'Map + IC (Meurer & Bynens)' },
+    { href: 'https://v8.dev/blog/elements-kinds', text: 'V8: Elements kinds', note: 'dizi temsili / hız' },
+    { href: 'https://v8.dev/blog/trash-talk', text: 'V8: Trash talk (Orinoco)', note: 'kuşaklı, eşzamanlı GC' },
+    { href: 'https://v8.dev/blog/sandbox', text: 'V8: The V8 Sandbox', note: 'bug etkisini sınırlama' },
+    { href: 'https://github.com/pranayga/expl0ring_V8/tree/master/docs', text: 'expl0ring_V8 docs (Pranay Garg)', note: 'kavramsal güvenlik çerçevesi' },
+    { href: 'https://github.com/v8/v8', text: 'V8 kaynağı', note: 'src/interpreter, src/maglev, src/compiler' }
+  ],
+  pageTitle: 'V8 Internals: JavaScript motorunun içi'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Kimlik doğrulama: LSASS, NTLM, Kerberos</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* lab: logon → token akışı */
+.flow2 { display: grid; gap: 7px; }
+.flow2 .node { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 12px; font-size: 13px; opacity: .45; transition: opacity .15s, border-color .15s, background .15s; }
+.flow2 .node.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.flow2 .node b { font-family: var(--f-mono); font-size: 11px; color: var(--track); letter-spacing: .05em; }
+.flow2 .node p { margin: 3px 0 0; color: var(--muted); font-size: 12.5px; }
+.flow2 .node.on p { color: var(--ink); }
+/* NTLM mesaj / Kerberos bilet / PAC bit şeritleri (linux-vm .bitstrip ailesi) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .sub { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* Kerberos üç ayaklı değişim diyagramı */
+.kx { display: grid; gap: 8px; margin: 16px 0; }
+.kx .leg { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 10px 13px; }
+.kx .leg .lh { font-family: var(--f-mono); font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--track); font-weight: 700; margin-bottom: 5px; display: flex; justify-content: space-between; gap: 10px; }
+.kx .leg .lh .ks { color: var(--muted); font-weight: 500; text-transform: none; letter-spacing: 0; }
+.kx .leg p { margin: 0; font-size: 13px; color: var(--ink); }
+.kx .leg .enc { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+.kx .leg.tgt { border-color: var(--track); background: var(--track-soft); }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'windows',
+  crumbs: 'windows › kimlik doğrulama › modül 8',
+  eyebrow: 'Modül 8 · Windows · Kimlik doğrulama',
+  titleHTML: 'Token nereden gelir? <code>LSASS</code>, NTLM ve Kerberos',
+  lede: 'Önceki modülde access token\'ı verilmiş kabul ettik. Peki o token nereden doğuyor? Cevap, kullanıcı adı/parolayı alıp bir kimliğe (ve bir token\'a) çeviren Local Security Authority\'de. Bu modül yerel ve ağ kimlik doğrulamasının — NTLM ve Kerberos\'un — mantığını, kimlik sırlarının nerede durduğunu ve LSASS\'ı modern Windows\'un nasıl koruduğunu (Credential Guard, PPL) spec ve kitap seviyesinde izler.',
+  meta: ['~35 dk', 'ön koşul: token/SID modülü', 'platform: Windows NT / Active Directory', 'kaynak: Microsoft Learn + Windows Internals / Forshaw + RFC 4120 / MS-NLMP', 'derinlik: docs + spec + kitap + deney (Windows)'],
+  ethic: 'Kimlik doğrulama saldırıları (pass-the-hash, pass-the-ticket, golden/silver ticket, Kerberoasting, NTLM relay) burada yalnızca <b>kavramsal ve savunma amaçlı</b> anlatılır: korumaların neyi, neden durdurduğunu anlamak için. Silahlandırılmış kimlik-hırsızlığı aracı, bellek dökme reçetesi ya da adım adım saldırı yöntemi verilmez. Her test yalnızca kendine ait ya da yazılı yetkin olduğun bir laboratuvarda yapılmalıdır.',
+  intuition: {
+    paras: [
+      'Windows\'ta kimlik doğrulamanın kalbi <b>LSASS</b> (Local Security Authority Subsystem Service, <code>lsass.exe</code>) sürecidir. Oturum açarken girdiğin kimlik bilgisi buraya gider; LSASS onu bir <b>authentication package</b> (yerel/NTLM için MSV1_0, domain için Kerberos SSP) ile doğrular ve başarılıysa bir <b>logon session</b> ile ona bağlı bir <b>access token</b> üretir. Winlogon bu token\'la masaüstü süreçlerini başlatır — yani [[win-security-model]] modülündeki token tam olarak burada doğar.',
+      'Ağ üzerinde parola asla düz gönderilmez. İki temel protokol vardır: <b>NTLM</b>, bir challenge-response (meydan okuma-yanıt) şemasıdır — sunucu rastgele bir challenge yollar, istemci parolanın hash\'inden türetilmiş bir yanıt üretir. <b>Kerberos</b> ise güvenilen üçüncü taraf (Domain Controller\'daki KDC) üzerinden <b>bilet (ticket)</b> dağıtır; parola ağda hiç dolaşmaz, bunun yerine süreli, imzalı biletler kullanılır. Hangisinin seçileceğine <b>Negotiate</b> (SPNEGO) karar verir.'
+    ],
+    ideas: [
+      { b: 'LSASS = kimlik kasası', span: 'Logon session\'ları ve türetilmiş kimlik sırları (NT hash, Kerberos oturum anahtarları, bilet önbelleği) LSASS belleğinde tutulur. Bu yüzden LSASS en yüksek değerli hedeftir ve Credential Guard ile izole edilir.' },
+      { b: 'NTLM: hash = kimlik', span: 'Parola gitmez; parolanın NT hash\'inden challenge\'a yanıt üretilir. Hash\'in kendisi yeterli bir sır olduğundan ele geçerse yanıt da üretilebilir — pass-the-hash sorunu buradan doğar.' },
+      { b: 'Kerberos: bilet zinciri', span: 'Önce TGT (ticket-granting ticket), sonra her servis için servis bileti alınır. Zaman damgalı ve imzalıdır; biletleri imzalayan krbtgt anahtarı domainin kök sırrıdır.' }
+    ]
+  },
+  lab: {
+    heading: 'İnteraktif logon\'dan token\'a',
+    intro: 'Bir kullanıcı masaüstünde parola girdiğinde ne olur? Kimlik bilgisinin LSASS\'a gidişini, doğrulanmasını ve bir token\'ın doğuşunu adım adım izle.',
+    codeLabel: 'logon akışı',
+    cmd: 'LsaLogonUser(...)',
+    foot: 'Değerler kavramsaldır. ← → tuşlarıyla da ilerleyebilirsin.',
+    code: [
+      { t: '<span class="c">// 1) Winlogon kimlik bilgisini toplar</span>' },
+      { t: 'CredUIPromptForWindowsCredentials(...)' },
+      { t: '<span class="c">// 2) LSASS\'a devredilir</span>' },
+      { t: 'LsaLogonUser(user, domain, password, ...)' },
+      { t: '<span class="c">// 3) authentication package doğrular</span>' },
+      { t: 'MSV1_0 / Kerberos SSP → kimlik?' },
+      { t: '<span class="c">// 4) logon session + token üretilir</span>' },
+      { t: 'NtCreateToken-equiv → hToken' },
+      { t: '<span class="c">// 5) Winlogon token ile masaüstünü açar</span>' },
+      { t: 'CreateProcessAsUser(hToken, "explorer.exe")' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Kimlik toplanır', stage: 0,
+        text: 'Winlogon güvenli masaüstünde (Ctrl+Alt+Del = Secure Attention Sequence) kullanıcı adı ve parolayı alır. Bu sır henüz hiçbir yere yazılmaz; doğrudan LSA\'ya devredilir.',
+        term: ['secure desktop: kimlik alındı'] },
+      { pc: [3,4], title: 'LSASS devralır', stage: 1,
+        text: '<code>LsaLogonUser</code> çağrısıyla kimlik bilgisi LSASS\'a geçer. LSASS doğru authentication package\'ı seçer: yerel hesap için MSV1_0 (NTLM), domain için Kerberos.',
+        term: ['LSASS: logon isteği', 'paket seçildi: Kerberos SSP'] },
+      { pc: [5,6], title: 'Doğrulama', stage: 2,
+        text: 'Paket kimliği doğrular: yerelde SAM veritabanındaki hash ile karşılaştırma; domainde KDC\'den TGT alma. Başarısızsa <code>STATUS_LOGON_FAILURE</code>.',
+        term: ['Kerberos: AS-REQ → TGT alındı', 'kimlik doğrulandı'] },
+      { pc: [7,8], title: 'Logon session + token', stage: 3,
+        text: 'LSASS bir logon session (benzersiz LUID) ve ona bağlı bir <b>access token</b> üretir: kullanıcı SID\'i, grup SID\'leri, privilege\'lar ve integrity burada doldurulur. Önceki modülün token\'ı tam olarak budur.',
+        term: ['logon session: LUID 0x3e7f1', 'token üretildi: SID + gruplar + privileges'] },
+      { pc: [9,10], title: 'Masaüstü başlar', stage: 4,
+        text: 'Winlogon <code>CreateProcessAsUser</code> ile explorer.exe\'yi bu token\'la başlatır. Artık bu kullanıcının tüm süreçleri bu primary token\'ı miras alır ve her erişim kararı ona göre verilir.',
+        term: ['explorer.exe başladı (primary token)', 'oturum hazır'] }
+    ],
+    render: function (s, el, u) {
+      var nodes = [
+        { b: 'WINLOGON', t: 'kimlik güvenli masaüstünde toplanır' },
+        { b: 'LSASS', t: 'LsaLogonUser — paket seçimi' },
+        { b: 'AUTH PACKAGE', t: 'MSV1_0 (NTLM) / Kerberos SSP doğrular' },
+        { b: 'LOGON SESSION + TOKEN', t: 'SID, gruplar, privileges, integrity' },
+        { b: 'USER PROCESSES', t: 'token miras alınır' }
+      ];
+      el.innerHTML = '<p class="lab-label">Logon → token akışı</p><div class="flow2">' +
+        nodes.map(function (n, i) {
+          return '<div class="node' + (i === s.stage ? ' on' : '') + '"><b>' + n.b + '</b><p>' + n.t + '</p></div>';
+        }).join('') + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: logon, kimlik sırları ve iki protokol',
+    html: `<p class="lead">Lab logon\'dan token\'a giden yolun iskeletini gösterdi. Asıl ayrıntı, LSA\'nın mimarisinde, kimlik sırlarının nerede durduğunda, NTLM\'in challenge-response matematiğinde, Kerberos biletinin anatomisinde ve bütün bunları koruyan modern savunmalardadır. Bu bölüm o katmanları Microsoft Learn, <i>Windows Internals</i> / James Forshaw\'ın <i>Windows Security Internals</i> kitabı (Türkçe özet, birebir aktarım değil) ve açık protokol belgeleri (Kerberos RFC 4120, NTLM MS-NLMP) seviyesinde açar. Saldırı başlıkları yalnızca kavramsal ve savunma amaçlıdır.</p>
+
+<h3>1. LSA, LSASS ve interaktif logon mimarisi</h3>
+<p>Windows\'ta güvenlik politikasını uygulayan iki parça vardır: çekirdekteki <b>Security Reference Monitor</b> (erişim kararları, bkz. [[win-security-model]]) ve kullanıcı alanındaki <b>LSA</b> (Local Security Authority). LSA, <code>lsass.exe</code> sürecinde yaşar ve kimlik doğrulamanın tamamını yürütür: parolayı doğrular, logon session\'ı kurar, token\'ı üretir, ağ kimlik doğrulama protokollerini (NTLM, Kerberos) çalıştırır ve kimlik sırlarını bellekte tutar.</p>
+<p>İnteraktif oturum açmanın oyuncuları:</p>
+<div class="deflist">
+<div><dt>winlogon.exe</dt><dd>İnteraktif oturum yöneticisi. <b>SAS</b>\'ı (Secure Attention Sequence — Ctrl+Alt+Del) dinler: bu kombinasyon donanım/çekirdek üzerinden doğrudan winlogon\'a gider, böylece parola ekranını taklit eden sahte bir uygulama araya giremez (anti-spoofing). Winlogon ayrıca <b>güvenli masaüstü</b>ne geçişi yönetir.</dd></div>
+<div><dt>LogonUI + credential provider</dt><dd>Parola/PIN/biyometri girişini toplayan arayüz. <b>Credential provider</b>\'lar (eski GINA\'nın yerini alan eklentiler) kimliği toplar ve winlogon\'a verir — Windows Hello, akıllı kart, parola her biri bir provider\'dır.</dd></div>
+<div><dt>LsaLogonUser</dt><dd>Winlogon toplanan kimliği bu çağrıyla LSA\'ya devreder. Buradan sonra sır LSASS\'ın içindedir; doğrulama ve token üretimi orada olur.</dd></div>
+<div><dt>logon session + LUID</dt><dd>Her başarılı doğrulama benzersiz bir <b>LUID</b> (locally unique identifier) taşıyan bir logon session üretir. Token bu oturuma bağlıdır; oturumun türetilmiş sırları (ör. Kerberos bilet önbelleği, NTLM hash\'i) da bu oturuma asılıdır. Aynı kullanıcının iki ayrı oturumu farklı LUID ve farklı sır kümesi taşır.</dd></div>
+</div>
+<p>Doğrulama başarılıysa LSA, access token\'ı inşa eder (kullanıcı SID\'i, grup SID\'leri, privilege listesi, integrity level) ve winlogon bununla kullanıcının ilk sürecini başlatır. Token\'ın alanları ve erişim kararında nasıl kullanıldığı [[win-security-model]] modülünün, token\'ı taşıyan sürecin iç yapısı (EPROCESS, PEB) ise [[win-process]] modülünün konusudur.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Logon ve LSA</div><p>Kitap logon\'un güven zincirini vurgular: SAS, girişi her zaman winlogon\'a bağlar; winlogon kimliği kendisi doğrulamaz, LSASS\'a devreder; LSASS doğru authentication package\'ı seçip doğrular ve oturum ile token\'ı üretir. Kritik tasarım kararı, parolanın yalnızca LSASS güven sınırının içinde işlenmesidir — üstteki UI katmanları sırrı yalnızca taşır, değerlendirmez.</p></div>
+
+<h3>2. SSPI, authentication package ve Negotiate</h3>
+<p>Uygulamaların her protokolü ayrı ayrı bilmesi gerekmez; aralarında <b>SSPI</b> (Security Support Provider Interface) soyutlaması vardır. Bir istemci ve sunucu "kimlik doğrula" dediğinde SSPI arkada bir <b>SSP</b> (Security Support Provider) seçer ve çalıştırır. Başlıca sağlayıcılar:</p>
+<div class="deflist">
+<div><dt>Kerberos SSP</dt><dd>Domain ortamının modern protokolü; bilet tabanlı. SPN çözülebiliyor ve KDC erişilebiliyorsa tercih edilir.</dd></div>
+<div><dt>MSV1_0 (NTLM)</dt><dd>Eski challenge-response protokolü; yerel hesaplar, çalışma grubu ve Kerberos\'un kullanılamadığı durumlar için. Durumsuzdur, merkez gerektirmez.</dd></div>
+<div><dt>Negotiate (SPNEGO)</dt><dd>Kerberos ile NTLM arasında <em>seçim yapan</em> sağlayıcı. Önce Kerberos\'u dener; mümkün değilse NTLM\'e düşer. Bu yüzden NTLM, "kapattım" sanıldığı ortamlarda bile sessizce devreye girebilir — savunmada dikkat edilen nokta budur.</dd></div>
+<div><dt>Schannel</dt><dd>TLS/SSL (ör. HTTPS, LDAPS) sağlayıcısı; sertifika tabanlı kimlik doğrulama.</dd></div>
+</div>
+<p>Her SSP aynı zamanda LSASS içinde yüklü bir <b>authentication package</b>\'tır. LSA hangi paketi çağıracağını logon türüne göre belirler: yerel hesap → MSV1_0, domain hesabı → Kerberos. "Kendin dene" bölümünde yüklü paketleri registry\'den okuyacaksın.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · SSPI / Negotiate</div><p>Belge SSPI\'yi, uygulamaların alttaki protokolden bağımsız biçimde kimlik doğrulaması yapmasını sağlayan ortak arayüz olarak tanımlar. Negotiate sağlayıcısı, istemci ve sunucunun ortak desteklediği en güçlü mekanizmayı seçer: Kerberos erişilebilirse onu, değilse NTLM\'i kullanır. Uygulama yalnızca "Negotiate" ister; hangi protokolün koştuğunu altyapı belirler.</p></div>
+
+<h3>3. Kimlik sırları nerede durur? SAM, LSA secrets, NTDS.dit</h3>
+<p>Kimlik doğrulamanın karşılaştırdığı "doğru cevap" bir yerde saklanır. Nerede saklandığı, savunmanın neyi koruması gerektiğini belirler:</p>
+<div class="deflist">
+<div><dt>SAM (Security Account Manager)</dt><dd>Yerel hesapların parola hash\'leri. <code>HKLM\\SAM</code> registry hive\'ında durur ve makineye özgü bir anahtarla (SYSKEY/bootkey) şifrelenir. Sakladığı şey parola değil, <b>NT hash</b>\'idir. Yerel logon\'da MSV1_0 bu hash\'le karşılaştırma yapar.</dd></div>
+<div><dt>LSA secrets</dt><dd><code>HKLM\\SECURITY</code> altında tutulan sistem sırları: servis hesaplarının parolaları, makine hesabı parolası, auto-logon parolası, bazı önbelleğe alınmış sırlar. Bunları okumak ayrı bir ayrıcalık ve SYSTEM bağlamı gerektirir.</dd></div>
+<div><dt>NTDS.dit (domain)</dt><dd>Domain Controller\'daki Active Directory veritabanı; <em>tüm</em> domain hesaplarının hash\'lerini (krbtgt dahil) tutar. Bir DC\'nin ele geçmesi bütün domainin ele geçmesidir — çünkü bu dosya domainin tüm sırlarını içerir.</dd></div>
+<div><dt>Cached domain credentials (DCC2 / MSCache v2)</dt><dd>DC erişilemezken dizüstü bilgisayarların yine de oturum açabilmesi için, son başarılı domain logon\'larının bir <em>doğrulayıcısı</em> yerel olarak önbelleğe alınır. Bu bir hash değil, PBKDF2 türevi bir doğrulayıcıdır: pass-the-hash\'te doğrudan kullanılamaz, ama zayıf parola çevrimdışı tahmin edilebilir. Savunma: güçlü parolalar ve önbellek sayısını sınırlamak.</dd></div>
+</div>
+<p>Ayrım kritiktir: SAM/NTDS\'teki NTLM hash\'leri <em>yeniden kullanılabilir</em> sırlardır (hash yeterlidir), cached credentials ise yalnızca <em>çevrimdışı kırılabilir</em> doğrulayıcılardır. LSASS belleği ise aktif oturumların <em>canlı</em> sırlarını (hash, oturum anahtarı, bilet) tutar — bu yüzden saldırganın en çok istediği yerdir ve Credential Guard\'ın koruduğu yerdir (bkz. §9).</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Credentials Processes in Windows Authentication</div><p>Belge, Windows\'un kimlik sırlarını farklı depolarda tuttuğunu anlatır: yerel hesap sırları SAM\'da, sistem/servis sırları LSA secrets\'ta, domain sırları DC\'deki dizin veritabanında. Çalışma zamanında LSASS, aktif oturumların türetilmiş sırlarını SSO (tek oturum açma) için bellekte tutar — kullanıcıdan her ağ erişiminde parola istememek için. Bu kolaylık aynı zamanda saldırı yüzeyidir ve izolasyon teknolojileriyle daraltılır.</p></div>
+
+<h3>4. NTLM: challenge-response ve neden hash = kimlik</h3>
+<p>NTLM\'in sakladığı sır <b>NT hash</b>\'tir: parolanın UTF-16LE kodlanıp MD4\'ten geçirilmiş hâli — <em>tuzsuz (unsalted)</em> ve iterasyonsuz. Ağ doğrulaması bu hash\'in bilindiğini kanıtlamaya dayanır, parolayı göndermeden. Üç mesajlık el sıkışma şöyledir:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">mesaj 1 · NEGOTIATE</span><span class="nm">istemci → sunucu</span><span class="sub">yetenekler/bayraklar; "NTLM konuşalım"</span></div>
+  <div class="bitcell sec wide"><span class="r">mesaj 2 · CHALLENGE</span><span class="nm">sunucu → istemci</span><span class="sub">8 baytlık rastgele server challenge (nonce) + hedef bilgisi</span></div>
+  <div class="bitcell ok wide"><span class="r">mesaj 3 · AUTHENTICATE</span><span class="nm">istemci → sunucu</span><span class="sub">NT hash + challenge → hesaplanan yanıt (NTLMv2: HMAC-MD5, istemci nonce, zaman damgası)</span></div>
+  <span class="legend">Parola hiçbir mesajda yoktur. Sunucu (ya da domaindeki DC) aynı hesabın hash\x27iyle aynı hesabı yapar ve yanıtı doğrular. NTLMv2, NTLMv1\x27in zayıflıklarını azaltır ama temel fikir aynıdır.</span>
+</div>
+<p>Buradaki tasarım gerçeği şudur: yanıtı üretmek için <em>parola değil, NT hash yeterlidir</em>. Yani hash, parolayla <b>işlevsel olarak eşdeğer</b> bir sırdır — buna <b>hash-equivalence</b> denir. Sonuç, savunma açısından anlaşılması gereken kavram olan <b>pass-the-hash</b>\'tir: bir saldırgan bir hesabın NT hash\'ini ele geçirirse, parolayı hiç bilmeden o hesabın ağ kimliğine bürünebilir, çünkü protokol zaten yalnızca hash bilgisini talep eder. Bu bir exploit değil, protokolün doğasının sonucudur. İşte bu yüzden NT hash\'i bir parola kadar hassas kabul edilmeli, NTLM mümkünse kapatılmalı ve LSASS belleği korunmalıdır — hash\'in kaçmaması pass-the-hash\'i engeller. (Teknik hedefin kavramsal çerçevesi: [[win-offense]].)</p>
+<div class="manpage src-spec"><div class="ref">MS-NLMP · NTLM Authentication Protocol</div><p>Açık protokol belgesi NTLM\'i üç mesajlık (NEGOTIATE, CHALLENGE, AUTHENTICATE) bir challenge-response şeması olarak tanımlar. Sunucu bir challenge üretir; istemci, kullanıcının anahtarından (NT hash\'ten türetilen) bir yanıt hesaplar. Belge, yanıtın bağlı olduğu tek sırrın bu türetilmiş anahtar olduğunu ortaya koyar — düz parola protokolde hiç yer almaz. Bu da hash\'in neden yeniden kullanılabilir bir kimlik olduğunu açıklar.</p></div>
+
+<h3>5. NTLM relay ve NTLM\'in neden emekliye ayrıldığı</h3>
+<p>NTLM\'in ikinci yapısal zayıflığı <b>relay</b>\'dir. Temel NTLM\'de istemcinin ürettiği yanıt, <em>bağlandığı belirli sunucuya</em> kriptografik olarak bağlı değildir ve karşılıklı kimlik doğrulama (mutual authentication) yoktur. Araya giren biri, istemciyi kendisine kimlik doğrulamaya ikna edip aynı challenge/response alışverişini <em>başka</em> bir sunucuya aktarabilir — kurbanın kimliğiyle o sunucuya giriş yapmış olur. Yine bir exploit değil, "yanıt hedefe bağlanmamış" tasarım gerçeğinin kötüye kullanımıdır.</p>
+<p>Savunmalar doğrudan bu mekanizmadan türer: <b>SMB signing</b> ve <b>LDAP signing</b> (oturumu imzalayıp araya girilen trafiği geçersiz kılar), <b>channel binding / EPA</b> (Extended Protection for Authentication — kimlik doğrulamayı alttaki TLS kanalına bağlar), ve en kesini, <b>NTLM\'i tümden devre dışı bırakıp Kerberos\'a geçmek</b>. Microsoft NTLM\'i eski (deprecated) ilan etmiştir; modern dağıtımlar NTLM kullanımını denetler, kısıtlar ve kaldırmayı hedefler. Negotiate\'in NTLM\'e sessiz düşüşü (bkz. §2) tam da bu yüzden izlenir.</p>
+<div class="manpage src-book"><div class="ref">Forshaw · NTLM Network Authentication</div><p>Kitap NTLM\'i PowerShell\'de adım adım kurup challenge-response türetmesini gösterir ve relay\'in neden mümkün olduğunu açıklar: istemcinin cevabı, bağlandığı hedefe bağlı değildir. Savunma — signing, channel binding, mümkünse NTLM\'i kapatmak — doğrudan bu gözlemden çıkar. Vurgu şudur: zayıflık bir kod hatası değil, protokolün bağlamsızlığıdır.</p></div>
+
+<h3>6. Kerberos: KDC ve üç ayaklı bilet değişimi</h3>
+<p>Kerberos, NTLM\'in iki zayıflığını da (yeniden kullanılabilir hash, relay) güvenilen üçüncü bir tarafla çözer: <b>KDC</b> (Key Distribution Center), Domain Controller üzerinde koşar ve iki hizmetten oluşur — <b>AS</b> (Authentication Service) ve <b>TGS</b> (Ticket-Granting Service). Her aktörün KDC ile paylaştığı uzun ömürlü bir anahtarı vardır (kullanıcıda paroladan türetilir; servislerde servis/bilgisayar hesabının anahtarı). Özel bir hesap olan <b>krbtgt</b>\'nin anahtarı ise TGT\'leri şifreler — bu anahtar domainin kök sırrıdır.</p>
+<div class="kx">
+  <div class="leg tgt"><div class="lh"><span>① AS-REQ / AS-REP</span><span class="ks">istemci ↔ AS</span></div><p>İstemci kimliğini kanıtlar (pre-authentication: zaman damgasını kendi anahtarıyla şifreler). AS karşılığında bir <b>TGT</b> (ticket-granting ticket) ve bir oturum anahtarı verir.</p><div class="enc">TGT, krbtgt anahtarıyla şifreli → istemci açamaz; oturum anahtarı, kullanıcı anahtarıyla şifreli → yalnızca o çözebilir</div></div>
+  <div class="leg"><div class="lh"><span>② TGS-REQ / TGS-REP</span><span class="ks">istemci ↔ TGS</span></div><p>İstemci TGT\'yi ve taze bir <b>authenticator</b>\'ı (oturum anahtarıyla şifreli, zaman damgalı) sunar; belirli bir servis (SPN) için bilet ister. TGS bir <b>servis bileti</b> döndürür.</p><div class="enc">servis bileti, hedef servisin hesabının anahtarıyla şifreli → yalnızca o servis açar</div></div>
+  <div class="leg"><div class="lh"><span>③ AP-REQ / AP-REP</span><span class="ks">istemci ↔ servis</span></div><p>İstemci servis biletini + yeni bir authenticator\'ı servise sunar. Servis bileti kendi anahtarıyla açar, authenticator\'ın zaman damgasını doğrular; isterse AP-REP ile kendini de kanıtlar (karşılıklı doğrulama).</p><div class="enc">servis KDC\x27ye hiç sormaz; kimlik ve yetki bilgisi biletin içindedir (bkz. PAC, §7)</div></div>
+  <span class="legend" style="font-family:var(--f-mono);font-size:11px;color:var(--muted)">Zaman damgaları + authenticator\x27lar tekrar (replay) saldırısını zorlaştırır (varsayılan saat kayması toleransı ~5 dk). Parola hiçbir ayakta ağda dolaşmaz.</span>
+</div>
+<p>Zincirin güzelliği: istemci bir kez TGT aldıktan sonra, her yeni servise erişimde parolayı yeniden kullanmaz; TGT\'yle yeni servis biletleri ister (single sign-on). Servisler de kullanıcıyı doğrulamak için DC\'ye gitmek zorunda değildir — gereken her şey, servisin kendi anahtarıyla açabildiği biletin içindedir.</p>
+<div class="manpage src-spec"><div class="ref">RFC 4120 · The Kerberos Network Authentication Service (V5)</div><p>RFC, protokolü üç alt-değişim olarak tanımlar: AS exchange (istemci ↔ AS, TGT elde etme), TGS exchange (TGT ile servis bileti elde etme) ve CS/AP exchange (bileti servise sunma). Biletler, yalnızca hedef principal\'ın uzun ömürlü anahtarıyla şifrelenir; authenticator\'lar oturum anahtarıyla şifreli zaman damgaları taşıyarak tazeligi (freshness) kanıtlar. Güven, her principal ile KDC arasında paylaşılan anahtarlardan doğar.</p></div>
+
+<h3>7. Bilet anatomisi ve PAC</h3>
+<p>Bir Kerberos bileti iki parçalıdır: istemcinin görebildiği meta veri (hangi servis, geçerlilik süresi) ve yalnızca hedef principal\'ın anahtarıyla açılabilen <b>şifreli kısım</b> (oturum anahtarı, istemci kimliği, bayraklar, zaman damgaları). Windows ayrıca biletin yetkilendirme verisine (<code>authorization-data</code>) bir Microsoft eklentisi gömer: <b>PAC</b> (Privilege Attribute Certificate).</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">bilet</span><span class="nm">açık kısım</span><span class="sub">servis adı (SPN), realm, geçerlilik aralığı</span></div>
+  <div class="bitcell k wide"><span class="r">şifreli kısım</span><span class="nm">oturum anahtarı + kimlik</span><span class="sub">yalnızca hedefin anahtarıyla açılır; istemci SID\x27i, bayraklar, zaman damgaları</span></div>
+  <div class="bitcell ok wide"><span class="r">authorization-data</span><span class="nm">PAC</span><span class="sub">kullanıcının grup SID\x27leri + privilege bilgisi → servis token\x27ı bununla kurar</span></div>
+  <div class="bitcell sec"><span class="r">PAC içi</span><span class="nm">imzalar</span><span class="sub">servis anahtarı + krbtgt anahtarı ile imza → PAC\x27ın kurcalanmadığını kanıtlar</span></div>
+  <span class="legend">PAC sayesinde servis, kullanıcının gruplarını öğrenmek için DC\x27ye gitmeden yetki kararı verebilir: biletin içindeki SID\x27lerle doğrudan bir access token kurar.</span>
+</div>
+<p>PAC, Kerberos\'un neden [[win-security-model]] ile bu kadar iç içe olduğunu açıklar: bilet yalnızca "bu kullanıcı doğrulandı" demez, kullanıcının <em>hangi gruplarda</em> olduğunu da taşır, servis de bunu doğrudan bir access token\'a çevirir. PAC\'ın iki imzası (biri servis anahtarıyla, biri krbtgt anahtarıyla) PAC\'ın içeriğinin — örneğin grup üyeliklerinin — sonradan değiştirilmediğini garanti etmek içindir; bu imza doğrulaması, aşağıdaki sahte-bilet saldırılarına karşı savunmanın çekirdeğidir.</p>
+
+<h3>8. Kerberos\'a karşı saldırılar — kavramsal ve savunma amaçlı</h3>
+<p>Aşağıdakiler <em>teknik reçete değil</em>; her birinin amacı, <b>hangi sırrın neden bu kadar hassas olduğunu</b> ve savunmanın neyi koruması gerektiğini göstermektir. Hepsi ortak bir temaya dayanır: Kerberos\'ta güven anahtarlardan gelir, dolayısıyla bir anahtar sızarsa o anahtarla kurulan her şey taklit edilebilir.</p>
+<div class="deflist">
+<div><dt>pass-the-ticket (PtT)</dt><dd>Bellekteki (LSASS\'taki) bir TGT veya servis bileti çalınıp başka bir oturumda yeniden kullanılır — NTLM\'deki pass-the-hash\'in bilet karşılığı. <b>Çıkarım:</b> bilet önbelleği de hash kadar hassastır; LSASS\'ın korunması (§9) biletleri de korur.</dd></div>
+<div><dt>golden ticket</dt><dd><b>krbtgt</b> anahtarı ele geçirilirse, saldırgan geçerli görünen <em>herhangi bir TGT</em>\'yi (istediği kullanıcı ve gruplarla) kendi imzalayabilir — KDC bunu meşru sayar. Bu, tam domain ele geçmesidir. <b>Çıkarım:</b> krbtgt domainin kök sırrıdır; bir DC uzlaşması sonrası krbtgt parolası (iki kez, çoğaltma aralığına dikkat ederek) döndürülmelidir.</dd></div>
+<div><dt>silver ticket</dt><dd>Bir <em>servis hesabının</em> anahtarı ele geçirilirse, saldırgan yalnızca o servis için sahte bir servis bileti üretebilir (krbtgt gerekmez). Kapsam dardır ama PAC doğrulaması zayıfsa fark edilmeyebilir. <b>Çıkarım:</b> servis hesabı parolaları ve PAC imza doğrulaması önemlidir.</dd></div>
+<div><dt>Kerberoasting</dt><dd>Herhangi bir kimliği doğrulanmış kullanıcı, bir SPN için servis bileti isteyebilir ve bu bilet <em>servis hesabının anahtarıyla</em> şifrelidir. Zayıf bir servis parolası, bu bilet çevrimdışı tahmin edilerek kırılabilir. <b>Çıkarım:</b> servis hesaplarına uzun, rastgele parolalar; mümkünse <b>gMSA</b> (group Managed Service Account — sistemin otomatik ürettiği 120+ karakterlik parolalar) ve güçlü (AES) şifreleme türleri.</dd></div>
+</div>
+<p>Ortak ders: bu tekniklerin hiçbiri bir yazılım açığı değildir; hepsi "anahtarı bilen, o anahtarla kurulan kimliği taklit edebilir" gerçeğinin sonucudur. Bu yüzden Active Directory sertleştirmesinin merkezi, <b>anahtar hijyeni</b>dir: krbtgt ve servis anahtarlarını korumak, ayrıcalıklı hesapları katmanlamak (tiering), delegation\'ı kısıtlamak (unconstrained yerine constrained) ve kimlik sırlarını LSASS\'ta izole etmek.</p>
+<div class="manpage src-book"><div class="ref">Forshaw · Kerberos ve delegation</div><p>Kitap, interaktif ve ağ kimlik doğrulamasının Kerberos\'ta TGT ve servis biletleriyle nasıl yürüdüğünü, delegation türlerinin (unconstrained/constrained/resource-based) neden kritik olduğunu açıklar. Unconstrained delegation bir sunucuya kullanıcının TGT\'sini emanet eder — ele geçen sunucu kullanıcıyı her yerde taklit edebilir; constrained delegation bunu belirli servislere sınırlar. Vurgu: biletlerin ve anahtarların dolaşım sınırlarını daraltmak, AD güvenliğinin özüdür.</p></div>
+
+<h3>9. Sırları korumak: Credential Guard, LSASS PPL ve SeDebugPrivilege</h3>
+<p>Buraya kadarki her saldırı aynı kaynağa bakıyor: <b>LSASS belleği</b>, çünkü aktif oturumların hash\'leri, oturum anahtarları ve biletleri orada canlı durur. Modern Windows savunması tam da bu belleği erişilmez kılmaya odaklanır:</p>
+<div class="deflist">
+<div><dt>Credential Guard (VBS)</dt><dd>Sanallaştırma temelli güvenlik (VBS) kullanarak kimlik sırlarını normal çekirdekten (VTL0) <em>izole bir LSA sürecine</em> (VTL1, secure kernel) taşır. Artık LSASS\'ın kendisi ele geçse bile NT hash\'leri ve Kerberos TGT anahtarları onun adres uzayında yoktur — izole trustlet\'tedir. Böylece pass-the-hash / pass-the-ticket için gereken ham sır bellekten okunamaz. Aynı VBS/VTL1 temeli [[win-integrity]] modülünün konusudur.</dd></div>
+<div><dt>LSASS PPL (RunAsPPL)</dt><dd><code>RunAsPPL</code> ayarı, <code>lsass.exe</code>\'yi bir <b>Protected Process Light</b> yapar. PPL koruma seviyeleri sayesinde, daha düşük seviyeli bir süreç (yönetici dahil) LSASS\'ın belleğini okumak için onu açamaz. Bu, "LSASS\'ı aç ve belleğini oku" biçimindeki naif kimlik dökmeyi doğrudan keser. PPL mekanizması [[win-process]] ve [[win-integrity]] modüllerinde ayrıntılanır.</dd></div>
+<div><dt>SeDebugPrivilege → LSASS</dt><dd>Neden bu privilege bu kadar hassas? [[win-security-model]]\'de görüldüğü gibi <code>SeDebugPrivilege</code>, access check\'in DACL aşamasını baypas ederek <em>herhangi bir sürecin</em> (SYSTEM dahil) belleğine tam erişim açar. PPL ve Credential Guard olmadan, bu privilege\'a sahip bir süreç LSASS belleğini okuyabilir. Bu yüzden SeDebugPrivilege yalnızca güvenilen araçlara verilmeli, denetlenmeli; PPL ve Credential Guard ise onu bile etkisizleştiren ek katmanlardır.</dd></div>
+</div>
+<p>Savunmanın mantığı katmanlıdır: SeDebugPrivilege\'ı sınırlamak ilk hattır; PPL, privilege\'ı olan bir saldırganı bile LSASS\'tan uzak tutar; Credential Guard ise sırrı en baştan LSASS\'ın erişemeyeceği bir dünyaya koyar. Hiçbiri tek başına mutlak değildir (ör. Credential Guard uygun donanım ve yapılandırma ister), ama birlikte kimlik hırsızlığının zeminini radikal biçimde daraltırlar.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Credential Guard</div><p>Belge Credential Guard\'ı, VBS kullanarak sırları (NTLM hash\'leri, Kerberos bilet-verme anahtarları) izole bir ortamda tutan bir koruma olarak tanımlar: yalnızca ayrıcalıklı sistem yazılımı bu sırlara erişebilir; normal çekirdek ve kullanıcı alanı erişemez. Amaç, LSASS tehlikeye girse bile türetilmiş kimlik sırlarının pass-the-hash / pass-the-ticket için çalınamamasıdır. Uygun donanım ve yapılandırma gerektirir.</p></div>
+
+<h3>10. Windows Hello, FIDO2 ve Linux ile karşılaştırma</h3>
+<p>Tüm bu saldırı-savunma dansı, ortak bir kök nedene dayanır: <b>paylaşılan sır</b>. Parola (ve türevi hash) hem kullanıcıda hem sunucuda bulunan bir sırdır; çalınabilir, tekrar kullanılabilir, relay edilebilir. Modern kimlik doğrulama bu kökü hedef alır: <b>Windows Hello / FIDO2</b> paylaşılan sır yerine <b>asimetrik anahtar çifti</b> kullanır. Özel anahtar cihazın <b>TPM</b>\'inde (ya da güvenli donanımda) üretilir ve oradan hiç çıkmaz; sunucu yalnızca açık anahtarı bilir. Kimlik doğrulama, bir meydan okumayı özel anahtarla imzalamaktır — sunucuda çalınabilecek bir sır yoktur, biyometri/PIN yalnızca yerel olarak anahtarı açar, ve kimlik doğrulama kaynağa (origin) bağlı olduğundan phishing\'e dayanıklıdır. Dahası, LSASS\'ta çalınacak yeniden-kullanılabilir bir sır kalmaz.</p>
+<p>Linux ile karşılaştırma, aynı sorunların farklı mekanizmalarla çözüldüğünü gösterir:</p>
+<div class="deflist">
+<div><dt>Pluggable framework</dt><dd>Windows\'un authentication package / credential provider yapısının Linux karşılığı <b>PAM</b> (Pluggable Authentication Modules): doğrulama mantığı takılabilir modüllere bölünür. İkisi de "parolayı nasıl doğrularız" sorusunu eklentilere devreder.</dd></div>
+<div><dt>Yerel parola deposu</dt><dd>SAM\'ın karşılığı <code>/etc/shadow</code>\'dur — ama kritik bir farkla: shadow, parolayı <em>tuzlu ve iterasyonlu</em> bir algoritmayla (yescrypt, sha512crypt) saklar. NT hash\'in tuzsuz MD4\'ü, çevrimdışı kırmayı ve pass-the-hash\'i Windows\'ta daha kolay kılan tarihsel bir zayıflıktır.</dd></div>
+<div><dt>Kerberos</dt><dd>Kerberos aslında MIT kökenlidir ve Linux\'ta da (MIT/Heimdal, SSSD/winbind üzerinden) kurumsal tek oturum açma için kullanılır — RFC 4120 her iki dünyada da aynıdır. Windows\'un katkısı, PAC ile biletin içine yetkilendirme (grup SID\'leri) gömmektir.</dd></div>
+</div>
+<p>Kullanıcıdan çekirdeğe geçişin (user/kernel boundary) her iki sistemde de syscall ile olduğunu [[linux-syscalls]] modülünde görmüştük; kimlik doğrulama ise o sınırın <em>üstünde</em>, kullanıcı alanındaki güvenilen bir süreçte (LSASS / PAM yığını) yürür. Ortak yön şudur: parolayı değerlendiren kod, sistemin en çok korunan güven sınırlarından biridir — ve kimlik sırları paylaşılan bir sır olmaktan çıkıp donanıma bağlı asimetrik bir anahtara dönüştükçe, bu modüldeki saldırı sınıflarının çoğu anlamsızlaşır.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Windows Hello for Business</div><p>Belge Windows Hello for Business\'ı, parola yerine cihaza bağlı asimetrik kimlik bilgileri kullanan bir yöntem olarak tanımlar: özel anahtar TPM\'de korunur, biyometri veya PIN yalnızca yerel olarak anahtarı açar, ve kimlik doğrulama açık-anahtar kriptografisiyle yapılır. Sunucu tarafında yeniden kullanılabilir bir paylaşılan sır bulunmadığından, bu model parola tabanlı saldırı sınıflarının (replay, phishing, sunucu-tarafı sır hırsızlığı) çoğunu ortadan kaldırmayı hedefler.</p></div>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir Kerberos oturumunun doğuşu',
+    html: '<p class="prose">Lab, interaktif logon\'u token\'a kadar izledi. Burada aynı hikâyenin domain tarafını, bir kullanıcının bir dosya sunucusuna (SPN <code>cifs/fs01</code>) Kerberos ile erişmesinin adım adım izlediği yolu açıyoruz. Akış ve kavramlar RFC 4120 ile Microsoft\'un belgelediği Kerberos modeline dayanır; bazı iç bileşen adları sürümden sürüme değişebilir (bkz. belirsizlikler).</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">logon → Kerberos SSP</span><span class="where">LSASS · authentication package</span><p>Kullanıcı domain hesabıyla oturum açar. LSA, Kerberos SSP\'yi seçer; kullanıcının parolasından uzun ömürlü anahtar türetilir. Henüz hiçbir bilet yok.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AS-REQ → AS-REP</span><span class="where">istemci → KDC (AS) · Domain Controller</span><p>İstemci pre-authentication yapar (zaman damgasını kendi anahtarıyla şifreler). AS, <strong>krbtgt anahtarıyla şifreli bir TGT</strong> ve kullanıcı anahtarıyla şifreli bir oturum anahtarı döndürür. İstemci TGT\'nin içini göremez; yalnızca taşır.</p></div></li>' +
+      '<li class="boundary"><div>artık istemcinin bir TGT\'si var · önbelleğe (LSASS) kondu</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">TGS-REQ → TGS-REP</span><span class="where">istemci → KDC (TGS) · Domain Controller</span><p>İstemci dosya sunucusuna erişmek ister. TGT\'yi ve taze bir authenticator\'ı TGS\'e sunup <code>cifs/fs01</code> için bilet ister. TGS, <strong>dosya sunucusunun hesabının anahtarıyla şifreli bir servis bileti</strong> üretir; içine kullanıcının PAC\'ını (grup SID\'leri) gömer ve imzalar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AP-REQ → AP-REP</span><span class="where">istemci → dosya sunucusu (SMB)</span><p>İstemci servis biletini + yeni bir authenticator\'ı sunucuya sunar. Sunucu bileti <em>kendi anahtarıyla</em> açar (KDC\'ye hiç sormadan), authenticator\'ın zaman damgasını doğrular ve isteğe bağlı AP-REP ile kendini kanıtlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PAC → access token</span><span class="where">dosya sunucusu · LSA</span><p>Sunucu, biletin PAC\'ındaki kullanıcı ve grup SID\'lerini (imzayı doğruladıktan sonra) alır ve istemci adına yerel bir <strong>access token</strong> kurar. Artık her dosya erişimi bu token ile SRM access check\'ine girer — bkz. [[win-security-model]].</p></div></li>' +
+      '<li class="boundary"><div>kimlik kanıtlandı · erişim kararı artık yerel token + DACL ile verilir</div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Özet: Kerberos üç ayaklı bir güven zinciridir — parola bir kez anahtar türetir, sonra her şey biletlerle yürür. Dikkat edilecek nokta, güvenin tamamen <em>anahtarlara</em> dayanmasıdır: krbtgt anahtarı TGT\'leri, servis anahtarı servis biletlerini imzalar/şifreler. Bir anahtar sızarsa, o anahtarla kurulan kimlik taklit edilebilir (§8) — savunma da bu yüzden anahtar hijyenine ve LSASS izolasyonuna (§9) odaklanır.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Kendi kimliğine ve logon oturumuna bak (whoami)', p: 'Windows deneyi (komutlar bir Windows makinesinde çalıştırılır; çıktılar temsilîdir). <code>/user</code> kullanıcı SID\'ini, <code>/logonid</code> ise bu oturumun LUID\'ini gösterir — labdaki "logon session + token" adımının gerçek karşılığı. Token\'ın tüm alanlarını (gruplar, privilege\'lar, integrity) <code>whoami /all</code> ile görebilirsin ([[win-security-model]]).',
+        shells: [{ label: 'cmd · Windows · temsilî çıktı', copy: 'whoami /user & whoami /logonid', pre: '<span class="c">&gt;</span> whoami /user\n\nUSER INFORMATION\n----------------\nUser Name   SID\n=========== ==============================\nlab\\ahmet   S-1-5-21-1844237615-...-1001\n\n<span class="c">&gt;</span> whoami /logonid\nLogonId is S-1-5-5-0-3729481   <span class="c"># bu oturumun LUID\'i (logon session)</span>' }] },
+      { h3: '2. Kerberos biletlerini gör (klist)', p: 'Windows deneyi. Mevcut oturumun önbelleğindeki TGT ve servis biletlerini listeler — §6\'daki üç ayaklı değişimin çıktısı. <code>krbtgt/...</code> satırı TGT\'dir; diğer satırlar eriştiğin servisler için alınmış servis biletleridir. Şifreleme türü (ör. AES256) da burada görünür.',
+        shells: [{ label: 'cmd · Windows · temsilî çıktı', copy: 'klist', pre: '<span class="c">&gt;</span> klist\n\nCurrent LogonId is 0:0x3e7f1\nCached Tickets: (2)\n\n#0&gt;  Client: ahmet @ LAB.LOCAL\n     Server: <span class="y">krbtgt/LAB.LOCAL</span> @ LAB.LOCAL   <span class="c"># ← TGT</span>\n     KerbTicket Encryption Type: AES-256-CTS-HMAC-SHA1-96\n     Start Time / End Time / Renew Time ...\n#1&gt;  Client: ahmet @ LAB.LOCAL\n     Server: <span class="y">cifs/fs01.lab.local</span> @ LAB.LOCAL  <span class="c"># ← servis bileti</span>' }] },
+      { h3: '3. Hangi güvenlik paketleri yüklü?', p: 'Windows deneyi. LSA\'nın yüklediği authentication package / SSP listesini registry\'den okur (§1b). <code>kerberos</code>, <code>msv1_0</code> (NTLM), <code>schannel</code> (TLS) ve Negotiate\'in bileşenlerini görürsün. <code>wdigest</code>\'in varlığı/ayarı, eski düz-metin sır davranışı açısından savunmada incelenir.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: 'Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa" -Name "Security Packages"', pre: '<span class="c">PS&gt;</span> Get-ItemProperty "HKLM:\\...\\Lsa" -Name "Security Packages"\n\nSecurity Packages : {kerberos, msv1_0, schannel, wdigest...}\n<span class="c"># LSA\'nın yüklediği SSP/authentication package\'lar</span>' }] },
+      { h3: '4. LSASS sürecini ve korumasını incele (Get-Process)', p: 'Windows deneyi. LSASS\'ın çalıştığını doğrular. §9\'daki koruma: eğer <code>RunAsPPL</code> etkinse, LSASS bir Protected Process Light\'tır ve normal yönetici bile belleğini açamaz. Aşağıdaki sorgu, bir sürecin korumalı (PPL) olup olmadığını ima eden alanı okumayı dener — dönüş erişim kısıtı, tam da korumanın işaretidir.',
+        shells: [{ label: 'PowerShell (yönetici) · Windows · temsilî çıktı', copy: 'Get-Process lsass | Select-Object Id, ProcessName, Path', pre: '<span class="c">PS&gt;</span> Get-Process lsass | Select Id, ProcessName, Path\n\n  Id ProcessName Path\n  -- ----------- ----\n 712 lsass       C:\\Windows\\System32\\lsass.exe\n<span class="c"># RunAsPPL etkinse: lsass bir PPL\'dir; belleğini okumak için</span>\n<span class="c"># OpenProcess girişimi daha düşük koruma seviyesinden reddedilir.</span>\n<span class="c"># Credential Guard ayrıca sırları VTL1\'e taşır (bellekte ham sır yok).</span>' }] },
+      { h3: '5. Domain güven ve DC durumu (nltest)', p: 'Windows deneyi (domaine katılı makine). <code>nltest</code>, güvenli kanalı (secure channel) ve domain controller\'ları sorgular — Kerberos\'un dayandığı KDC\'nin erişilebilirliğini doğrular. <code>/sc_query</code> makinenin DC ile güvenli kanalının sağlığını gösterir.',
+        shells: [{ label: 'cmd · Windows · temsilî çıktı', copy: 'nltest /dsgetdc:lab.local', pre: '<span class="c">&gt;</span> nltest /dsgetdc:lab.local\n           DC: \\\\DC01.lab.local\n      Address: \\\\10.0.0.10\n     Dom Name: lab.local\n        Flags: PDC GC DS LDAP KDC ...   <span class="c"># bu DC bir KDC</span>\nThe command completed successfully\n\n<span class="c">&gt;</span> nltest /sc_query:lab.local\n<span class="c"># makine ↔ DC güvenli kanalının durumu</span>' }] },
+      { h3: '6. Aktif logon oturumlarını listele (Sysinternals logonsessions)', p: 'Windows deneyi (Sysinternals logonsessions, yönetici). Sistemdeki tüm logon session\'ları, her birinin kimliğini, auth package\'ını ve logon türünü (interactive, network, service...) gösterir — §1\'deki "logon session + LUID" kavramının canlı listesi.',
+        shells: [{ label: 'cmd (yönetici) · Windows · temsilî çıktı', copy: 'logonsessions.exe', pre: '<span class="c">&gt;</span> logonsessions\n\n[0] Logon session 00000000:0x3e7:\n    User name:    WORKGROUP\\SYSTEM\n    Auth package: NTLM\n    Logon type:   (none)\n[1] Logon session 00000000:0x3e7f1:\n    User name:    LAB\\ahmet\n    Auth package: <span class="y">Kerberos</span>\n    Logon type:   Interactive' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'NTLM kimlik doğrulamasında ağ üzerinden ne gönderilir?', opts: ['Parolanın düz hâli', 'Parolanın NT hash\'inden türetilen bir challenge yanıtı', 'Kerberos bileti'], answer: 'Parolanın NT hash\'inden türetilen bir challenge yanıtı',
+        ok: 'Doğru. Parola hiç gitmez; sunucunun challenge\'ına NT hash\'ten türetilen bir yanıt üretilir. Hash yeterli (etkin) bir sır olduğu için pass-the-hash kavramsal olarak mümkündür — bu yüzden hash bir parola kadar korunmalıdır.', no: 'İpucu: NTLM bir challenge-response şemasıdır, parola gönderilmez; gönderilen hash\'ten türetilir.' },
+      { q: 'Kerberos\'ta bir kullanıcı bir dosya sunucusuna erişmeden önce sırasıyla ne alır?', opts: ['Doğrudan sunucu parolası', 'Önce AS\'ten bir TGT, sonra TGS\'ten o servis için bir servis bileti', 'Sadece NTLM hash\'i'], answer: 'Önce AS\'ten bir TGT, sonra TGS\'ten o servis için bir servis bileti',
+        ok: 'Doğru. AS-REQ/AS-REP ile TGT alınır (krbtgt anahtarıyla şifreli), sonra TGS-REQ/TGS-REP ile TGT sunulup servis bileti alınır; AP-REQ ile bilet servise sunulur.', no: 'Tekrar dene. Kerberos üç ayaklıdır: AS\'ten TGT, TGS\'ten servis bileti, sonra servise AP-REQ.' },
+      { q: 'golden ticket neden tam domain ele geçmesi anlamına gelir?', opts: ['Çünkü bir servis hesabının parolasını kırar', 'Çünkü krbtgt anahtarıyla saldırgan istediği içerikte geçerli TGT\'ler imzalayabilir', 'Çünkü NTLM relay\'i kolaylaştırır'], answer: 'Çünkü krbtgt anahtarıyla saldırgan istediği içerikte geçerli TGT\'ler imzalayabilir',
+        ok: 'Doğru. TGT\'leri krbtgt anahtarı şifreler/imzalar; bu anahtar sızarsa KDC\'nin meşru sayacağı herhangi bir TGT üretilebilir. Bu yüzden krbtgt domainin kök sırrıdır ve uzlaşma sonrası döndürülmelidir.', no: 'İpucu: TGT\'leri hangi anahtar imzalar? O anahtar ele geçerse ne üretilebilir?' },
+      { q: 'Credential Guard, LSASS ele geçse bile pass-the-hash\'i neden zorlaştırır?', opts: ['LSASS\'ı tamamen devre dışı bırakır', 'Kimlik sırlarını VBS ile izole bir ortama (VTL1) taşır; ham hash/anahtar LSASS belleğinde bulunmaz', 'Parolaları düz metin olarak şifreler'], answer: 'Kimlik sırlarını VBS ile izole bir ortama (VTL1) taşır; ham hash/anahtar LSASS belleğinde bulunmaz',
+        ok: 'Doğru. Credential Guard, NT hash\'leri ve Kerberos anahtarlarını normal çekirdeğin (VTL0) erişemeyeceği izole bir süreçte tutar; LSASS tehlikeye girse de çalınacak ham sır orada değildir. PPL ve SeDebugPrivilege sınırlaması bunu tamamlar.', no: 'İpucu: saldırı LSASS belleğindeki ham sırrı ister. Credential Guard o sırrı nereye taşır?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Windows Modül 9', title: 'Süreç ve thread iç yapısı', desc: 'Token\'ı taşıyan sürecin kendisi: EPROCESS, PEB, handle tablosu, sanal bellek ve LSASS\'ı koruyan PPL seviyeleri.' },
+  sources: [
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthn/lsa-authentication', text: 'Microsoft Learn: LSA Authentication', note: 'LSA, authentication package (resmi)' },
+    { href: 'https://learn.microsoft.com/en-us/windows-server/security/windows-authentication/credentials-processes-in-windows-authentication', text: 'Microsoft Learn: Credentials Processes', note: 'SAM, LSA secrets, sır depoları' },
+    { href: 'https://learn.microsoft.com/en-us/windows-server/security/kerberos/kerberos-authentication-overview', text: 'Microsoft Learn: Kerberos Overview', note: 'TGT/servis bileti akışı' },
+    { href: 'https://www.rfc-editor.org/rfc/rfc4120', text: 'RFC 4120: Kerberos V5', note: 'AS/TGS/AP değişimi (birincil spec)' },
+    { href: 'https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/', text: 'MS-NLMP: NTLM Protocol', note: 'üç mesajlık challenge-response (spec)' },
+    { href: 'https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/', text: 'Microsoft Learn: Credential Guard', note: 'VBS ile LSASS sır izolasyonu' },
+    { href: 'https://learn.microsoft.com/en-us/windows-server/security/credentials-protection-and-management/configuring-additional-lsa-protection', text: 'Microsoft Learn: LSA Protection (RunAsPPL)', note: 'LSASS PPL koruması' },
+    { href: 'https://learn.microsoft.com/en-us/windows/security/identity-protection/hello-for-business/', text: 'Microsoft Learn: Windows Hello for Business', note: 'FIDO2 / TPM / parolasız' },
+    { href: 'https://www.microsoftpressstore.com/store/windows-internals-part-1-9780135462409', text: 'Windows Internals, Part 1 (7th ed.)', note: 'Böl. 7: Security, LSA, logon' },
+    { href: 'https://nostarch.com/windows-security-internals', text: 'James Forshaw — Windows Security Internals', note: 'NTLM, Kerberos, delegation derinlemesine' }
+  ],
+  pageTitle: 'Kimlik doğrulama: LSASS, NTLM, Kerberos'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

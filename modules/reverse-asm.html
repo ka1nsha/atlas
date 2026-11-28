@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Assembly ve çağrı sözleşmeleri okuma</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.regs { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px,1fr)); gap: 7px; }
+.regs .r { border: 1.5px solid var(--line); border-radius: 8px; background: var(--surface); padding: 7px 10px; font-family: var(--f-mono); font-size: 12.5px; transition: border-color .15s, background .15s; }
+.regs .r.hot { border-color: var(--track); background: var(--track-soft); }
+.regs .r b { color: var(--track); } .regs .r span { color: var(--muted); display: block; font-size: 11px; }
+.frame { display: grid; gap: 4px; margin-top: 12px; font-family: var(--f-mono); font-size: 12.5px; }
+.frame .fr { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 10px; background: var(--surface); display: flex; justify-content: space-between; gap: 10px; }
+.frame .fr.hot { border-color: var(--track); background: var(--track-soft); }
+.frame .fr span { color: var(--muted); }
+/* bu modüle özel görseller: RFLAGS bit şeridi + stack frame diyagramı (linux-vm .bitstrip esinli) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+.stk { display: grid; gap: 4px; margin: 14px 0; max-width: 440px; }
+.stk .srow { border: 1.5px solid var(--line); border-radius: 8px; padding: 7px 11px; background: var(--surface); display: flex; justify-content: space-between; gap: 12px; font-family: var(--f-mono); font-size: 12.5px; align-items: baseline; }
+.stk .srow .addr { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.stk .srow.hi { border-color: var(--track); background: var(--track-soft); } .stk .srow.hi .what { color: var(--track); }
+.stk .srow.dim { opacity: .55; border-style: dashed; }
+.stk .cap { font-family: var(--f-mono); font-size: 11px; color: var(--muted); }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'reverse',
+  crumbs: 'tersine mühendislik › assembly › modül 2',
+  eyebrow: 'Modül 2 · Tersine mühendislik',
+  titleHTML: 'Disassembly\'yi okumak: register, stack frame, çağrı sözleşmesi',
+  lede: 'Tersine mühendislik pratikte assembly okumaktır. Bu modül, bir fonksiyonun disassembly\'sini anlamanın anahtarlarını verir: register\'ların rolü, flag\'ler, stack frame\'in nasıl kurulduğu ve çağrı sözleşmesinin (calling convention) argümanları nereye koyduğu. Önce x86-64 System V üzerinde küçük bir fonksiyonu satır satır çözüyor, sonra aynı deseni ARM64 (AArch64) üzerinde karşılaştırıyoruz.',
+  meta: ['~30 dk', 'ön koşul: ikili/onaltılık sayılar, RE\'ye giriş', 'mimari: x86-64 + ARM64', 'derinlik: spec (Intel SDM / Arm ARM) + ABI + deney'],
+  intuition: {
+    paras: [
+      'İşlemci yüksek seviyeli kavramları bilmez; yalnızca <b>register</b>\'lar (CPU içindeki hızlı hücreler) üzerinde işlem yapar ve <b>bellek</b>ten okuyup yazar. Bir C fonksiyonu assembly\'ye çevrildiğinde değişkenler register\'lara ve stack ofsetlerine, ifadeler de aritmetik/mantık komutlarına dönüşür. Okumayı öğrenmek, bu eşlemeyi tersten tanımaktır.',
+      'İki sözleşme işi kolaylaştırır. <b>Calling convention</b>, argümanların nereye konduğunu ve dönüş değerinin nereden alındığını standartlaştırır (x86-64 System V\'de ilk argümanlar <code>rdi, rsi, rdx, rcx, r8, r9</code>; dönüş <code>rax</code>). <b>Stack frame</b> deseni ise her fonksiyonun yerel değişkenleri ve kaydedilmiş register\'ları için stack\'te nasıl yer açtığını gösterir. Bu iki deseni tanıyan biri, hiç sembol olmasa bile bir fonksiyonun sınırlarını ve argümanlarını çıkarabilir.'
+    ],
+    ideas: [
+      { b: 'Register = değişken', span: 'Optimizasyonlu kodda yerel değişkenler çoğu zaman stack\'te değil register\'da yaşar; aynı register farklı anlarda farklı değişkeni tutabilir.' },
+      { b: 'Prolog/epilog', span: 'Fonksiyonlar genelde bir prolog (push rbp; mov rbp,rsp; sub rsp,N) ile başlar, epilog (leave; ret) ile biter. Bu desen fonksiyon sınırını ele verir.' },
+      { b: 'Sözleşme = okunabilirlik', span: 'Argümanların hangi register\'da geldiğini bilmek, bir call\'ın ne aldığını sembol olmadan çıkarmayı sağlar.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir fonksiyonu satır satır çöz',
+    intro: '<code>int topla(int a, int b){ int s=a+b; return s*2; }</code> fonksiyonunun (x86-64, optimizasyonsuz) disassembly\'sini adımla. Her adımda hangi register/stack hücresinin değiştiğini izle.',
+    codeLabel: 'topla (disassembly)',
+    cmd: 'objdump -d topla.o',
+    foot: 'System V AMD64 sözleşmesi. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="f">topla</span>:' },
+      { t: '  push   rbp              <span class="c">; prolog</span>' },
+      { t: '  mov    rbp, rsp' },
+      { t: '  mov    [rbp-<span class="n">0x14</span>], edi  <span class="c">; a kaydet</span>' },
+      { t: '  mov    [rbp-<span class="n">0x18</span>], esi  <span class="c">; b kaydet</span>' },
+      { t: '  mov    eax, [rbp-<span class="n">0x14</span>]  <span class="c">; a</span>' },
+      { t: '  add    eax, [rbp-<span class="n">0x18</span>]  <span class="c">; a+b</span>' },
+      { t: '  add    eax, eax          <span class="c">; *2</span>' },
+      { t: '  pop    rbp               <span class="c">; epilog</span>' },
+      { t: '  ret' }
+    ],
+    steps: [
+      { pc: [2,3], title: 'Prolog: frame kurulur', hot: ['rbp','rsp'], a: '?', b: '?', eax: '?',
+        text: '<code>push rbp</code> eski frame işaretçisini saklar, <code>mov rbp,rsp</code> yeni frame\'i kurar. Artık yerel değişkenlere <code>rbp</code>\'ye göre sabit ofsetlerle erişilebilir. Bu desen neredeyse her fonksiyonun başındadır.',
+        term: ['frame kuruldu: rbp = rsp'] },
+      { pc: [4,5], title: 'Argümanlar stack\'e', hot: ['edi','esi'], a: 'edi', b: 'esi', eax: '?',
+        text: 'Çağrı sözleşmesi gereği ilk argüman <code>edi</code> (yani <code>a</code>), ikinci <code>esi</code> (<code>b</code>) ile geldi. Optimizasyonsuz kod bunları hemen stack\'e (<code>rbp-0x14</code>, <code>rbp-0x18</code>) kopyalar. Bu ofsetleri görünce "iki int argüman" olduğunu çıkarırız.',
+        term: ['a = edi → [rbp-0x14]', 'b = esi → [rbp-0x18]'] },
+      { pc: [6,7], title: 'Toplama', hot: ['eax'], a: 'edi', b: 'esi', eax: 'a+b',
+        text: '<code>a</code> <code>eax</code>\'e yüklenir, sonra <code>b</code> ona eklenir: <code>eax = a+b</code>. Aritmetik her zaman register üzerinde yapılır; bellek yalnızca kaynak/hedef olur.',
+        term: ['eax = a', 'eax = a + b'] },
+      { pc: [8], title: 'İki ile çarpma', hot: ['eax'], a: 'edi', b: 'esi', eax: '(a+b)*2',
+        text: '<code>add eax, eax</code> değeri kendisiyle toplar — yani ikiyle çarpar. Derleyici <code>*2</code> için pahalı bir <code>imul</code> yerine bu ucuz hileyi seçmiş. Bu tür kalıpları tanımak RE\'de hız kazandırır.',
+        term: ['eax = (a+b) * 2'] },
+      { pc: [9,10], title: 'Epilog ve dönüş', hot: ['eax','rbp'], a: 'edi', b: 'esi', eax: '(a+b)*2',
+        text: '<code>pop rbp</code> frame\'i geri alır, <code>ret</code> çağırana döner. Dönüş değeri sözleşme gereği <code>eax</code>/<code>rax</code>\'tedir — yani <code>(a+b)*2</code>. Sembol olmasa bile bu fonksiyonun "iki int alıp bir int döndürdüğünü" tümüyle assembly\'den okuduk.',
+        term: ['dönüş: rax = (a+b)*2', 'ret → çağırana'] }
+    ],
+    render: function (s, el, u) {
+      var regs = [
+        { n: 'rdi/edi', v: s.a === 'edi' ? 'a (1. arg)' : '—', id: 'edi' },
+        { n: 'rsi/esi', v: s.b === 'esi' ? 'b (2. arg)' : '—', id: 'esi' },
+        { n: 'rax/eax', v: s.eax, id: 'eax' },
+        { n: 'rbp', v: 'frame', id: 'rbp' },
+        { n: 'rsp', v: 'stack ucu', id: 'rsp' }
+      ];
+      var hot = s.hot || [];
+      var rhtml = regs.map(function (r) {
+        return '<div class="r' + (hot.indexOf(r.id) >= 0 ? ' hot' : '') + '"><b>' + r.n + '</b><span>' + u.esc(r.v) + '</span></div>';
+      }).join('');
+      var frame = [
+        { n: '[rbp-0x14]', v: s.a === 'edi' ? 'a' : '?', id: 'edi' },
+        { n: '[rbp-0x18]', v: s.b === 'esi' ? 'b' : '?', id: 'esi' }
+      ].map(function (f) {
+        return '<div class="fr' + (hot.indexOf(f.id) >= 0 ? ' hot' : '') + '"><span>' + f.n + '</span><b>' + f.v + '</b></div>';
+      }).join('');
+      el.innerHTML = '<p class="lab-label">Register\'lar</p><div class="regs">' + rhtml +
+        '</div><p class="lab-label" style="margin-top:12px">Stack frame (yerel kopyalar)</p><div class="frame">' + frame + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: disassembly\'yi gerçekten okumak',
+    html: `<p class="lead">Lab\'daki beş satır iskelet; asıl okuma becerisi, hangi register\'ın ne taşıdığını, cmp\'nin arkada hangi flag\'i bıraktığını, stack frame\'in tam olarak neden kurulduğunu ve aynı mantığın ARM64\'te nasıl göründüğünü bilmekte. Bu bölüm o katmanı Intel SDM, System V ABI ve AAPCS64 seviyesinde açar.</p>
+
+<h3>1. x86-64 register dosyası: rax\'tan r15\'e</h3>
+<p>x86-64\'te on altı adet 64-bit <strong>genel amaçlı register</strong> (general-purpose register, GPR) vardır: <code>rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp</code> ve <code>r8</code>–<code>r15</code>. Her birinin daha dar görünümleri (sub-register) vardır ve disassembly\'de hangisinin kullanıldığı operandın boyutunu ele verir:</p>
+<div class="deflist">
+<div><dt>rax (64) → eax (32)</dt><dd>Alt 32 bit <code>eax</code>, alt 16 bit <code>ax</code>, alt 8 bit <code>al</code> (ve eski üst-8 <code>ah</code>). <code>r8</code>–<code>r15</code> için desen <code>r8d</code> (32), <code>r8w</code> (16), <code>r8b</code> (8).</dd></div>
+<div><dt>Kritik kural: 32-bit yazım üst yarıyı sıfırlar</dt><dd>Bir komut 32-bit hedefe (ör. <code>eax</code>) yazdığında donanım <code>rax</code>\'in üst 32 bitini otomatik <strong>sıfırlar</strong>. Bu yüzden <code>mov eax, 1</code> aslında tüm <code>rax</code>\'i 1 yapar. Buna karşılık 8/16-bit yazımlar üst bitlere dokunmaz — disassembly\'de <code>mov al, ...</code> ile <code>mov eax, ...</code> arasındaki fark budur.</dd></div>
+<div><dt>rsp, rbp</dt><dd>Stack pointer ve (geleneksel) frame pointer. Prolog/epilog bunları yönetir; sözleşme bu ikisini özel sayar.</dd></div>
+<div><dt>rip</dt><dd>Komut işaretçisi (instruction pointer). Doğrudan yazılamaz; yalnızca <code>jmp/call/ret</code> ve koşullu atlamalar değiştirir. 64-bit modda <code>[rip+disp]</code> adreslemesiyle operand hesabında da kullanılır.</dd></div>
+</div>
+<div class="manpage src-spec"><div class="ref">Intel SDM Vol.1 · 3.4 — General-Purpose Registers</div><p>Intel mimarisi on altı 64-bit genel amaçlı register tanımlar; her birine 32-, 16- ve 8-bit genişliklerde erişilebilir. 64-bit modda bir 32-bit operand sonucu hedef register\'ın üst 64:32 bitine sıfır genişletilir (zero-extend); 8- ve 16-bit operandlar üst bitleri değiştirmeden bırakır. Bu, disassembly\'de operand boyutunu register adından okumanın temelidir.</p></div>
+
+<h3>2. RFLAGS: cmp ne bırakır, koşullu atlama ne okur</h3>
+<p>Aritmetik ve karşılaştırma komutları sonucu bir yere yazmanın yanında <strong>RFLAGS</strong> yazmacındaki durum bitlerini de günceller. Dallanma kararları doğrudan bu bitleri okur. Dört tanesi disassembly okumanın merkezindedir:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">11</span><span class="nm">OF</span></div>
+  <div class="bitcell"><span class="r">10</span><span class="nm">DF</span></div>
+  <div class="bitcell"><span class="r">9</span><span class="nm">IF</span></div>
+  <div class="bitcell sec"><span class="r">7</span><span class="nm">SF</span></div>
+  <div class="bitcell sec"><span class="r">6</span><span class="nm">ZF</span></div>
+  <div class="bitcell"><span class="r">4</span><span class="nm">AF</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">PF</span></div>
+  <div class="bitcell k"><span class="r">0</span><span class="nm">CF</span></div>
+  <span class="legend">Kırmızı/vurgulu olanlar koşullu atlamaların okuduğu dört ana bayrak. Diğerleri (IF, DF, AF, PF) özel/eski amaçlıdır.</span>
+</div>
+<div class="deflist">
+<div><dt>ZF — Zero Flag (bit 6)</dt><dd>Sonuç sıfırsa 1 olur. <code>cmp a, b</code> aslında <code>a - b</code>\'yi flag\'ler için hesaplar; eşitlikte ZF=1. <code>je/jz</code> (jump if equal/zero) tam olarak bu biti okur.</dd></div>
+<div><dt>CF — Carry Flag (bit 0)</dt><dd>İşaretsiz (unsigned) taşma/borç. İşaretsiz karşılaştırmalar (<code>jb</code>=below, <code>ja</code>=above) CF ve ZF üzerinden karar verir.</dd></div>
+<div><dt>SF — Sign Flag (bit 7)</dt><dd>Sonucun en anlamlı biti (negatiflik işareti). İşaretli (signed) karşılaştırmalarda rol oynar.</dd></div>
+<div><dt>OF — Overflow Flag (bit 11)</dt><dd>İşaretli taşma. İşaretli karşılaştırmalar (<code>jg</code>=greater, <code>jl</code>=less) SF ve OF\'yi birlikte okur: "SF ≠ OF" işaretli küçüklük demektir.</dd></div>
+</div>
+<p>Buradaki ayrım RE\'de sık tuzaktır: <code>jb/ja</code> işaretsiz, <code>jl/jg</code> işaretli dallanmadır. Aynı <code>cmp</code>\'den sonra hangisinin kullanıldığı, karşılaştırılan değerin işaretli mi işaretsiz mi yorumlandığını — yani orijinal C tipinin <code>int</code> mi <code>unsigned</code> mi olduğunu — ele verir. İki özel komut yalnızca flag üretmek için vardır: <code>cmp</code> (sonucu atılan bir <code>sub</code>) ve <code>test</code> (sonucu atılan bir <code>and</code>; <code>test rax, rax</code> deyimi "rax sıfır mı?" demektir, ZF\'yi kurar).</p>
+<div class="manpage src-spec"><div class="ref">Intel SDM Vol.1 · 3.4.3 — EFLAGS / Status Flags</div><p>Durum bayrakları CF, PF, AF, ZF, SF ve OF, çoğu aritmetik ve mantık komutunun sonucunu yansıtır. <code>CMP</code> ve <code>TEST</code> hedefe yazmaz, yalnızca bu bayrakları günceller; <code>Jcc</code> (koşullu atlama) komutları da bu bayrakları test ederek dallanır. İşaretsiz karşılaştırmalar CF/ZF, işaretli karşılaştırmalar SF/OF/ZF üzerinden değerlendirilir.</p></div>
+
+<h3>3. System V AMD64 çağrı sözleşmesi</h3>
+<p>Linux ve macOS\'un x86-64\'te kullandığı ABI <strong>System V AMD64</strong>\'tür. Bir fonksiyonun argümanlarını, dönüşünü ve hangi register\'ları koruması gerektiğini sabitler. Bu tablo ezberlenince bir <code>call</code>\'un etrafını okumak kolaylaşır:</p>
+<div class="deflist">
+<div><dt>Tamsayı/işaretçi argümanları</dt><dd><code>rdi, rsi, rdx, rcx, r8, r9</code> — bu sırayla ilk altı argüman. Fazlası stack\'e (sağdan sola) itilir. Kayan nokta argümanları <code>xmm0</code>–<code>xmm7</code>\'den gelir.</dd></div>
+<div><dt>Dönüş değeri</dt><dd><code>rax</code>; 128-bit dönüşlerde üst yarı <code>rdx</code>. Yani bir fonksiyon çağrısından sonra sonucu <code>rax</code>\'te aramak neredeyse reflekstir.</dd></div>
+<div><dt>Callee-saved (korunan)</dt><dd><code>rbx, rbp, r12, r13, r14, r15</code> (ve tabii <code>rsp</code>). Çağrılan fonksiyon bunları kullanacaksa prologda saklayıp epilogda geri yüklemek zorundadır. Bu yüzden prologda <code>push r12</code> gibi satırlar görürsün.</dd></div>
+<div><dt>Caller-saved (çizik)</dt><dd><code>rax, rcx, rdx, rsi, rdi, r8</code>–<code>r11</code>. Bir <code>call</code> bunları bozabilir; değeri hâlâ lazımsa çağıran taraf saklar. Disassembly\'de <code>call</code>\'dan hemen önce/sonra <code>push/pop</code> görülmesinin bir nedeni budur.</dd></div>
+<div><dt>Red zone (kırmızı bölge)</dt><dd><code>rsp</code>\'nin 128 bayt altı. Yaprak (leaf) fonksiyonlar <code>rsp</code>\'yi hiç oynatmadan bu alanı yerel değişken için kullanabilir. Bu yüzden bazı küçük fonksiyonlarda <code>sub rsp, N</code> hiç görülmez — ama değerler yine de güvende sayılır, çünkü sinyal işleyiciler bu bölgeye dokunmaz.</dd></div>
+</div>
+<div class="manpage src-spec"><div class="ref">System V AMD64 ABI · 3.2 — Function Calling Sequence</div><p>İlk altı tamsayı/işaretçi argümanı sırasıyla <code>rdi, rsi, rdx, rcx, r8, r9</code> register\'larında geçirilir; tamsayı dönüş değeri <code>rax</code> (gerekirse <code>rax:rdx</code>) ile döner. <code>rbx, rbp, r12</code>–<code>r15</code> callee-saved\'dır. Çağrı anında stack 16-bayt hizalı olmalıdır ve <code>rsp</code>\'nin 128 bayt altındaki "red zone", yaprak fonksiyonlarca stack işaretçisi ayarlanmadan kullanılabilir.</p></div>
+
+<h3>4. Stack frame anatomisi: prolog, epilog, hizalama</h3>
+<p>Her <code>call</code>, dönüş adresini (çağrıdan sonraki komutun adresini) stack\'e iter ve hedefe atlar. Çağrılan fonksiyonun klasik prologu şöyledir: <code>push rbp</code> (çağıranın frame işaretçisini saklar), <code>mov rbp, rsp</code> (yeni frame\'i sabitler), <code>sub rsp, N</code> (yerel değişkenlere yer açar). Bundan sonra bellekteki yerleşim şöyle görünür (yukarı yüksek adres, stack aşağı büyür):</p>
+<div class="stk">
+  <div class="srow dim"><span class="what">… çağıranın frame\'i …</span><span class="addr">yüksek adres</span></div>
+  <div class="srow"><span class="what">dönüş adresi (call itti)</span><span class="addr">[rbp+0x8]</span></div>
+  <div class="srow hi"><span class="what">kaydedilmiş rbp (push rbp)</span><span class="addr">← rbp</span></div>
+  <div class="srow"><span class="what">yerel değişken a</span><span class="addr">[rbp-0x14]</span></div>
+  <div class="srow"><span class="what">yerel değişken b</span><span class="addr">[rbp-0x18]</span></div>
+  <div class="srow"><span class="what">… (sub rsp, N) …</span><span class="addr">← rsp</span></div>
+  <div class="srow dim"><span class="what">red zone (yaprak fn)</span><span class="addr">düşük adres</span></div>
+</div>
+<p>Epilog bu kurulumu geri alır: <code>leave</code> tek komutta <code>mov rsp, rbp</code> + <code>pop rbp</code> yapar (ya da <code>mov rsp,rbp; pop rbp</code> ayrı ayrı), ardından <code>ret</code> dönüş adresini <code>pop</code>\'layıp oraya atlar. Bu simetri — prologda frame kur, epilogda yık — fonksiyon sınırlarını sembol olmadan tanımanın en güçlü ipucudur. <strong>Hizalama:</strong> System V, <code>call</code> yürütülmeden hemen önce <code>rsp</code>\'nin 16-bayt hizalı olmasını ister; dönüş adresinin itilmesiyle fonksiyon girişinde <code>rsp</code> 16n+8 olur. Derleyicinin arada gördüğün <code>sub rsp, 8</code> veya <code>and rsp, -16</code> gibi satırları bu hizayı korumak içindir. Dönüş adresinin tam burada, kaydedilmiş rbp\'nin hemen üstünde durması, stack taşması (buffer overflow) saldırılarının neden bu bölgeyi hedeflediğini de anlatır: [[offensive-stack]].</p>
+
+<h3>5. Komut sınıfları: okumak için gereken çekirdek sözlük</h3>
+<p>Üretilen assembly\'nin büyük kısmı bir avuç komut sınıfına düşer. Bunları tanımak, her satırı tek tek "çevirmek" yerine akışı hızla taramayı sağlar:</p>
+<div class="deflist">
+<div><dt>mov / lea</dt><dd><code>mov</code> veri kopyalar. <code>lea</code> (load effective address) ise bir adres hesabı yapar ama belleğe <em>dokunmaz</em>: <code>lea rax, [rdi+rsi*4+8]</code> yalnızca <code>rdi+rsi*4+8</code> değerini <code>rax</code>\'e yazar. Derleyiciler <code>lea</code>\'yı ucuz çarpma/toplama hilesi olarak da kullanır — bu yüzden <code>lea</code> gördüğünde "pointer mı, aritmetik mi?" diye düşünmek gerekir.</dd></div>
+<div><dt>Aritmetik/mantık</dt><dd><code>add, sub, and, or, xor, shl, shr, imul</code>. Deyim: <code>xor eax, eax</code> register\'ı sıfırlamanın en kısa yoludur (<code>mov eax,0</code>\'dan küçük kodlanır).</dd></div>
+<div><dt>cmp / test + Jcc</dt><dd>Karşılaştır, sonra koşullu atla. <code>cmp</code>/<code>test</code> flag kurar, <code>je/jne/jg/jl/ja/jb</code> okur. Bir <code>cmp</code> + <code>Jcc</code> çifti, kaynaktaki bir <code>if</code> veya döngü koşuludur.</dd></div>
+<div><dt>call / ret</dt><dd><code>call</code> dönüş adresini iter ve atlar; <code>ret</code> onu <code>pop</code>\'layıp döner. Fonksiyon çağrı grafiğini bu iki komut çizer.</dd></div>
+<div><dt>push / pop</dt><dd>Stack\'e bir değer it / al; <code>rsp</code>\'yi 8 azaltır/artırır. Prolog/epilogda ve callee-saved register\'ları korurken görülür.</dd></div>
+</div>
+
+<h3>6. Adresleme modları ve RIP-relative erişim</h3>
+<p>Bellek operandları tek bir genel kalıpla yazılır: <code>[base + index*scale + disp]</code>, burada <code>scale ∈ {1,2,4,8}</code>. Bu kalıbı okumak, kaynaktaki veri yapısını geri kurmanın yoludur:</p>
+<ul>
+<li><code>[rbp-0x14]</code> — taban + sabit ofset: tipik bir <strong>yerel değişken</strong> ya da bir struct alanı.</li>
+<li><code>[rax+rcx*4]</code> — <code>scale=4</code> bir <code>int</code> dizisini (<code>a[i]</code>) ele verir: <code>rax</code> taban, <code>rcx</code> indeks, 4 = <code>sizeof(int)</code>.</li>
+<li><code>[rip+0x2e55]</code> — <strong>RIP-relative</strong> adresleme: global/sabit verilere konumdan bağımsız (PIC/PIE) erişim. Konum bağımsız ikililerde global değişkenler neredeyse her zaman böyle görünür.</li>
+</ul>
+<p>Scale değerini okumak eleman boyutunu, dolayısıyla büyük olasılıkla tipi verir: 1→<code>char</code>, 2→<code>short</code>, 4→<code>int</code>/<code>float</code>, 8→<code>long</code>/<code>double</code>/pointer. Bu çıkarım, derleyici tip bilgisini sildikten sonra onu geri kurmanın pratik yoludur.</p>
+
+<h3>7. AT&T ve Intel: aynı komut, iki sözdizimi</h3>
+<p>Aynı makine kodu iki farklı metinle yazılır ve araçlar farklı varsayılanlar kullanır — bunu bilmezsen operandları ters okursun:</p>
+<div class="deflist">
+<div><dt>Operand sırası</dt><dd>Intel: <code>mov dst, src</code> (hedef önce). AT&amp;T: <code>mov src, dst</code> (kaynak önce). Tam <strong>ters</strong>. <code>objdump</code> ve <code>gdb</code> varsayılan olarak AT&amp;T kullanır.</dd></div>
+<div><dt>İşaretler</dt><dd>AT&amp;T register\'ları <code>%</code>, anlık değerleri <code>$</code> ile işaretler: <code>mov $1, %eax</code>. Intel bunları sade yazar: <code>mov eax, 1</code>.</dd></div>
+<div><dt>Boyut ve bellek</dt><dd>AT&amp;T boyutu komut ekiyle belirtir: <code>movl, movq, movb</code>. Bellek: <code>-0x14(%rbp)</code> ya da <code>(%rax,%rcx,4)</code>. Intel: <code>DWORD PTR [rbp-0x14]</code>, <code>[rax+rcx*4]</code>.</dd></div>
+</div>
+<p>Pratik çözüm: <code>objdump -d -M intel</code> ve <code>gdb</code> içinde <code>set disassembly-flavor intel</code> ile her yeri Intel sözdizimine sabitlemek — çoğu x86 referansı (Intel SDM dahil) Intel sözdizimi kullandığı için okuma tutarlı olur.</p>
+
+<h3>8. C yapıları assembly\'de nasıl görünür?</h3>
+<p>Tersine mühendislik, komut çevirmek değil <strong>deseni tanımaktır</strong>. Yüksek seviye yapılar tahmin edilebilir kalıplara iner:</p>
+<div class="deflist">
+<div><dt>if / else</dt><dd>Bir <code>cmp</code> + <code>Jcc</code>: koşul sağlanmazsa bloğun üstünden atlar. İç içe <code>if</code>\'ler zincirleme karşılaştırma/atlama olur.</dd></div>
+<div><dt>for / while döngüsü</dt><dd>Bir <strong>geri-kenar (back-edge)</strong>: gövdenin sonunda daha önceki bir etikete koşullu atlama. Sayaç çoğunlukla bir register\'da tutulur, her turda <code>inc</code>/<code>add</code> edilir.</dd></div>
+<div><dt>switch</dt><dd>Yoğun ve ardışık <code>case</code>\'lerde bir <strong>atlama tablosu (jump table)</strong>: indeksle hesaplanan bir adrese dolaylı <code>jmp</code>. Seyrek değerlerde ise <code>cmp</code>/<code>je</code> zinciri.</dd></div>
+<div><dt>dizi erişimi a[i]</dt><dd><code>[base + index*scale]</code> — scale eleman boyutu. 6. bölümdeki okuma tam burada işe yarar.</dd></div>
+<div><dt>struct alanı</dt><dd>Taban işaretçi + <strong>sabit ofset</strong>: <code>[rax+0x8]</code> gibi. Aynı tabana farklı sabit ofsetler, bir struct\'ın farklı alanlarıdır.</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Eilam · Low-Level Software</div><p>Kitap, yüksek seviye yapıların (döngü, koşul, dizi, struct) assembly\'de tanınabilir desenlere dönüştüğünü vurgular: bir <code>for</code> döngüsü koşullu bir atlama ve geri sıçramaya, bir <code>switch</code> çoğu zaman bir atlama tablosuna, bir struct alanı ise taban işaretçiye eklenen sabit bir ofsete iner. RE pratiği, bu eş-biçimleri hızla tanıyıp yüksek seviye niyeti geri kurmaktır — tek tek komut çevirmek değil. (Türkçe özet; kitabın metni birebir aktarılmamıştır.)</p></div>
+
+<h3>9. AArch64 (ARM64): aynı fikir, farklı iskelet</h3>
+<p>Mobil ve Apple Silicon dünyasında disassembly çoğunlukla <strong>AArch64</strong>\'tür ve bazı yapısal farkları bilmeden okunmaz. Register seti: 31 adet 64-bit genel register <code>x0</code>–<code>x30</code>; her birinin 32-bit yarısı <code>w0</code>–<code>w30</code>. 31 numaralı kodlama, komuta göre ya <strong>sp</strong> (stack pointer) ya da <strong>zero register</strong> (<code>xzr</code>/<code>wzr</code>, hep sıfır okunur) anlamına gelir. AAPCS64 çağrı sözleşmesi şöyle böler:</p>
+<div class="deflist">
+<div><dt>x0–x7</dt><dd>İlk sekiz argüman; dönüş değeri <code>x0</code> (32-bit sonuç <code>w0</code>). x86\'daki altı argümana karşı sekiz.</dd></div>
+<div><dt>x8</dt><dd>Dolaylı sonuç adresi (indirect result, XR): büyük struct dönerken sonucun yazılacağı adres.</dd></div>
+<div><dt>x9–x15</dt><dd>Caller-saved geçici register\'lar. x16 (IP0), x17 (IP1) linker ara-kodu (veneer) için; x18 platforma ayrılmıştır (Apple\'da kullanımı yasak).</dd></div>
+<div><dt>x19–x28</dt><dd>Callee-saved: çağrılan fonksiyon korumak zorunda.</dd></div>
+<div><dt>x29 = FP, x30 = LR</dt><dd><code>x29</code> frame pointer, <code>x30</code> link register — <strong>dönüş adresi bir register\'da tutulur</strong>, stack\'te değil. <code>bl</code> (branch-with-link) dönüş adresini <code>x30</code>\'a yazar; <code>ret</code> <code>x30</code>\'a atlar.</dd></div>
+</div>
+<p>x86\'dan kavramsal farklar: (1) <strong>Yükle-sakla (load/store) mimarisi</strong> — yalnızca <code>ldr</code>/<code>str</code> belleğe dokunur; aritmetik hep register üzerinde (<code>add w0, w1, w2</code>). (2) <strong>Sabit 32-bit komut genişliği</strong> — her komut tam 4 bayttır, x86\'nın değişken uzunluğu yoktur; bu, disassembly\'yi hizalama açısından çok daha öngörülebilir kılar. (3) <code>push</code>/<code>pop</code> yoktur; prolog ikili kaydeder: <code>stp x29, x30, [sp, #-16]!</code> (store pair, pre-index) frame kaydını kurar, epilog <code>ldp</code> ile geri alır. (4) Dönüş adresi bir register\'da olduğundan, onu koruma donanım desteği (pointer authentication, PAC) ARM64\'e özgü bir güvenlik katmanıdır: [[macos-pac]]. Apple Silicon ikililerini okurken bu desenlerin yanı sıra Mach-O ve ARM64 ayrıntıları için: [[macos-arm64]].</p>
+<div class="manpage src-spec"><div class="ref">AAPCS64 · Procedure Call Standard for the Arm 64-bit Architecture</div><p>İlk sekiz tamsayı/işaretçi argümanı <code>x0</code>–<code>x7</code> ile geçirilir ve dönüş değeri <code>x0</code>\'dan alınır. <code>x19</code>–<code>x28</code> callee-saved\'dır; <code>x29</code> frame pointer, <code>x30</code> link register (dönüş adresi) rolündedir. Stack pointer her zaman 16-bayt hizalı olmalıdır. Mimari load/store tipindedir: bellek yalnızca yükle/sakla komutlarıyla okunur veya yazılır.</p></div>
+
+<h3>10. Optimizasyon okumayı nasıl zorlaştırır? (-O0 vs -O2)</h3>
+<p>Lab\'daki örnek optimizasyonsuzdu (<code>-O0</code>), bu yüzden temizdi: argümanlar stack\'e kopyalanmış, her adım tek tek görünüyordu. <code>-O2</code> ile derleyici bunu kökten değiştirir: argümanları stack\'e hiç yazmadan register\'da tutar (<code>rbp</code> tabanlı frame bile kaybolabilir — <code>-fomit-frame-pointer</code>), fonksiyonları satır-içi (inline) eder, döngüleri açar (unroll), ve <code>*2</code> gibi işlemleri <code>lea</code>/<code>shl</code> gibi hilelere çevirir. Örnek fonksiyon <code>-O2</code>\'de üç satıra iner: <code>lea eax, [rdi+rsi]</code> (a+b), <code>add eax, eax</code> (×2), <code>ret</code>. Prolog/epilog tamamen yok. Bu yüzden gerçek dünyada RE, bir fonksiyonun sınırını ve amacını birebir satır çevirisiyle değil <strong>deseni tanıyarak</strong> çıkarmaktır — ve bu işi kolaylaştıran statik analiz araçlarına (disassembler, decompiler) bir sonraki modülde geçilir: [[reverse-static]]. Çalışan bir süreç üzerinde adımlamak ise dinamik analizin konusudur: [[reverse-dynamic]].</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Disassembly okumak boru hattının <strong>ters yönüdür</strong>. İleri yönde C kaynağı makine koduna iner; tersine mühendis o makine kodunu (baytları) tekrar komutlara ve oradan niyete çözer. Zinciri bir uçtan diğerine görmek, "disassembly tam olarak neyin görüntüsü?" sorusunu yanıtlar:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">f.c</span><span class="where">kaynak</span><p>Yüksek seviye C. Değişkenler, tipler ve isimler burada vardır; derleme sonunda çoğu silinir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">gcc -S → f.s</span><span class="where">derleyici</span><p>Ön uç + orta uç bir ara temsil (IR) üretir; arka uç mimariye özgü komutları seçer ve <strong>register tahsisi</strong> yapar. Değişkenler tam burada register\'lara ve stack ofsetlerine düşer. Çıktı hâlâ metin assembly\'dir (<code>-masm=intel</code> ile Intel sözdiziminde).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">as (gcc -c) → f.o</span><span class="where">assembler</span><p>Assembly metnini <strong>opcode baytlarına</strong> (makine kodu) çevirir ve bir nesne dosyası üretir. Henüz bilinmeyen adresler için <strong>relocation</strong> kayıtları bırakır; semboller çözülmemiştir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ld → a.out</span><span class="where">linker</span><p>Nesne dosyalarını ve kütüphaneleri birleştirir, sembolleri çözer, bölümleri yerleştirir ve relocation\'ları sabit adreslere bağlar. Sonuç çalıştırılabilir ikili. (Bu adımın ayrıntısı: [[linux-exec]].)</p></div></li>' +
+      '<li class="boundary"><div>ileri yön ↑ (derleme) · ters yön ↓ (disassembly)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">objdump -d / disassembler</span><span class="where">tersine mühendis</span><p>İkilinin <code>.text</code> bölümündeki baytları tekrar komutlara çözer. Örnek: <code>55</code> → <code>push rbp</code>; <code>48 89 e5</code> → <code>mov rbp, rsp</code> (baştaki <code>48</code> bir REX.W genişlik önekidir, 64-bit operand demektir); <code>c3</code> → <code>ret</code>. Soldaki hex baytlar diskteki gerçek makine kodu, sağdaki metin ise insan için çözülmüş hâlidir. Araç isim/tip bilgisini üretemez — onu yeniden kurmak okuyucunun işidir.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Dikkat: <code>objdump</code> gibi <strong>doğrusal (linear sweep)</strong> çözücüler baytları baştan sona akış varsayarak çözer; veri ile kod iç içe girdiğinde yanlış hizalanabilir. Daha akıllı araçlar <strong>özyinelemeli (recursive)</strong> çözümlemeyle kontrol akışını izler — bu ayrım bir sonraki modülün konusudur: [[reverse-static]].</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. C\'den assembly\'ye: derleyici ne üretir?', p: 'gcc -S ara adımı (.s) gösterir; -masm=intel çıktıyı Intel sözdizimine çevirir. Prolog, argüman register\'ları (edi/esi) ve yerel ofsetleri burada gör. (Intel sözdiziminde ofsetler ondalıktır: -20 = 0x14.)',
+        shells: [
+          { label: 'f.c', copy: 'int topla(int a,int b){int s=a+b;return s*2;}', pre: '<span class="c">// f.c</span>\n<span class="y">int</span> topla(<span class="y">int</span> a, <span class="y">int</span> b){ <span class="y">int</span> s = a + b; <span class="y">return</span> s * <span class="y">2</span>; }' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc -O0 -S -masm=intel f.c && cat f.s', pre: '<span class="c">$</span> gcc -O0 -S -masm=intel f.c <span class="c"># direktifler (.cfi_*, .globl) atlandı</span>\ntopla:\n  push    rbp\n  mov     rbp, rsp\n  mov     DWORD PTR [rbp-20], edi   <span class="c">; a</span>\n  mov     DWORD PTR [rbp-24], esi   <span class="c">; b</span>\n  mov     edx, DWORD PTR [rbp-20]\n  mov     eax, DWORD PTR [rbp-24]\n  add     eax, edx                  <span class="c">; a+b</span>\n  mov     DWORD PTR [rbp-4], eax     <span class="c">; s</span>\n  mov     eax, DWORD PTR [rbp-4]\n  add     eax, eax                  <span class="c">; *2</span>\n  pop     rbp\n  ret' }
+        ] },
+      { h3: '2. Makine koduna in: baytlar ve komutlar', p: 'objdump -d hem ham baytları hem komutları yan yana verir. Soldaki hex (55, 48 89 e5, ...) diskteki gerçek makine kodudur; underHood\'daki çözümle birebir eşleşir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc -O0 -c f.c -o f.o && objdump -d -M intel f.o', pre: '<span class="c">$</span> objdump -d -M intel f.o\n\n0000000000000000 &lt;topla&gt;:\n   0:\t<span class="y">55</span>                   push   rbp\n   1:\t<span class="y">48 89 e5</span>             mov    rbp,rsp\n   4:\t89 7d ec             mov    DWORD PTR [rbp-0x14],edi\n   7:\t89 75 e8             mov    DWORD PTR [rbp-0x18],esi\n   a:\t8b 55 ec             mov    edx,DWORD PTR [rbp-0x14]\n   d:\t8b 45 e8             mov    eax,DWORD PTR [rbp-0x18]\n  10:\t01 d0                add    eax,edx\n  12:\t89 45 fc             mov    DWORD PTR [rbp-0x4],eax\n  15:\t8b 45 fc             mov    eax,DWORD PTR [rbp-0x4]\n  18:\t01 c0                add    eax,eax\n  1a:\t5d                   pop    rbp\n  1b:\t<span class="y">c3</span>                   ret' }] },
+      { h3: '3. -O0 ile -O2\'yi karşılaştır', p: 'Optimizasyon prolog/stack desenini siler; stack\'e hiç dokunulmaz, a+b bir lea\'ya, *2 bir add\'e iner. On iki satır üçe düşer. RE\'nin neden "desen tanıma" olduğunu bir bakışta gör.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc -O2 -c f.c -o f2.o && objdump -d -M intel f2.o', pre: '<span class="c">$</span> objdump -d -M intel f2.o\n\n0000000000000000 &lt;topla&gt;:\n   0:\t8d 04 37             lea    eax,[rdi+rsi*1]   <span class="c">; a+b</span>\n   3:\t01 c0                add    eax,eax          <span class="c">; *2</span>\n   5:\tc3                   ret\n<span class="c"># prolog/epilog yok, stack kullanılmadı: argümanlar doğrudan rdi/rsi\'de</span>' }] },
+      { h3: '4. AT&T sözdizimi: gdb\'nin varsayılanı', p: 'gdb ve objdump varsayılan olarak AT&T kullanır: operand sırası ters (kaynak, hedef), register\'lar % ile, bellek -0x14(%rbp) biçiminde. Aynı koda Intel\'den sonra bir de AT&T gözüyle bak.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gdb -batch -ex "disassemble topla" f.o', pre: '<span class="c">$</span> gdb -batch -ex <span class="g">"disassemble topla"</span> f.o\nDump of assembler code for function topla:\n   0x0 &lt;+0&gt;:\tpush   %rbp\n   0x1 &lt;+1&gt;:\tmov    %rsp,%rbp          <span class="c"># AT&amp;T: kaynak,hedef → rbp = rsp</span>\n   0x4 &lt;+4&gt;:\tmov    %edi,-0x14(%rbp)\n   0x7 &lt;+7&gt;:\tmov    %esi,-0x18(%rbp)\n   0xa &lt;+10&gt;:\tmov    -0x14(%rbp),%edx\n   ...\n   0x1a &lt;+26&gt;:\tpop    %rbp\n   0x1b &lt;+27&gt;:\tret\nEnd of assembler dump.\n<span class="c"># Intel\'e sabitlemek için: gdb içinde `set disassembly-flavor intel`</span>' }] },
+      { h3: '5. ARM64 (AArch64) ile karşılaştır', p: 'Aynı fonksiyonu ARM64\'e çapraz derle (gcc-aarch64-linux-gnu gerekir). Değişen: register adları (w0/w1), yükle-sakla deseni (ldr/str) ve ret\'in LR (x30) üzerinden dönüşü. Aşağıdaki çıktı temsilîdir — asıl komut seçimi (ör. *2 için lsl mi add mi) derleyici sürümüne göre değişir, ama w-register\'ları ve load/store iskeleti değişmez.',
+        shells: [{ label: 'terminal · temsilî çıktı (derleyici/sürüme göre değişir)', copy: 'aarch64-linux-gnu-gcc -O0 -S f.c && cat f.s', pre: '<span class="c">$</span> aarch64-linux-gnu-gcc -O0 -S f.c <span class="c"># yaprak fn: LR saklanmaz</span>\ntopla:\n  sub     sp, sp, #16             <span class="c">; yerel alan</span>\n  str     w0, [sp, 12]            <span class="c">; a (1. arg = w0)</span>\n  str     w1, [sp, 8]             <span class="c">; b (2. arg = w1)</span>\n  ldr     w1, [sp, 12]\n  ldr     w0, [sp, 8]\n  add     w0, w1, w0              <span class="c">; a+b</span>\n  str     w0, [sp, 4]            <span class="c">; s</span>\n  ldr     w0, [sp, 4]\n  lsl     w0, w0, 1               <span class="c">; *2 (sola kaydır)</span>\n  add     sp, sp, 16\n  ret                            <span class="c">; → x30 (LR)</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'System V AMD64 (Linux/macOS) sözleşmesinde bir fonksiyonun ilk tamsayı argümanı hangi register\'da gelir?', opts: ['rax', 'rdi', 'rbp'], answer: 'rdi',
+        ok: 'Doğru. Sıra rdi, rsi, rdx, rcx, r8, r9\'dur. rax dönüş değeridir.', no: 'İpucu: dönüş rax\'te; ilk argüman farklı bir register\'da.' },
+      { q: 'Bir fonksiyonun başındaki "push rbp; mov rbp,rsp" deseni nedir?', opts: ['Epilog', 'Prolog (stack frame kurulumu)', 'Bir sistem çağrısı'], answer: 'Prolog (stack frame kurulumu)',
+        ok: 'Doğru. Bu prolog yeni frame\'i kurar; fonksiyon sınırını tanımak için güçlü bir ipucudur.', no: 'İpucu: bu desen fonksiyonun başındadır.' },
+      { q: 'AArch64 (ARM64) sözleşmesinde bir fonksiyonun dönüş adresi nerede tutulur?', opts: ['Her zaman stack\'te (dönüş adresi slotu)', 'x30 (link register, LR)', 'x0'], answer: 'x30 (link register, LR)',
+        ok: 'Doğru. bl dönüş adresini x30\'a yazar, ret x30\'a atlar. Stack\'teki dönüş adresi x86\'nın call\'ına özgüdür.', no: 'İpucu: ARM\'da call yerine branch-with-link var; "link" bir register\'ı kasteder.' },
+      { q: 'objdump/gdb\'nin varsayılan AT&T sözdiziminde "mov %rsi, %rdi" ne yapar?', opts: ['rdi\'yi rsi\'ye kopyalar', 'rsi\'yi rdi\'ye kopyalar', 'ikisini takas eder'], answer: 'rsi\'yi rdi\'ye kopyalar',
+        ok: 'Doğru. AT&T\'de sıra kaynak, hedef\'tir — yani rsi → rdi. Intel\'de aynı işlem "mov rdi, rsi" yazılır.', no: 'İpucu: AT&T Intel\'in tersi operand sırası kullanır (kaynak önce).' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tersine mühendislik Modül 3', title: 'Statik analiz: disassembler ve decompiler', desc: 'IDA/Ghidra nasıl çalışır; doğrusal vs özyinelemeli çözümleme ve kontrol akış grafiği.' },
+  sources: [
+    { href: 'https://www.wiley.com/en-us/Reversing%3A+Secrets+of+Reverse+Engineering-p-9780764574818', text: 'Eilam — Reversing', note: 'düşük seviye yazılım bölümü' },
+    { href: 'https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html', text: 'Intel SDM Vol. 1 & 2', note: 'register/RFLAGS + komutlar (birincil)' },
+    { href: 'https://www.felixcloutier.com/x86/', text: 'x86/x64 komut referansı (Cloutier)', note: 'komutları ararken' },
+    { href: 'https://gitlab.com/x86-psABIs/x86-64-ABI', text: 'System V AMD64 ABI', note: 'çağrı sözleşmesi, red zone' },
+    { href: 'https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst', text: 'AAPCS64', note: 'ARM64 çağrı sözleşmesi' },
+    { href: 'https://developer.arm.com/documentation/ddi0487/latest', text: 'Arm Architecture Reference Manual', note: 'A64 komut seti (Arm ARM)' },
+    { href: 'https://man7.org/linux/man-pages/man1/objdump.1.html', text: 'man 1 objdump', note: 'disassembly, -M intel' }
+  ],
+  pageTitle: 'Assembly ve çağrı sözleşmeleri okuma'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

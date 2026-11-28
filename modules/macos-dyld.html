@@ -15,8 +15,18 @@
 .bindrow.resolved { border-color: var(--ok); } .bindrow.resolved .to { color: var(--ok); font-weight: 700; }
 .bindrow .to { color: var(--muted); }
 .slidechip { font-family: var(--f-mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--track-soft); color: var(--track); justify-self: start; }
+/* derinlemesine: zincirli işaretçi / bağlama bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -25,7 +35,7 @@ var MODULE = {
   eyebrow: 'Modül 4 · macOS / iOS · Dinamik bağlama',
   titleHTML: '<code>dyld</code>: program çalışmadan önce kim çalışır?',
   lede: 'Bir Mach-O çalıştırılabilir dosyası tek başına çalışamaz; printf gibi çağırdığı her şey başka kütüphanelerdedir. Çekirdek programın kendisine değil, önce dinamik bağlayıcı (dynamic linker) dyld\'e atlar. Bu modülde dyld\'in bir süreci nasıl çalışmaya hazırladığını adım adım izleyeceğiz.',
-  meta: ['~18 dk', 'ön koşul: Mach-O modülü', 'bağlam: XNU, dyld4'],
+  meta: ['~28 dk', 'ön koşul: Mach-O modülü', 'bağlam: XNU · dyld4', 'derinlik: Apple kaynağı + dyld kaynak + deney (macOS)'],
   intuition: {
     paras: [
       'Mach-O modülünde bir dosyanın <code>LC_LOAD_DYLINKER</code> ve <code>LC_LOAD_DYLIB</code> yükleme komutları (load commands) taşıdığını görmüştük. İşte bunlar burada devreye girer: çekirdek Mach-O görüntüsünü belleğe eşler, ama kontrolü programın <code>main</code>\'ine değil, <code>LC_LOAD_DYLINKER</code>\'ın işaret ettiği <code>/usr/lib/dyld</code>\'e verir.',
@@ -97,59 +107,117 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: dyld bir programı nasıl çalışır hale getirir?",
-    html: `<p class="lead">Mach-O dosyası diske yazıldığında henüz çalışmaya hazır değildir: bağımlı kütüphaneleri eksiktir, adresleri ASLR yüzünden sabit değildir ve symbol'leri çözülmemiştir. Bu boşluğu dynamic linker (dyld) doldurur. Modern macOS/iOS'ta dyld, başlatma hızının ve çalışma-anı güvenliğinin merkezindedir.</p>
+    html: `<p class="lead">Mach-O dosyası diske yazıldığında henüz çalışmaya hazır değildir: bağımlı kütüphaneleri eksiktir, adresleri ASLR yüzünden sabit değildir ve symbol'leri çözülmemiştir. Bu boşluğu dynamic linker (dyld) doldurur — kullanıcı alanında (user space) çalışan, çekirdeğin ilk başlattığı programdır. Modern macOS/iOS'ta dyld (dyld4), başlatma hızının ve çalışma-anı güvenliğinin merkezindedir. Bu bölüm Apple'ın açık dyld kaynağına (<code>apple-oss-distributions/dyld</code>) ve Jonathan Levin'in *OS Internals serisine dayanır.</p>
 
-<h3>1. dyld devralır</h3>
-<p>Kernel, execve sırasında Mach-O'yu belleğe map eder ama doğrudan programın entry point'ine atlamaz. Mach-O'daki <code>LC_LOAD_DYLINKER</code> load command bir dynamic linker yolu tutar (<code>/usr/lib/dyld</code>); kernel önce onu yükler ve kontrolü ona verir. dyld'nin modern uygulaması (dyld4) programı çalıştırılabilir hale getirmek için gereken tüm adımları kendi user space'inde yürütür.</p>
+<h3>1. Kernel dyld'e devreder</h3>
+<p>Mach-O modülünde gördüğümüz zincir burada başlar: çekirdeğin <code>mach_loader</code>'ı çalıştırılabilir Mach-O'yu adres uzayına map eder, ama kontrolü doğrudan programın <code>LC_MAIN</code> entry point'ine vermez. Dosyadaki <code>LC_LOAD_DYLINKER</code> load command bir dynamic linker yolu tutar (<code>/usr/lib/dyld</code>); çekirdek dyld'i de aynı adres uzayına eşler ve kontrolü <em>ona</em> verir. Yani ilk çalışan kullanıcı kodu program değil, dyld'dir. Bu devir teslimin çekirdek tarafı [[macos-macho]] ve [[macos-xnu]] modüllerindeki <code>load_machfile</code> → <code>load_dylinker</code> yoluyla kurulur.</p>
+<p>dyld, görevini bitirince ASLR kaydırmasını, bağımlılık grafiğini ve çözülmüş sembolleri hazır hale getirmiş olur; programın kendi <code>main</code>'i ancak o zaman çalışır. Bu tasarımın bedeli şudur: her sürecin başlangıcında bir miktar "dyld vergisi" ödenir — Apple'ın shared cache ve closure optimizasyonlarının tüm amacı bu vergiyi küçültmektir.</p>
 
-<h3>2. Bağımlı dylib'lerin yüklenmesi ve aranması</h3>
-<p>Her Mach-O, ihtiyaç duyduğu kütüphaneleri <code>LC_LOAD_DYLIB</code> load command'leriyle listeler. dyld bu dependency graph'ı rekürsif olarak gezer ve her dylib'i yükler. Arama yolları sabit değildir; değişkenlerle ifade edilir:</p>
+<h3>2. Bağımlılık grafiği ve arama yolları</h3>
+<p>Her Mach-O, ihtiyaç duyduğu kütüphaneleri <code>LC_LOAD_DYLIB</code> load command'leriyle listeler. dyld bu <strong>dependency graph</strong>'ı rekürsif olarak gezer: her dylib'in kendi <code>LC_LOAD_DYLIB</code>'leri de yüklenir, ta ki grafiğin tamamı belleğe gelene kadar. Aynı dylib birden çok yoldan isteniyorsa yalnızca bir kez yüklenir.</p>
+<p>Her <code>LC_LOAD_DYLIB</code> bir <em>install name</em> (kütüphanenin kendi kayıtlı yolu) taşır. Bu yol sabit bir dosya yolu olmak zorunda değildir; dyld üç özel değişkeni çözer:</p>
 <div class="deflist">
-<div><dt>@executable_path</dt><dd>Ana çalıştırılabilir dosyanın bulunduğu dizin. App bundle'ları için idealdir.</dd></div>
-<div><dt>@loader_path</dt><dd>O an yükleyen Mach-O'nun (plugin veya framework) dizini. İç içe bileşenlerde kullanılır.</dd></div>
-<div><dt>@rpath</dt><dd>Çalıştırılabilir dosyanın tanımladığı bir dizi arama yolu (<code>LC_RPATH</code>). En esnek ve en yaygın olanı.</dd></div>
+<div><dt>@executable_path</dt><dd>Ana çalıştırılabilir dosyanın bulunduğu dizin. <code>.app</code> bundle'ları içindeki framework'leri bulmak için idealdir — uygulama nereye kopyalanırsa kütüphaneler onunla gelir.</dd></div>
+<div><dt>@loader_path</dt><dd>O an yükleyen Mach-O'nun (bir plugin veya framework) dizini. İç içe bileşenlerde, "beni yükleyenin yanındaki kütüphane" demenin yoludur.</dd></div>
+<div><dt>@rpath</dt><dd>Çalıştırılabilir dosyanın <code>LC_RPATH</code> komutlarıyla tanımladığı bir arama yolu listesi. <code>@rpath/Foo.framework/Foo</code> biçimindeki bir install name, bu listedeki her dizinde sırayla aranır. En esnek ve en yaygın olanı.</dd></div>
 </div>
+<p>Güvenlik açısından bu esneklik iki yüzlüdür: yanlış yapılandırılmış bir <code>@rpath</code>, saldırganın araya kendi dylib'ini koyabildiği bir <strong>dylib hijacking</strong> yüzeyi açar. Bu yüzden imzalı/kısıtlı süreçlerde arama yolları sıkılaştırılır — ayrıntı [[macos-injection]].</p>
 
-<h3>3. Rebase ve bind: adresleri yerine oturtmak</h3>
-<p>ASLR gereği, bir image her açılışta rastgele bir adrese (<strong>slide</strong>) yüklenir. Bu yüzden iki düzeltme gerekir. <strong>Rebase</strong>, image'in kendi içindeki mutlak işaretçilere slide değerini ekler. <strong>Bind</strong>, başka kütüphanelerdeki symbol'leri çözer (örn. <code>printf</code>'in gerçek adresini bulup yazar). Eskiden bu bilgi, dyld'nin yorumladığı opcode tabanlı rebase/bind tablolarında tutulurdu; modern sistemler <strong>chained fixups</strong> kullanır — düzeltmeler doğrudan verinin içinde zincirlenir, ayrı tablo gerekmez, hem daha kompakt hem daha hızlıdır.</p>
-<p>Bind iki zamanlı olabilir: <strong>non-lazy binding</strong> başlangıçta hemen çözülür; <strong>lazy binding</strong> ise bir fonksiyon ilk kez çağrıldığında stub üzerinden çözülür, böylece hiç kullanılmayan symbol'ler için maliyet ödenmez.</p>
+<h3>3. Rebase: ASLR slide'ını telafi etmek</h3>
+<p>ASLR (address space layout randomization) gereği, bir image her açılışta rastgele bir taban adrese yüklenir; bu rastgele kaymaya <strong>slide</strong> denir. Image diske yazılırken derleyici adresleri tahmini bir tabana göre yerleştirmiştir. İçindeki mutlak işaretçiler (örn. bir C string tablosuna işaret eden global bir pointer) bu yüzden <code>slide</code> kadar yanlıştır. <strong>Rebase</strong>, image'in kendi içindeki bu mutlak işaretçilerin her birine slide değerini ekleyerek onları doğru yere oturtur.</p>
+<p>Rebase yalnızca image'in <em>kendi içini</em> ilgilendirir — dış kütüphanelere bakmaz. Dış sembolleri çözmek bind'in işidir (sonraki başlık). Önemli nokta: shared cache içindeki dylib'ler fabrikada tek bir slide varsayımıyla birbirine göre önceden rebase edilmiştir, bu yüzden açılışta onların tekrar rebase edilmesi gerekmez (bkz. başlık 6).</p>
 
-<h3>4. dyld shared cache</h3>
-<p>Sistemdeki her uygulama aynı temel kütüphaneleri (libSystem, Foundation, UIKit...) yükler. Bunları her seferde ayrı ayrı yüklemek ve bind etmek savurganlıktır. Çözüm <strong>dyld shared cache</strong>'tir: tüm sistem dylib'leri tek bir büyük dosyada, önceden birbirine linklenmiş (rebase/bind yapılmış) halde birleştirilir. Bir uygulama açıldığında bu dev image doğrudan map edilir — kütüphaneler neredeyse bedava gelir ve read-only kısımları tüm process'ler arasında fiziksel olarak paylaşılır. iOS'ta sistem dylib'lerinin tekil dosyaları artık diskte bulunmaz; yalnızca cache içinde yaşarlar.</p>
-<div class="manpage src-apple"><div class="ref">dyld · DYLD_SHARED_CACHE_DIR</div><p class="orig">This is a directory containing dyld shared cache files.</p><p>Shared cache dosyaları diskte ayrı bir dizinde tutulur; dyld açılışta uygun cache'i seçip adres uzayına map eder.</p></div>
+<h3>4. Bind, two-level namespace ve exports trie</h3>
+<p><strong>Bind</strong>, programın başka kütüphanelerde tanımlı sembollerini (örn. <code>printf</code>'in libSystem içindeki gerçek adresini) bulup programın bir tablosuna (GOT benzeri işaretçi tablosu) yazmaktır. Bind iki zamanlı olabilir:</p>
+<ul>
+<li><strong>non-lazy binding:</strong> başlangıçta hemen çözülür. Veri işaretçileri ve <code>__attribute__((constructor))</code> gibi erken gereken semboller böyledir.</li>
+<li><strong>lazy binding:</strong> bir fonksiyon ilk kez çağrıldığında, bir stub üzerinden dyld'e dallanılarak çözülür. Hiç çağrılmayan fonksiyonlar için hiç maliyet ödenmez — büyük kütüphanelerde başlatmayı hızlandırır.</li>
+</ul>
+<p>macOS'un ayırt edici bir tercihi <strong>two-level namespace</strong>'tir: bir sembol referansı yalnızca adı (<code>printf</code>) değil, <em>hangi kütüphaneden geleceğini</em> de kaydeder (kütüphane sıra numarası / library ordinal). Böylece iki farklı kütüphane aynı isimde sembol tanımlasa bile karışıklık olmaz ve bağlama hem daha hızlı hem daha öngörülebilir olur. Linux'un geleneksel flat namespace'inde ise isim küreseldir ve ilk eşleşen kazanır. (macOS'ta <code>-flat_namespace</code> ile eski davranışa dönülebilir ama varsayılan iki seviyelidir.)</p>
+<p>Peki dyld bir dylib'in <em>dışa açtığı</em> (export) sembolleri nasıl hızlıca bulur? <code>__LINKEDIT</code> içinde bir <strong>exports trie</strong> (ön-ek ağacı) tutulur: sembol adları karakter karakter dallanan bir ağaçta saklanır, böylece bir adı aramak tüm tabloyu taramadan, ad boyunca ağaçta yürüyerek yapılır.</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I · dyld</div><p>Levin'in özetlediği gibi: iki seviyeli isim uzayı, her dış sembolü "ad + onu sağlayan kütüphane" çifti olarak sabitler; bu, sembol çakışmalarını baştan eler ve dyld'in her sembol için tüm yüklü kütüphaneleri taramasını gereksiz kılar. Export bilgisi ise düz bir liste yerine trie olarak kodlanır — ortak ön-ekli semboller yeri paylaşır, arama ağaç derinliğiyle sınırlı kalır.</p></div>
 
-<h3>5. Interposing ve DYLD_INSERT_LIBRARIES</h3>
-<p>dyld, bir fonksiyon çağrısını başka bir uygulamaya yönlendirmeye izin verir: bir kütüphane, var olan bir symbol'ün yerine kendi uygulamasını koyabilir (<strong>interposing</strong>). En bilinen yolu <code>DYLD_INSERT_LIBRARIES</code> ortam değişkenidir — program kendi kütüphanelerini yüklemeden önce belirtilen kütüphaneler yüklenir.</p>
-<div class="manpage src-apple"><div class="ref">dyld · DYLD_INSERT_LIBRARIES</div><p class="orig">This is a colon separated list of additional dynamic libraries to load before the ones specified in the program.</p><p>Bu mekanizma hata ayıklama ve profilleme için güçlüdür ama aynı zamanda bir saldırı yüzeyidir. Bu yüzden <strong>SIP</strong> altında ve <strong>hardened runtime</strong> ile imzalanmış süreçlerde (ve setuid ikililerde) dyld bu değişkeni yok sayar — imzalı kodun davranışı dışarıdan değiştirilemez.</p></div>
+<h3>5. Opcode tabanlı bind'den chained fixups'a</h3>
+<p>Eskiden rebase ve bind bilgisi <code>LC_DYLD_INFO</code> (veya <code>LC_DYLD_INFO_ONLY</code>) altında, dyld'in bir mini-makine gibi yorumladığı <strong>opcode akışları</strong> olarak tutulurdu: "şu adrese şu kütüphaneden şu sembolü bağla, sonra şu kadar ilerle" gibi komutlar. Bu tablolar <code>__LINKEDIT</code>'te yer kaplar ve açılışta baştan sona yorumlanması gerekir.</p>
+<p>Modern sistemler bunun yerine <strong>chained fixups</strong> (<code>LC_DYLD_CHAINED_FIXUPS</code>) kullanır. Fikir zarif: düzeltilecek her konum, bir sonraki düzeltilecek konumun kendisine olan uzaklığını (<em>next</em> alanı) işaretçinin <em>içinde</em> taşır. Yani ayrı bir tablo yoktur; düzeltmeler doğrudan verinin içinde bir zincir (linked list) oluşturur ve dyld bu zinciri bir konumdan diğerine yürüyerek uygular. Her düğümdeki bir bit (bind mi rebase mi) işlemin türünü söyler; bind ise bir ordinal bir import tablosuna işaret eder.</p>
+<p>arm64e'de bu format aynı zamanda <strong>PAC</strong> dostudur (pointer authentication): zincirli işaretçinin içinde, imzalı bir pointer üretmek için gereken anahtar (key) ve çeşitlendirici (diversity) bilgisi de bulunur, böylece dyld fixup sırasında doğrudan imzalı işaretçi yazabilir. PAC'ın kendisi için: [[macos-pac]].</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">auth</span><span class="nm">1</span></div>
+  <div class="bitcell"><span class="r">key</span><span class="nm">PAC anahtarı</span></div>
+  <div class="bitcell"><span class="r">diversity</span><span class="nm">çeşitlendirici</span></div>
+  <div class="bitcell k"><span class="r">next</span><span class="nm">→ sonraki fixup</span></div>
+  <div class="bitcell"><span class="r">bind/rebase</span><span class="nm">tür</span></div>
+  <div class="bitcell wide k"><span class="r">target / ordinal</span><span class="nm">hedef ya da import no</span></div>
+  <span class="legend">arm64e zincirli işaretçi — alanların dizilişi kavramsaldır; tam bit genişlikleri dyld'nin include/mach-o/fixup-chains.h'sinde tanımlıdır. "next" alanı zincirdeki bir sonraki konuma olan adımı tutar.</span>
+</div>
+<div class="manpage src-code"><div class="ref">dyld · include/mach-o/fixup-chains.h</div><p>Bu başlık, zincirli işaretçi biçimlerini (<code>dyld_chained_ptr_*</code>) ve zincir başlıklarını (<code>dyld_chained_fixups_header</code>, <code>dyld_chained_starts_in_image</code>) tanımlar. Her işaretçi hem düzeltme verisini hem de zincirdeki bir sonraki düğüme olan <em>next</em> uzaklığını taşır; dyld bu zinciri takip ederek rebase/bind'i tek geçişte ve ayrı opcode tablosu olmadan uygular. arm64e varyantları ek olarak PAC anahtarı ve diversity alanlarını içerir.</p></div>
 
-<h3>6. Linux ld.so ile karşılaştırma</h3>
-<p>İki sistem aynı problemi çözer ama farklı tercihlerle:</p>
+<h3>6. dyld shared cache</h3>
+<p>Sistemdeki hemen her uygulama aynı temel kütüphaneleri yükler (libSystem, Foundation, CoreFoundation, UIKit/AppKit...). Bunları her süreçte ayrı ayrı açmak, rebase ve bind etmek büyük bir israftır. Çözüm <strong>dyld shared cache</strong>'tir: tüm sistem dylib'leri tek bir dev dosyada, önceden birbirine linklenmiş (aralarında rebase/bind yapılmış) halde birleştirilir. Bir uygulama açıldığında dyld bu dev image'i doğrudan adres uzayına map eder — kütüphaneler neredeyse bedava gelir.</p>
+<p>İki büyük kazanç vardır. Birincisi <strong>hız</strong>: içerideki dylib'ler birbirine göre zaten çözülmüş olduğundan açılışta tekrar işlenmeleri gerekmez. İkincisi <strong>bellek paylaşımı</strong>: cache'in salt-okunur (kod) sayfaları tüm süreçler arasında tek bir fiziksel kopya olarak paylaşılır — yüzlerce süreç aynı <code>libSystem</code> kodunu tek kopyada kullanır. Bu paylaşımın sanal bellek tarafı [[macos-vm]] modülünün konusudur.</p>
+<p>Çarpıcı bir sonuç: iOS'ta ve modern macOS'ta çoğu sistem dylib'inin <em>tekil dosyası diskte artık yoktur</em>; yalnızca cache'in içinde yaşarlar. <code>/usr/lib/libSystem.B.dylib</code> yolunu açmaya çalışan bir araç dosyayı bulamayabilir, çünkü içerik cache'e taşınmıştır. Cache dosyası mimariye göre adlandırılır (ör. <code>dyld_shared_cache_arm64e</code>) ve sistem tarafından yönetilen bir dizinde tutulur; macOS sürümüne göre yolu değişir (yeni sürümlerde Cryptexes altına taşınmıştır).</p>
+<p>dyld4 ayrıca başlatma işini önbelleğe alır: bir sürecin bağımlılık grafiğini ve bağlama planını hesaplamak pahalı olduğu için, bu hazır-iş <strong>launch closure / prebuilt loader</strong> olarak saklanır ve sonraki açılışlarda yeniden hesaplanmadan kullanılır. Böylece sık çalışan uygulamalar "soğuk" hesaplamayı yalnızca bir kez öder.</p>
+<div class="manpage src-apple"><div class="ref">dyld · DYLD_SHARED_CACHE_DIR</div><p class="orig">This is a directory containing dyld shared cache files.</p><p>Shared cache dosyaları diskte ayrı, sistem tarafından yönetilen bir dizinde tutulur; dyld açılışta mimariye uygun cache'i seçip adres uzayına map eder. Normal uygulamalar bu dizini elle değiştirmez.</p></div>
+
+<h3>7. Initializer'lar: main'den önce çalışan kod</h3>
+<p>dyld sembolleri bağladıktan sonra, programın <code>main</code>'inden <em>önce</em> çalışması gereken kod varsa onu çalıştırır. Bunlar <strong>initializer</strong>'lardır ve bir süreç "main'den önce iş yapan" birkaç mekanizma kullanabilir:</p>
 <div class="deflist">
-<div><dt>shared cache</dt><dd>macOS/iOS'ta tüm sistem kütüphaneleri tek önbellekte önceden linklidir; Linux'ta her .so ayrı yüklenir (ldconfig yalnızca bir arama önbelleği tutar).</dd></div>
-<div><dt>arama yolu</dt><dd>macOS @rpath/@loader_path tabanlıdır; Linux RPATH/RUNPATH + LD_LIBRARY_PATH + /etc/ld.so.conf kullanır.</dd></div>
-<div><dt>enjeksiyon</dt><dd>DYLD_INSERT_LIBRARIES ≈ LD_PRELOAD; ikisi de imzalı/setuid süreçlerde kısıtlanır.</dd></div>
-<div><dt>namespace</dt><dd>macOS two-level namespace kullanır (symbol'ün hangi kütüphaneden geldiği kaydedilir); Linux flat namespace'e yakındır.</dd></div>
+<div><dt>C/C++ constructor</dt><dd><code>__attribute__((constructor))</code> ile işaretli fonksiyonlar ve C++ global nesnelerinin kurucuları. Derleyici bunları <code>__DATA</code> içindeki bir init-fonksiyon bölümüne koyar; dyld bu listeyi gezip sırayla çağırır.</dd></div>
+<div><dt>Objective-C <code>+load</code></dt><dd>Bir sınıf veya kategori <code>+load</code> metodu tanımlarsa, dyld'in tetiklediği ObjC runtime başlatması sırasında, image yüklenir yüklenmez çağrılır. Çok erken çalıştığı için dikkatli kullanılması gereken bir kancadır.</dd></div>
+</div>
+<p>dyld, initializer'ları <strong>bağımlılık sırasına göre</strong> çalıştırır: bir kütüphanenin init'i, ona ihtiyaç duyan kütüphanenin init'inden önce çağrılır. Böylece bir constructor çalıştığında dayandığı kütüphaneler hazırdır. Bütün initializer'lar bitince dyld son adıma, <code>LC_MAIN</code> entry point'ine geçer.</p>
+
+<h3>8. DYLD_* ortam değişkenleri ve neden kısıtlanırlar</h3>
+<p>dyld davranışı bir dizi <code>DYLD_*</code> ortam değişkeniyle ayarlanabilir — hata ayıklama ve profilleme için güçlü araçlardır:</p>
+<div class="deflist">
+<div><dt>DYLD_INSERT_LIBRARIES</dt><dd>Program kendi kütüphanelerini yüklemeden önce, iki nokta ile ayrılmış ek kütüphaneleri yükletir. Linux'un <code>LD_PRELOAD</code>'ının karşılığıdır; interposing (başlık 9) ile birlikte en güçlü enjeksiyon aracıdır.</dd></div>
+<div><dt>DYLD_LIBRARY_PATH / DYLD_FRAMEWORK_PATH</dt><dd>dyld'in dylib/framework ararken önce bakacağı ek dizinler. Normal arama yolunu geçersiz kılarak farklı bir kütüphane sürümü yüklemeye yarar.</dd></div>
+<div><dt>DYLD_PRINT_LIBRARIES</dt><dd>Yüklenen her image'i yola göre yazdırır; bağımlılık grafiğini gözle görmenin en kolay yolu.</dd></div>
+<div><dt>DYLD_PRINT_STATISTICS</dt><dd>Başlatma zamanlamasını döker: toplam süre, kaç image yüklendi, rebase/bind ve initializer'ların her birine ne kadar harcandı. Başlatma optimizasyonunun ölçüm aracı.</dd></div>
+</div>
+<p>Bu değişkenler aynı zamanda bir <strong>saldırı yüzeyidir</strong>: başka birinin imzalı programına kendi kodunu yükletmek, tam da <code>DYLD_INSERT_LIBRARIES</code>'in işidir. Bu yüzden dyld onları belirli durumlarda <em>yok sayar</em>: <strong>hardened runtime</strong> ile imzalanmış süreçlerde, kısıtlı (restricted) ve setuid ikililerde, ve genel olarak <strong>SIP</strong>'in koruduğu sistem süreçlerinde. İmzalı kodun davranışı dışarıdan bir ortam değişkeniyle değiştirilemesin diye konan bu kural, kod imzalama zorlamasının ([[macos-codesign]], [[macos-amfi]]) ve enjeksiyon savunmasının ([[macos-injection]]) temel taşlarından biridir. Korumanın SIP tarafı için: [[macos-sip]].</p>
+<div class="manpage src-apple"><div class="ref">dyld · DYLD_INSERT_LIBRARIES</div><p class="orig">This is a colon separated list of additional dynamic libraries to load before the ones specified in the program.</p><p>Program kendi bağımlılıklarını yüklemeden önce bu listedeki kütüphaneler yüklenir — hata ayıklama için güçlü, kötüye kullanım için tehlikeli. Hardened runtime, kısıtlı/setuid ikililer ve SIP korumalı süreçlerde dyld bu değişkeni yok sayar.</p></div>
+
+<h3>9. Interposing: bir sembolü sessizce değiştirmek</h3>
+<p>dyld, bir fonksiyon çağrısını başka bir uygulamaya yönlendirmeye izin verir: bir kütüphane, var olan bir sembolün yerine kendi sürümünü koyabilir — buna <strong>interposing</strong> denir. Teknik olarak kütüphane, <code>__DATA,__interpose</code> bölümünde "{ yeni fonksiyon, eski fonksiyon }" çiftleri tanımlar; dyld bağlama sırasında eski sembole yapılan tüm çağrıları yeniye çevirir.</p>
+<p>Genellikle <code>DYLD_INSERT_LIBRARIES</code> ile birlikte kullanılır: araya giren kütüphane yüklenir, o da örneğin <code>malloc</code>'u kendi sarmalayıcısıyla interpose eder — bellek hata ayıklayıcıları, profiller ve sahte (mock) katmanlar tam olarak böyle çalışır. Aynı güç kötü niyetle de kullanılabileceğinden, başlık 8'deki kısıtlamalar burada da geçerlidir: imzalı/korumalı süreçlerde ne ekstra kütüphane yüklenir ne de interpose devreye girer.</p>
+
+<h3>10. Linux ld.so ile karşılaştırma</h3>
+<p>İki sistem aynı problemi — "çalıştırılabiliri çalışmaya hazırla" — çözer ama farklı tercihlerle. Program başlatmanın çekirdek tarafı [[linux-exec]]'te işlenir; aşağıdaki tablo kullanıcı-alanı bağlayıcıları yan yana koyar:</p>
+<div class="deflist">
+<div><dt>shared cache</dt><dd>macOS/iOS'ta tüm sistem kütüphaneleri tek bir önbellekte önceden linklidir; Linux'ta her <code>.so</code> ayrı yüklenir (<code>ldconfig</code>/<code>ld.so.cache</code> yalnızca bir arama önbelleği tutar, kütüphaneleri birleştirmez).</dd></div>
+<div><dt>arama yolu</dt><dd>macOS <code>@rpath</code>/<code>@loader_path</code>/<code>@executable_path</code> tabanlıdır; Linux <code>RPATH</code>/<code>RUNPATH</code> + <code>LD_LIBRARY_PATH</code> + <code>/etc/ld.so.conf</code> kullanır.</dd></div>
+<div><dt>enjeksiyon</dt><dd><code>DYLD_INSERT_LIBRARIES</code> ≈ <code>LD_PRELOAD</code>; ikisi de imzalı/setuid süreçlerde kısıtlanır.</dd></div>
+<div><dt>düzeltme biçimi</dt><dd>macOS modern olarak chained fixups (+ arm64e'de PAC) kullanır; Linux ELF relocation tablolarını (<code>.rela.*</code>) ve PLT/GOT çözümlemesini kullanır.</dd></div>
+<div><dt>namespace</dt><dd>macOS iki seviyeli isim uzayı kullanır (sembolün hangi kütüphaneden geldiği kaydedilir); Linux geleneksel olarak flat namespace'e yakındır.</dd></div>
 </div>`
   },
   underHood: {
-    html: '<p class="prose">dyld, kullanıcı alanında (user space) çalışan ayrı bir programdır; çekirdek onu <code>LC_LOAD_DYLINKER</code> yoluyla başlatır. Modern sürüm (dyld4) hazırlık adımlarını <code>prepare</code> içinde toplar.</p>' +
+    html: '<p class="prose">dyld, kullanıcı alanında (user space) çalışan ayrı bir programdır; çekirdek onu <code>LC_LOAD_DYLINKER</code> yoluyla başlatır ve kontrolü ona verir. Modern sürüm (dyld4) tüm hazırlık adımlarını kendi içinde yürütür. Bir programın "çalıştır" denmesinden kendi <code>main</code>\'inin çalışmasına kadar izlediği yol:</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">execve → load_machfile</span><span class="where">bsd/kern/mach_loader.c</span><p>Mach-O eşlenir; LC_LOAD_DYLINKER görülünce dyld de haritaya alınır ve giriş ona verilir.</p></div></li>' +
-      '<li class="boundary"><div>çekirdek → kullanıcı alanı (dyld)</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/dyld" target="_blank" rel="noopener">dyld start / dyld4::prepare</a><span class="where">dyld</span><p>Bağımlı dylib\'leri yükler (çoğu shared cache\'ten), görüntüleri sıraya koyar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">rebase + bind</span><span class="where">dyld</span><p>ASLR slide kadar iç işaretçileri düzeltir; dış sembolleri çözer. Lazy semboller ilk çağrıda stub üzerinden bağlanır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">main\'e atlama</span><span class="where">dyld</span><p>LC_MAIN giriş noktasına geçer; programın kendi kodu başlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/mach_loader.c" target="_blank" rel="noopener">execve → load_machfile / parse_machfile</a><span class="where">xnu · bsd/kern/mach_loader.c</span><p>Çekirdek çalıştırılabilir Mach-O\'yu yeni bir adres uzayına (vm_map) eşler; <code>LC_MAIN</code> giriş noktasını ve <code>LC_LOAD_DYLINKER</code> yolunu okur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">load_dylinker() → /usr/lib/dyld</span><span class="where">xnu · bsd/kern/mach_loader.c</span><p><code>LC_LOAD_DYLINKER</code>\'ın işaret ettiği dyld de adres uzayına eşlenir; çekirdek başlangıç kontrolünü programa değil dyld\'e verir.</p></div></li>' +
+      '<li class="boundary"><div>çekirdek → kullanıcı alanı (dyld başlar)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/dyld" target="_blank" rel="noopener">dyld start → dyld4 hazırlık</a><span class="where">dyld</span><p>Ana image\'i çözümler; <code>LC_LOAD_DYLIB</code> bağımlılık grafiğini (çoğu shared cache\'ten) rekürsif yükler. Varsa önceden hesaplanmış closure/prebuilt loader kullanılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">rebase + bind (chained fixups)</span><span class="where">dyld</span><p>Image içi işaretçiler slide kadar düzeltilir (rebase); dış semboller two-level namespace\'e göre çözülür (bind). Modern biçim: <code>LC_DYLD_CHAINED_FIXUPS</code> zinciri. Lazy semboller ilk çağrıda stub üzerinden bağlanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">initializer\'ları çalıştır</span><span class="where">dyld + ObjC runtime</span><p>Bağımlılık sırasına göre C/C++ constructor\'ları ve ObjC <code>+load</code> metotları çağrılır. main\'den önceki tüm kurulum burada biter.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">LC_MAIN entry point\'ine atla</span><span class="where">dyld → program</span><p>Hazırlık biter; dyld <code>LC_MAIN</code>\'in gösterdiği giriş noktasına geçer. Programın kendi kodu ancak şimdi çalışır — ve çağırdığı semboller hazırdır.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Linux\'ta aynı rolü <code>ld-linux.so</code> oynar; kavramlar birebir örtüşür (rebase ≈ relocation, bind ≈ PLT/GOT çözümleme). Aşağıdaki "Kendin dene" bunu Linux\'ta gerçek çıktıyla gösteriyor.</p>'
+      '<p class="prose" style="margin-top:14px">Neden dyld kullanıcı alanında çalışır? Çekirdeği karmaşık bağlama mantığından uzak tutmak, formatı sürüm sürüm esnek bırakmak ve hata yüzeyini ayrıcalıksız tarafta tutmak için. Çekirdek yalnızca "görüntüyü eşle ve dyld\'e atla" gibi küçük, denetlenebilir bir işi üstlenir; gerisi imzalı ama ayrıcalıksız bir programın işidir.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Linux\'ta dinamik bağlayıcıyı gör (gerçek)', p: 'macOS\'taki dyld\'in Linux karşılığı ld-linux. Bir programın hangi kütüphanelere bağlı olduğunu ve yükleyiciyi gör.',
-        shells: [{ label: 'terminal (gerçek çıktı)', copy: 'ldd /bin/ls', pre: '<span class="c">$</span> ldd /bin/ls\n\tlinux-vdso.so.1 (0x00007f23db9ad000)\n\tlibselinux.so.1 =&gt; /lib/x86_64-linux-gnu/libselinux.so.1 (0x...)\n\tlibc.so.6 =&gt; /lib/x86_64-linux-gnu/libc.so.6 (0x...)\n\t<span class="y">/lib64/ld-linux-x86-64.so.2</span> (0x...)  <span class="c"># yükleyici</span>' }] },
-      { h3: '2. Bağlama adımlarını izle (gerçek)', p: 'LD_DEBUG kütüphane arama ve sembol bağlama adımlarını yazdırır; dyld\'in yaptığının Linux\'taki birebir karşılığı.',
-        shells: [{ label: 'terminal (gerçek çıktı)', copy: 'LD_DEBUG=libs /bin/ls >/dev/null', pre: '<span class="c">$</span> LD_DEBUG=libs /bin/ls &gt;/dev/null\n   find library=libselinux.so.1 [0]; searching\n    search cache=/etc/ld.so.cache\n     trying file=/lib/x86_64-linux-gnu/libselinux.so.1' }] },
-      { h3: '3. macOS tarafı (temsilî)', p: 'macOS\'ta bağımlılıklar otool -L ile, bağlama adımları DYLD_PRINT_LIBRARIES ile görülür (SIP imzalı ikililerde ortam değişkenini sınırlar).',
-        shells: [{ label: 'terminal · macOS (temsilî)', copy: 'otool -L ./merhaba', pre: '<span class="c">$</span> otool -L ./merhaba\n./merhaba:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0)\n<span class="c"># DYLD_PRINT_LIBRARIES=1 ./merhaba  → yüklenen her dylib\'i listeler</span>' }] }
+      { h3: '1. Bağımlılıkları listele — otool -L (macOS)', p: 'Bir Mach-O\'nun hangi dylib\'lere bağlı olduğunu ve her birinin install name\'ini gösterir. dyld açılışta tam olarak bu listeyi gezer. (macOS gerektirir; bu konteynerde çalışmaz.)',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'cc -o merhaba merhaba.c && otool -L ./merhaba', pre: '<span class="c">$</span> otool -L ./merhaba\n./merhaba:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1345.120.2)\n<span class="c"># libSystem kendisi onlarca alt-dylib\'e bağlıdır; hepsi shared cache\'ten gelir</span>' }] },
+      { h3: '2. Yükleme ve zamanlamayı izle — DYLD_PRINT_* (macOS)', p: 'DYLD_PRINT_LIBRARIES yüklenen her image\'i, DYLD_PRINT_STATISTICS başlatma zamanlamasını yazdırır. Not: bu değişkenler yalnızca imzasız/kısıtsız kendi ikilinde çalışır — hardened runtime ve SIP altında yok sayılır.',
+        shells: [
+          { label: 'terminal · macOS (temsilî çıktı)', copy: 'DYLD_PRINT_LIBRARIES=1 ./merhaba', pre: '<span class="c">$</span> DYLD_PRINT_LIBRARIES=1 ./merhaba\ndyld[5123]: &lt;...&gt;  /usr/lib/libSystem.B.dylib\ndyld[5123]: &lt;...&gt;  /usr/lib/system/libdyld.dylib\ndyld[5123]: &lt;...&gt;  /usr/lib/system/libsystem_c.dylib\nmerhaba, dyld\n<span class="c"># her satır yüklenen bir image — çoğu shared cache içinden</span>' },
+          { label: 'terminal · macOS (temsilî çıktı)', copy: 'DYLD_PRINT_STATISTICS=1 ./merhaba', pre: '<span class="c">$</span> DYLD_PRINT_STATISTICS=1 ./merhaba\ntotal time:          3.1 ms\n  total images loaded: 5 (5 from dyld shared cache)\n  rebase/binding time: 0.4 ms\n  ObjC setup time:     0.2 ms\n  initializer time:    1.1 ms\n<span class="c"># başlatmanın nereye harcandığını döker (değerler makineye göre değişir)</span>' }
+        ] },
+      { h3: '3. Fixup ve export bilgisini oku — dyld_info (macOS)', p: 'Yeni Xcode araç setindeki dyld_info, bir Mach-O\'nun chained fixups zincirini, bağladığı sembolleri ve dışa açtığı (export) sembolleri döker — rebase/bind/trie\'yi ham haliyle görmenin yolu.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'dyld_info -fixups ./merhaba; dyld_info -exports /usr/lib/libSystem.B.dylib', pre: '<span class="c">$</span> dyld_info -fixups ./merhaba\n    segment    section      address      type      target\n    __DATA     __got        0x100008000  bind      libSystem/_printf\n    __DATA_CONST ...         0x100004010  rebase    0x100003f80\n<span class="c"># bind satırı: iki seviyeli isim — hangi kütüphane + hangi sembol</span>\n<span class="c">$</span> dyld_info -exports /usr/lib/libSystem.B.dylib   <span class="c"># exports trie\'yi listeler</span>' }] },
+      { h3: '4. Shared cache\'i ve enjeksiyon kısıtını gör (macOS)', p: 'Sistem dylib\'leri artık tek tek diskte değil, tek bir cache dosyasındadır. Ayrıca DYLD_INSERT_LIBRARIES\'in imzalı/korumalı süreçte nasıl yok sayıldığını gözle.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'ls /System/Library/dyld/', pre: '<span class="c">$</span> ls /System/Library/dyld/\ndyld_shared_cache_arm64e\n<span class="c"># yol macOS sürümüne göre değişir (yeni sürümlerde Cryptexes altında)</span>\n<span class="c">$</span> DYLD_INSERT_LIBRARIES=./hook.dylib ./merhaba        <span class="c"># imzasız ikili → hook yüklenir</span>\n<span class="c">$</span> DYLD_INSERT_LIBRARIES=./hook.dylib /bin/ls          <span class="c"># SIP korumalı → değişken yok sayılır, hook yüklenmez</span>' }] }
     ]
   },
   quiz: {
@@ -159,15 +227,18 @@ var MODULE = {
       { q: 'rebase adımı neyi düzeltir?', opts: ['Dış sembol adreslerini', 'ASLR kaydırması (slide) nedeniyle iç işaretçileri', 'Dosya izinlerini'], answer: 'ASLR kaydırması (slide) nedeniyle iç işaretçileri',
         ok: 'Doğru. Görüntü rastgele adrese yüklendiği için içindeki mutlak işaretçiler slide kadar düzeltilir. Dış semboller ise bind\'in işi.', no: 'İpucu: dış semboller bind\'in işi. rebase görüntünün KENDİ içindeki neyi düzeltir?' },
       { q: 'dyld shared cache ne işe yarar?', opts: ['Diski şifreler', 'Sistem dylib\'lerini tek büyük, paylaşımlı önbellekte birleştirir', 'Çöp toplar'], answer: 'Sistem dylib\'lerini tek büyük, paylaşımlı önbellekte birleştirir',
-        ok: 'Doğru. Yüzlerce sistem kütüphanesi önceden birleştirilip paylaşılır; uygulama başlatma hızının ve bellek tasarrufunun sırrı budur.', no: 'İpucu: neden her uygulama yüzlerce dylib\'i diskten tek tek açmak zorunda kalmıyor?' }
+        ok: 'Doğru. Yüzlerce sistem kütüphanesi önceden birleştirilip paylaşılır; uygulama başlatma hızının ve bellek tasarrufunun sırrı budur. Tekil dosyaları çoğu zaman diskte artık yoktur.', no: 'İpucu: neden her uygulama yüzlerce dylib\'i diskten tek tek açmak zorunda kalmıyor?' },
+      { q: 'DYLD_INSERT_LIBRARIES hardened runtime / SIP korumalı bir süreçte neden yok sayılır?', opts: ['Çok yavaş olduğu için', 'İmzalı kodun davranışı dışarıdan değiştirilemesin (enjeksiyon savunması) diye', 'Yalnızca 32-bit programlarda çalıştığı için'], answer: 'İmzalı kodun davranışı dışarıdan değiştirilemesin (enjeksiyon savunması) diye',
+        ok: 'Doğru. Bu değişken başka birinin imzalı programına kod yükletmenin yoludur; bu yüzden hardened runtime, kısıtlı/setuid ve SIP korumalı süreçlerde dyld onu yok sayar.', no: 'İpucu: LD_PRELOAD benzeri bu değişken bir enjeksiyon aracıdır. İmzalı kodda neden izin verilmesin?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 5', title: 'GCD ve dispatch', desc: 'Grand Central Dispatch blokları ve kuyrukları thread havuzuna nasıl dağıtır?' },
   sources: [
-    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'Bölüm 7: dyld' },
-    { href: 'https://github.com/apple-oss-distributions/dyld', text: 'apple-oss-distributions/dyld', note: 'dyld kaynağı' },
-    { href: 'https://man7.org/linux/man-pages/man8/ld.so.8.html', text: 'man ld.so', note: 'Linux karşılığı' },
-    { href: 'https://developer.apple.com/documentation/os/dynamic-library-identification', text: 'Apple — dinamik kütüphaneler' }
+    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'Bölüm 7: dyld (paraphrase)' },
+    { href: 'https://github.com/apple-oss-distributions/dyld', text: 'apple-oss-distributions/dyld', note: 'dyld kaynağı (birincil)' },
+    { href: 'https://github.com/apple-oss-distributions/dyld', text: 'dyld · include/mach-o/fixup-chains.h', note: 'chained fixups biçimi' },
+    { href: 'https://developer.apple.com/documentation/os/dynamic-library-identification', text: 'Apple — dinamik kütüphaneler', note: '@rpath / install name' },
+    { href: 'https://man7.org/linux/man-pages/man8/ld.so.8.html', text: 'man ld.so', note: 'Linux karşılığı (karşılaştırma)' }
   ],
   pageTitle: 'dyld ve Paylaşılan Önbellek'
 };

@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Objective-C/Swift runtime ve uygulama RE</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.disp { display: grid; gap: 7px; margin-top: 4px; }
+.disp .d { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.disp .d.hot { border-color: var(--track); background: var(--track-soft); }
+.disp .d b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.disp .d span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.disp .d code { font-size: 11.5px; }
+.swz { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--muted); }
+.swz b { color: var(--track); }
+/* derinlemesine: non-pointer isa bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'macos',
+  crumbs: 'macos › runtime RE › modül 32',
+  eyebrow: 'Modül 32 · macOS/iOS içsel',
+  titleHTML: 'Objective-C/Swift runtime ve uygulama RE (kavramsal)',
+  lede: 'Apple uygulamaları çoğunlukla Objective-C ve Swift ile yazılır; bu dillerin dinamik runtime\'ı, tersine mühendislik için hem bir zorluk hem de büyük bir fırsattır. Bu modül, her metot çağrısının aslında bir <code>objc_msgSend</code> mesaj gönderimi olduğunu, bu dağıtımın (isa → sınıf → cache → metot listesi → IMP) neden sınıf/metot bilgisini ikilide "görünür" bıraktığını, class-dump\'ın bu metadata\'dan nasıl başlık ürettiğini, method swizzling ve Frida hooking\'in bu mekanizmaya nasıl tutunduğunu ve Swift\'in statik dağıtımının bunu neden zorlaştırdığını spec ve objc4 kaynağı seviyesinde gösterir.',
+  meta: ['~30 dk', 'ön koşul: Mach-O, assembly, [[macos-dyld]]', 'platform: macOS (araçlar)', 'derinlik: Apple + objc4 kaynağı + kitap + deney'],
+  ethic: 'Bu sayfa runtime analizini ve hooking\'i yalnızca kavramsal olarak, yetkili güvenlik testi, birlikte çalışabilirlik ve araştırma bağlamında anlatır. Telif korumalı uygulamaların kopyalanması, DRM/FairPlay kırma ya da başkasının yazılımını izinsiz değiştirmek bu kapsamda değildir. Analiz yalnızca kendi cihazında, sahibi olduğun ya da test izni aldığın uygulamalarda yapılmalıdır. Aşağıdaki Frida/swizzle örnekleri silahlandırılmış kanca değil, gözlem amaçlı iskeletlerdir.',
+  intuition: {
+    paras: [
+      'C\'de bir fonksiyon çağrısı derlenince sabit bir adrese <code>call</code> olur ve kaynak isim kaybolur. Objective-C ise farklıdır: her metot çağrısı aslında runtime\'a yapılan bir mesaj gönderimidir — <code>objc_msgSend(nesne, @selector(metotAdı), argümanlar...)</code>. Yani metodun <b>adı</b> (selector) ve <b>sınıf bilgisi</b>, çağrının içinde bir veri olarak taşınır ve ikilide kalır. Bu dinamizm, Objective-C ikililerini tersine çevirmeyi şaşırtıcı derecede kolaylaştırır: sınıf adları, metot adları ve tipler runtime metadata\'sında yazılıdır.',
+      'Bu metadata iki güçlü tekniği mümkün kılar. <b>class-dump</b>: ikilideki Objective-C metadata bölümlerini (<code>__objc_classlist</code>, <code>__objc_selrefs</code>, <code>__objc_methname</code> …) okuyup sınıf hiyerarşisini ve tüm metot imzalarını <i>başlık dosyası</i> olarak geri üretir — kaynak koda bakmadan uygulamanın "iskeletini" görürsün. <b>Method swizzling</b>: runtime, bir selector\'ün hangi uygulamaya (IMP) gittiğini bir tabloda tutar; bu eşlemeyi çalışma anında <i>değiştirerek</i> bir metodun yerine kendi kodunu koyabilirsin. Frida, Cycript ve Cydia Substrate gibi araçlar tam da bunu yapar — meşru kullanımı hata ayıklama, güvenlik testi ve birlikte çalışabilirliktir.'
+    ],
+    ideas: [
+      { b: 'Çağrı = mesaj gönderimi', span: 'objc_msgSend(nesne, selector, ...) — metot adı çağrıda veri olarak taşınır, ikilide kalır.' },
+      { b: 'Runtime metadata = harita', span: 'Sınıf/metot/tip bilgisi Mach-O\'nun __objc_* bölümlerinde yazılı; class-dump bunu okuyup başlık üretir.' },
+      { b: 'Dağıtım tablosu = hook noktası', span: 'selector→IMP eşlemesi (metot listesi + cache) çalışma anında değişebilir (swizzling); hooking çerçevelerinin temeli budur.' }
+    ]
+  },
+  lab: {
+    heading: 'Mesaj dağıtımını ve swizzle\'ı izle',
+    intro: 'Bir <code>[hesap bakiye]</code> çağrısının runtime\'da nasıl çözüldüğünü adımla. Sonra bir swizzle\'ın selector→IMP eşlemesini değiştirip araya nasıl girdiğini gör. (Analiz amaçlı, kavramsal.)',
+    codeLabel: 'objc mesaj dağıtımı',
+    cmd: '[hesap bakiye] → objc_msgSend',
+    foot: 'Basitleştirilmiş model. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// kaynak: [hesap bakiye]</span>' },
+      { t: 'objc_msgSend(hesap, @selector(bakiye))' },
+      { t: '<span class="c">// runtime: hesap\'ın sınıfını bul</span>' },
+      { t: 'isa → Hesap sınıfı' },
+      { t: '<span class="c">// sınıfın metot tablosunda selector ara</span>' },
+      { t: 'method_table["bakiye"] → IMP (kod adresi)' },
+      { t: 'IMP\'ye atla → metot çalışır' },
+      { t: '<span class="c">// swizzle: eşlemeyi değiştir</span>' },
+      { t: 'method_table["bakiye"] = benim_IMP' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Çağrı aslında bir mesaj', hot: ['send'], mode: 'normal',
+        text: '<code>[hesap bakiye]</code> derlenince doğrudan bir adrese çağrı olmaz; <code>objc_msgSend(hesap, @selector(bakiye))</code>\'ye dönüşür. Selector "bakiye" bir dize olarak ikilide durur. RE açısından kritik: metodun <i>adı</i> çağrının içinde görünür kalır — C\'de kaybolan bilgi burada korunur.',
+        term: ['[hesap bakiye] → objc_msgSend(hesap, "bakiye")', 'selector ikilide görünür'] },
+      { pc: [3,4], title: 'Nesnenin sınıfını bul (isa)', hot: ['isa'], mode: 'normal',
+        text: 'Her Objective-C nesnesinin ilk alanı <code>isa</code> işaretçisidir: nesnenin sınıfını gösterir. Runtime önce <code>isa</code> ile nesnenin gerçek sınıfını (<code>Hesap</code>) bulur. Sınıf nesnesi, metot tablosunu ve üst sınıf zincirini içerir.',
+        term: ['nesne.isa → Hesap sınıfı', 'sınıf: metot tablosu + süper zincir'] },
+      { pc: [5,6,7], title: 'Selector → IMP çözümü', hot: ['table','imp'], mode: 'normal',
+        text: 'Runtime, sınıfın metot tablosunda <code>"bakiye"</code> selector\'ünü arar ve karşılık gelen <b>IMP</b>\'yi (metodun gerçek kod adresini) bulur; bulamazsa üst sınıfa çıkar. IMP bulununca ona atlanır ve metot çalışır. Bu arama bir tabloya dayandığı için — işte buradan swizzling doğar.',
+        term: ['method_table["bakiye"] → IMP', 'IMP\'ye atla → metot çalışır'] },
+      { pc: [8,9], title: 'Swizzle: araya girmek', hot: ['table','hook'], mode: 'swizzled', final: true,
+        text: 'Selector→IMP eşlemesi çalışma anında <i>değiştirilebilir</i>. Bir araç (Frida, Substrate) <code>"bakiye"</code>\'nin IMP\'sini kendi fonksiyonuyla değiştirir; kendi kodu çalışıp (isterse) orijinali de çağırır. Böylece hata ayıklama, güvenlik analizi ya da davranış değiştirme yapılır. Aynı mekanizma hem savunucunun (bir uygulamayı analiz etmek) hem saldırganın (bir korumayı atlatmak) elindedir — bu yüzden uygulamalar kritik kontrolleri yalnızca istemci tarafı runtime\'a emanet etmemelidir.',
+        term: ['method_table["bakiye"] = hook_IMP', 'hook → (isteğe bağlı) orijinali çağır', 'istemci-tarafı kontrol tek başına güvenilmez'] }
+    ],
+    render: function (s, el, u) {
+      var hot = s.hot || [];
+      var sw = s.mode === 'swizzled';
+      var ds = [
+        { id: 'send', b: 'objc_msgSend', s: 'çağrı = mesaj; selector "bakiye" taşınır' },
+        { id: 'isa', b: 'nesne.isa → sınıf', s: 'Hesap sınıfı bulunur' },
+        { id: 'table', b: 'metot tablosu', s: sw ? '"bakiye" → hook_IMP (DEĞİŞTİRİLDİ)' : '"bakiye" → IMP (kod adresi)' },
+        { id: sw ? 'hook' : 'imp', b: sw ? 'hook_IMP' : 'IMP', s: sw ? 'araç kodu çalışır → (ops.) orijinali çağır' : 'gerçek metot çalışır' }
+      ];
+      var html = ds.map(function (d) {
+        var on = hot.indexOf(d.id) >= 0;
+        return '<div class="d' + (on ? ' hot' : '') + '"><b>' + d.b + '</b><span>' + u.esc(d.s) + '</span></div>';
+      }).join('');
+      var line = s.final
+        ? '<b>swizzle:</b> selector→IMP eşlemesi değişti; araç araya girdi. Hem analiz hem atlatma aynı mekanizmayı kullanır.'
+        : 'dinamik dağıtım: isim ikilide kalır, çözüm bir tabloya dayanır.';
+      el.innerHTML = '<div class="disp">' + html + '</div><div class="swz">' + line + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: runtime neden bu kadar konuşkan?',
+    html:
+      '<p class="lead">Lab\'daki "isim → tablo → IMP" dağıtımı hikâyenin iskeleti; asıl ayrıntı <code>objc_msgSend</code>\'in gerçek dağıtım zincirinde, nesnenin <code>isa</code>/SEL/IMP/Method anatomisinde, metot cache\'inin yapısında, ikilideki <code>__objc_*</code> metadata bölümlerinde, class-dump\'ın bu bölümleri nasıl okuduğunda, swizzling\'in IMP takasında ve Swift\'in bunu neden kırdığında saklı. Bu bölüm o katmanı Apple belgeleri, objc4 açık kaynağı (<code>apple-oss-distributions/objc4</code>) ve "iOS App Reverse Engineering" / "Advanced Apple Debugging &amp; Reverse Engineering" kitaplarının yaklaşımı seviyesinde açar; kitap alıntıları Türkçe özetlenmiştir, kaynak metin birebir aktarılmamıştır.</p>' +
+
+      '<h3>1. objc_msgSend: her çağrı bir mesaj</h3>' +
+      '<p>Objective-C\'de <code>[nesne metot:arg]</code> derleyici tarafından doğrudan bir <code>call imp</code>\'e değil, <code>objc_msgSend(nesne, @selector(metot:), arg)</code> çağrısına çevrilir. Yani çağrı anında hangi fonksiyonun çalışacağı <em>statik olarak</em> belli değildir; runtime çalışma anında <b>receiver</b>\'ın (ilk argüman, <code>self</code>) sınıfına bakıp selector\'e karşılık gelen IMP\'yi bulur. Bu "geç bağlama" (late binding) iki sonuç doğurur: (1) alt sınıflar metotları çalışma anında ezebilir, kategoriler ekleyebilir; (2) her metodun <strong>adı ve imzası ikilide veri olarak durmak zorundadır</strong>, çünkü runtime onlara ihtiyaç duyar. İkinci madde RE için bir hediyedir: C\'de derlemeyle kaybolan isim bilgisi, Objective-C\'de zorunlu olarak korunur.</p>' +
+      '<p><code>objc_msgSend</code> performans için elle yazılmış assembly\'dir (her metot çağrısından geçtiği için milimetrik ayarlıdır): önce <code>receiver</code> nil mi diye bakar (nil\'e mesaj güvenle 0 döner), sonra <code>isa</code>\'dan sınıfı çıkarır ve sınıfın metot <b>cache</b>\'ine bakar. Varyantları vardır: büyük yapı (struct) dönen metotlar için <code>objc_msgSend_stret</code>, üst sınıf çağrıları (<code>[super ...]</code>) için <code>objc_msgSendSuper</code>, kayan nokta için <code>objc_msgSend_fpret</code> (mimariye göre). Bir disassembly\'de yoğun <code>bl _objc_msgSend</code> çağrıları görmek, karşındakinin Objective-C olduğunun ilk işaretidir.</p>' +
+      '<div class="manpage src-apple"><div class="ref">Apple · Objective-C Runtime — Messaging</div><p class="orig">objc_msgSend(id self, SEL op, ...)</p><p>Apple runtime belgeleri mesaj gönderimini açıkça tanımlar: derleyici <code>[receiver message]</code> ifadelerini <code>objc_msgSend</code> (ve akraba fonksiyonlar) çağrılarına çevirir; fonksiyon receiver\'ı ve selector\'ü alıp uygun metot uygulamasını (IMP) bulup çağırır. Belge, dinamik gönderimin sınıf/kategori eklemeleri ve mesaj yönlendirmeyi mümkün kıldığını vurgular — tam da bu dinamizm metadata\'yı ikilide zorunlu kılar.</p></div>' +
+
+      '<h3>2. Nesnenin anatomisi: isa, SEL, IMP, Method</h3>' +
+      '<p>Dağıtımı anlamak için dört temel tipi ayırmak gerekir:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>isa (Class işaretçisi)</dt><dd>Her Objective-C nesnesinin ilk alanı. Nesnenin sınıfını gösterir; sınıf nesnesinin kendi <code>isa</code>\'sı ise <strong>metasınıfı</strong> (metaclass) gösterir — sınıf metotları (<code>+</code>) burada aranır. Modern arm64\'te <code>isa</code> artık düz bir işaretçi değildir (aşağıya bak).</dd></div>' +
+      '<div><dt>SEL (selector)</dt><dd>Bir metot adının runtime temsili — pratikte <strong>internlenmiş (benzersizleştirilmiş) bir C dizesi</strong>. <code>@selector(bakiye)</code> ve adı "bakiye" olan her selector aynı <code>SEL</code> değerine eşlenir, böylece karşılaştırma işaretçi karşılaştırması kadar ucuz olur. Bu dizeler ikilinin <code>__objc_methname</code> bölümünde düz metin durur.</dd></div>' +
+      '<div><dt>IMP</dt><dd>Metodun gerçek makine kodunun adresi — <code>id (*IMP)(id, SEL, ...)</code> biçiminde bir fonksiyon işaretçisi. Dağıtımın hedefi her zaman bir IMP bulmaktır; swizzling de tam olarak bu işaretçiyi değiştirmektir.</dd></div>' +
+      '<div><dt>Method</dt><dd>Bir <code>(SEL, IMP, tip kodlaması)</code> üçlüsü. Tip kodlaması (type encoding, ör. <code>"i@:"</code> = int döner, self + SEL alır) argüman/dönüş tiplerini kodlar; <code>@encode</code> ile üretilir ve köprüleme/çağrı kurmak için kullanılır.</dd></div>' +
+      '</div>' +
+      '<p>arm64\'te performans ve bellek için <strong>non-pointer isa</strong> kullanılır: 64 bitlik <code>isa</code> alanı yalnızca sınıf işaretçisini değil, referans sayacının bir kısmını ve çeşitli bayrakları da paketler. Sınıf işaretçisini elde etmek için <code>isa &amp; ISA_MASK</code> uygulanır. Kavramsal arm64 düzeni şöyledir:</p>' +
+      '<div class="bitstrip">' +
+      '  <div class="bitcell wide"><span class="r">63:45</span><span class="nm">extra_rc (satır içi retain sayacı)</span></div>' +
+      '  <div class="bitcell"><span class="r">44</span><span class="nm">has_sidetable_rc</span></div>' +
+      '  <div class="bitcell"><span class="r">43</span><span class="nm">unused</span></div>' +
+      '  <div class="bitcell"><span class="r">42</span><span class="nm">weakly_ref</span></div>' +
+      '  <div class="bitcell"><span class="r">41:36</span><span class="nm">magic</span></div>' +
+      '  <div class="bitcell wide k"><span class="r">35:3</span><span class="nm">shiftcls → Class işaretçisi (ISA_MASK)</span></div>' +
+      '  <div class="bitcell"><span class="r">2</span><span class="nm">has_cxx_dtor</span></div>' +
+      '  <div class="bitcell"><span class="r">1</span><span class="nm">has_assoc</span></div>' +
+      '  <div class="bitcell k"><span class="r">0</span><span class="nm">nonpointer</span></div>' +
+      '  <span class="legend">Kavramsal arm64 non-pointer isa — tam bit genişlikleri objc4\'ün objc-private.h / isa.h\'sinde sürüme ve platforma göre değişir. RE için kilit alan "shiftcls" (k): sınıf işaretçisi burada gömülüdür, <code>isa &amp; ISA_MASK</code> ile çıkarılır. bit 0 (nonpointer) set değilse isa düz bir Class işaretçisidir.</span>' +
+      '</div>' +
+      '<div class="manpage src-code"><div class="ref">objc4 · runtime/objc-private.h — isa_t</div><p>objc4 kaynağında <code>isa_t</code> bir union\'dır: ham <code>bits</code> alanı ile bir bit-alanı (<code>ISA_BITFIELD</code>) görünümünü birleştirir. arm64 varyantı <code>nonpointer</code>, <code>has_assoc</code>, <code>has_cxx_dtor</code>, <code>shiftcls</code> (sınıf işaretçisi), <code>magic</code>, <code>weakly_referenced</code>, <code>has_sidetable_rc</code> ve satır içi <code>extra_rc</code> alanlarını taşır. <code>ISA_MASK</code> ile <code>shiftcls</code> yalıtılıp Class elde edilir — bir debugger\'da bir nesnenin gerçek sınıfını bulmanın yolu budur.</p></div>' +
+
+      '<h3>3. Dağıtım zinciri: cache → metot listesi → süper → forwarding</h3>' +
+      '<p><code>objc_msgSend</code> IMP\'yi bulana kadar bir zinciri izler; her halka bir öncekinin ıskasıdır:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>1 · Metot cache (hızlı yol)</dt><dd>Her sınıf, yakın zamanda çözülmüş <code>(SEL → IMP)</code> çiftlerini bir <strong>cache</strong>\'te (hash tablosu) tutar. <code>objc_msgSend</code>\'in assembly\'si önce buraya bakar; isabet olursa (sık durum) tek bir hash araması ve atlama ile metot çalışır. Metot çağrılarının ezici çoğunluğu bu satırda biter.</dd></div>' +
+      '<div><dt>2 · Sınıfın metot listesi</dt><dd>Cache ıskası olursa runtime sınıfın <code>class_rw_t</code> içindeki metot listelerinde selector\'ü arar. Bulursa IMP\'yi cache\'e yazar (bir sonraki çağrı hızlı yoldan geçsin) ve çağırır.</dd></div>' +
+      '<div><dt>3 · Üst sınıf zinciri</dt><dd>Sınıfta yoksa <code>superclass</code> işaretçisi izlenerek yukarı çıkılır; <code>NSObject</code>\'e kadar her sınıfın listesi (ve cache\'i) taranır. Kalıtım tam olarak budur.</dd></div>' +
+      '<div><dt>4 · Çözümleme ve yönlendirme (yavaş yol)</dt><dd>Hiçbir yerde bulunamazsa runtime <code>+resolveInstanceMethod:</code> ile metodun dinamik eklenmesine bir şans verir; o da başarısızsa <strong>mesaj yönlendirme</strong> devreye girer: <code>forwardingTargetForSelector:</code> (ucuz yönlendirme) ya da <code>methodSignatureForSelector:</code> + <code>forwardInvocation:</code> (tam <code>NSInvocation</code> ile). En sonunda <code>doesNotRecognizeSelector:</code> → meşhur "unrecognized selector sent to instance" çökmesi.</dd></div>' +
+      '</div>' +
+      '<p>Bu zincir RE için neden önemli? Çünkü her halka bir <strong>gözlem/müdahale noktasıdır</strong>: cache\'i veya metot listesini okuyarak bir sınıfın gerçekte hangi IMP\'yi çağırdığını görebilir; <code>forwardInvocation:</code>\'ı sararak her mesajı loglayan genel bir izleyici yazabilirsin. Frida\'nın ObjC köprüsü de aynı metot listelerini ve IMP\'leri okuyup yazar.</p>' +
+      '<div class="manpage src-code"><div class="ref">objc4 · runtime/objc-runtime-new.mm — lookUpImpOrForward()</div><p>objc4\'te yavaş yolun kalbi <code>lookUpImpOrForward()</code>\'tur: önce <code>cache_getImp</code> ile cache\'e bakılır; ıska olursa <code>getMethodNoSuper_nolock</code> ile sınıfın metot listeleri, sonra süper zinciri taranır. Bulunan IMP <code>log_and_fill_cache</code> ile cache\'e yazılır. Hiç bulunamazsa <code>resolveMethod_locked</code> ve ardından <code>_objc_msgForward_impcache</code> yoluyla yönlendirmeye düşülür. <code>objc_msgSend</code>\'in assembly\'si (objc-msg-arm64.s) yalnızca hızlı cache yolunu içerir; ıskada bu C++ fonksiyonuna sapar.</p></div>' +
+
+      '<h3>4. İkilideki metadata: __objc_* bölümleri</h3>' +
+      '<p>Runtime tüm bunları yapabilmek için sınıf/metot/protokol bilgisini Mach-O\'nun içinde hazır bulmalıdır. Bu bilgi, <code>__DATA</code> / <code>__DATA_CONST</code> segmentindeki bir dizi özel bölümde (section) durur:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>__objc_classlist</dt><dd>İkilideki tüm Objective-C sınıflarının (class nesnelerinin) listesi. class-dump\'ın işe başladığı kök budur: buradan her sınıfa, oradan metot/property/ivar listelerine ulaşılır.</dd></div>' +
+      '<div><dt>__objc_selrefs / __objc_methname</dt><dd><code>__objc_methname</code> tüm selector adlarını <strong>düz C dizesi</strong> olarak tutar ("bakiye", "setBalance:", "isJailbroken" …); <code>__objc_selrefs</code> ise koddan bu adlara yapılan referansların işaretçi tablosudur. Bir ikilide <code>strings</code> çekince metot adlarını görmenin sebebi budur.</dd></div>' +
+      '<div><dt>__objc_const / __objc_data</dt><dd>Sınıfların değişmez kısmı (metot/protokol/ivar listeleri, <code>class_ro_t</code>) ve çalışma-anı kısmı. Metot imzalarının tip kodlamaları da burada yaşar.</dd></div>' +
+      '<div><dt>__objc_classrefs / __objc_superrefs</dt><dd>Koddan referans verilen sınıflar ve süper sınıf referansları — çağrı grafiğini ve kalıtımı çıkarmaya yarar.</dd></div>' +
+      '</div>' +
+      '<p>Bu bölümlerin varlığı, statik analizin neden Objective-C\'de bu kadar verimli olduğunu açıklar: assembly okumadan önce ikilinin "ne sınıfları var, hangi metotları, ne alıp ne döndürüyorlar" haritası okunabilir. Mach-O segment/section yapısının genel resmi için [[macos-macho]]; bu metadata\'yı statik araçlarla sömürmenin RE disiplini için [[reverse-static]].</p>' +
+
+      '<h3>5. class-dump: @interface\'i geri üretmek</h3>' +
+      '<p><strong>class-dump</strong> yukarıdaki metadata\'yı okuyup her sınıf için bir <code>@interface</code> başlığı (<code>.h</code>) üretir: sınıf adı, üst sınıf, benimsenen protokoller, property\'ler ve tüm metot imzaları. Çıktı derlenebilir gerçek kaynak değildir — gövdeler (metot içlerindeki mantık) yoktur — ama uygulamanın <em>yüzey alanını</em> eksiksiz verir: hangi sınıf hangi metoda sahip, argüman/dönüş tipleri ne. Bir RE oturumunda bu, "nereye breakpoint/hook koyayım" sorusunun haritasıdır.</p>' +
+      '<p>İki pratik koşul: (1) class-dump <strong>çözülmüş</strong> (decrypted) bir ikiliye ihtiyaç duyar — App Store ikilileri FairPlay ile şifreli geldiğinde metadata da şifrelidir (bkz. başlık 9 ve [[reverse-mobile]]); (2) araç macOS üzerinde çalışır. Modern Swift-ağırlıklı uygulamalarda class-dump yalnızca Objective-C\'ye açılan (<code>@objc</code>) yüzeyi görür; saf Swift sınıfları görünmez (başlık 8).</p>' +
+      '<div class="manpage src-book"><div class="ref">iOS App Reverse Engineering · Ch5 — Objective-C RE</div><p>Kaynak, bir "tweak" (runtime değişikliği) yazma metodolojisini adım adım çerçeveler: önce hedef uygulamanın başlıklarını <b>class-dump</b> ile çıkarmak, sonra ilgili sınıf ve metodu bulmak, davranışı <b>Cycript</b>/LLDB gibi bir araçla çalışma anında incelemek, ve son olarak hedef metodu <b>hook</b>\'layan kodu yazmak. Vurgulanan anahtar fikir, Objective-C runtime\'ının her şeyi geç bağlama ile yapmasıdır — bu da analiz edenin aynı runtime API\'lerini kullanarak gözlem ve müdahale yapabilmesi demektir. — Bu özet kavramsaldır; kaynak metin birebir aktarılmamıştır.</p></div>' +
+
+      '<h3>6. Method swizzling: IMP\'yi takas etmek</h3>' +
+      '<p>Dağıtım bir <code>(SEL → IMP)</code> tablosuna dayandığı için, bu eşlemeyi çalışma anında değiştirmek bir metodun davranışını baştan değiştirir. Objective-C runtime bunu doğrudan API olarak sunar:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>method_exchangeImplementations(m1, m2)</dt><dd>İki metodun IMP\'lerini <strong>takas eder</strong>. Klasik swizzle deseni: kendi <code>xyz_viewDidLoad</code>\'unu yazıp orijinal <code>viewDidLoad</code> ile değiştirirsin; takas sonrası "orijinali" çağırdığında aslında seninki çalışır, seninki de (takas yüzünden) orijinali çağırabilir. Böylece araya girer ama orijinal davranışı korursun.</dd></div>' +
+      '<div><dt>class_replaceMethod(cls, sel, imp, types)</dt><dd>Bir selector\'ün IMP\'sini doğrudan değiştirir (metot yoksa ekler). <code>class_getMethodImplementation</code> ile eskisini saklayıp kendi IMP\'nden çağırmak, "orijinali sar" desenidir.</dd></div>' +
+      '<div><dt>method_setImplementation(m, imp)</dt><dd>Tek bir <code>Method</code>\'un IMP\'sini değiştirir; eskisini döndürür. En düşük seviyeli, en net kanca kurma biçimi.</dd></div>' +
+      '</div>' +
+      '<p>Swizzling meşru olarak analitik/telemetri, test mock\'ları ve hata düzeltme "shim"leri için kullanılır. Aynı mekanizma bir korumayı (ör. <code>-isPremiumUnlocked</code> her zaman <code>YES</code> döndürülerek) atlatmak için de kullanılabilir — bu modülün savunma dersi (başlık 10) tam buradan çıkar.</p>' +
+      '<div class="manpage src-code"><div class="ref">objc4 · runtime/objc-runtime-new.mm — method_exchangeImplementations</div><p>objc4\'te <code>method_exchangeImplementations</code> bir kilit altında iki <code>method_t</code>\'nin IMP alanlarını yer değiştirir ve etkilenen selector\'ler için metot cache\'lerini temizler (<code>flushCaches</code>) — böylece bir sonraki <code>objc_msgSend</code> eski (cache\'lenmiş) IMP\'yi değil yenisini bulur. <code>class_replaceMethod</code> ve <code>class_addMethod</code> aynı dosyada, aynı kilit disiplini ve cache temizliğiyle metot listelerini günceller. Swizzling\'in "neden anında etki ettiği" bu cache flush\'tır.</p></div>' +
+
+      '<h3>7. Frida, Cycript ve Substrate: runtime\'a canlı girmek</h3>' +
+      '<p>Swizzle API\'leri sürecin <em>içinden</em> çağrılır; peki dışarıdan bir analist bunları nasıl tetikler? Bir enstrümantasyon aracı sürece bir ajan enjekte eder ve aynı runtime fonksiyonlarını çağırır:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>Frida</dt><dd>Sürece bir JavaScript motoru enjekte eder. <code>ObjC.classes.Sinif["- metot:"].implementation</code>\'a yeni bir fonksiyon atamak bir metodu anında sarar; <code>Interceptor.attach</code> ise doğrudan bir IMP/C fonksiyon adresinin giriş-çıkışına kanca koyar (<code>onEnter</code>/<code>onLeave</code>). Hatta <code>objc_msgSend</code>\'in kendisine kanca koyup <em>her</em> mesajın selector\'ünü loglamak mümkündür.</dd></div>' +
+      '<div><dt>Cycript</dt><dd>Objective-C + JavaScript melezi bir REPL; çalışan sürece bağlanıp nesneleri canlı sorgulamak, metot çağırmak, sınıfları keşfetmek için kullanılır. Keşif ve deneme-yanılma aşamasının klasik aracı.</dd></div>' +
+      '<div><dt>Cydia Substrate (Substrate)</dt><dd>Jailbreak "tweak" ekosisteminin hooking altyapısı: <code>MSHookMessageEx</code> ile bir selector\'ün IMP\'sini değiştirir, <code>MSHookFunction</code> ile native fonksiyonları sarar. Kavramsal olarak swizzling\'in paketlenmiş hâlidir.</dd></div>' +
+      '</div>' +
+      '<p>Üçü de aynı gerçeğe dayanır: runtime, onu analiz eden kişinin elindedir. Frida\'nın enjeksiyon mekaniği ve genel dinamik enstrümantasyon disiplini [[reverse-dynamic]] ve [[offensive-instrumentation]] modüllerinde; mobil uygulama katmanındaki saldırı yüzeyi [[offensive-mobile-app]]\'te derinleşir.</p>' +
+      '<div class="manpage src-book"><div class="ref">Advanced Apple Debugging &amp; RE · LLDB + hooking</div><p>Kaynak, LLDB\'nin yalnızca bir hata ayıklayıcı değil güçlü bir enstrümantasyon platformu olduğunu gösterir: Python köprüsüyle breakpoint\'lere kod iliştirmek, <code>dlopen</code>/<code>dlsym</code> ile çalışma anında kod yüklemek ve sembolsüz ikililerde bile Objective-C runtime\'ını sorgulamak mümkündür. Temel ders, Apple platformlarında dinamik analizin statik analiz kadar — çoğu zaman daha fazla — verimli olduğudur; çünkü runtime metadata ve geç bağlama, çalışan programı "konuşkan" bir hedef yapar. — Bu özet kavramsaldır.</p></div>' +
+
+      '<h3>8. Swift tarafı: mangling, witness table ve neden daha zor?</h3>' +
+      '<p>Swift, Objective-C\'nin tersine varsayılan olarak <strong>statik/tablo tabanlı dağıtım</strong> kullanır, bu yüzden class-dump\'ta görünmez ve hook\'laması zordur:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>Statik dağıtım (direct call)</dt><dd><code>final</code>, <code>struct</code>/<code>enum</code> metotları ve çoğu serbest fonksiyon doğrudan adrese <code>call</code> edilir — tıpkı C gibi. Bir <code>objc_msgSend</code> ara katmanı olmadığından, araya "selector" takası ile girilemez; swizzle burada işe yaramaz.</dd></div>' +
+      '<div><dt>vtable / witness table</dt><dd>Sınıf metotları bir <strong>vtable</strong> (sınıf metadata\'sındaki fonksiyon işaretçileri dizisi) üzerinden; protokol metotları ise bir <strong>protocol witness table</strong> üzerinden çağrılır. Dinamiktir ama <em>indekse</em> dayanır, isme değil — yani "hangi isim nerede" haritası ikilide Objective-C kadar açık durmaz.</dd></div>' +
+      '<div><dt>Name mangling</dt><dd>Swift sembolleri tip/imza bilgisini ad içine kodlayarak "mangle" eder; modern semboller <code>$s</code> (veya <code>_$s</code>) önekiyle başlar. Örn. <code>$s4Bank7AccountC7balanceSdvg</code> gibi bir sembol, <code>swift-demangle</code> ile <code>Bank.Account.balance.getter : Swift.Double</code>\'a çözülür. Yani isim kaybolmaz, <em>şifrelenir</em>; demangling ile geri okunur.</dd></div>' +
+      '<div><dt>@objc köprüsü</dt><dd>Bir Swift metodu <code>@objc</code> ile işaretlenir veya <code>NSObject</code>\'ten türerse Objective-C runtime\'a kaydolur — ve o an class-dump\'ta görünür, <code>objc_msgSend</code>\'den geçer, swizzle\'lanabilir hale gelir. Çoğu gerçek uygulama UI köprüsü yüzünden epey <code>@objc</code> yüzey taşır.</dd></div>' +
+      '</div>' +
+      '<p>Pratik sonuç: saf Swift mantığı RE\'ye daha dirençlidir (statik dağıtım + mangling), ama Swift <strong>metadata\'sı</strong> (tip tanımları, isim bilgisi) yine ikilidedir ve araçlar (swift-demangle, Ghidra/IDA Swift eklentileri, <code>nm</code> + demangle) onu çözer. "Daha zor" demek "imkânsız" demek değildir; yalnızca isim-IMP haritası doğrudan okunmaz, çıkarılması gerekir.</p>' +
+      '<div class="manpage src-code"><div class="ref">apple/swift · docs/ABI/Mangling.rst</div><p>Swift ABI mangling belgesi, sembol adlarının bir gramerle üretildiğini tanımlar: global semboller <code>$s</code> (eski sürümlerde <code>_T0</code>) önekiyle başlar, ardından modül, tip ve metot bilgisi kısaltılmış kurallarla kodlanır (ör. bir sınıf için <code>C</code>, getter için <code>vg</code> eki). <code>swift-demangle</code> aracı bu grameri tersine işletip insan-okunur adı üretir. Mangling kayıpsızdır; bu yüzden "obfuscation" değil, deterministik bir kodlamadır ve geri çözülebilir.</p></div>' +
+
+      '<h3>9. Analiz için ön koşul: çözülmüş (decrypted) ikili</h3>' +
+      '<p>Yukarıdaki her tekniğin sessiz ön koşulu, ikilinin <strong>okunabilir</strong> olmasıdır. App Store\'dan inen bir iOS uygulamasının <code>__TEXT</code> bölümü FairPlay ile şifrelidir (<code>cryptid=1</code>); bu durumda hem kod hem Objective-C metadata çöp görünür ve class-dump/otool işe yaramaz. Çözüm diski kırmak değil, <strong>çalışan sürecin bellekte çözülmüş kod sayfalarını okuyup diske yazmaktır</strong> (kavramsal olarak <code>dumpdecrypted</code> / <code>frida-ios-dump</code>). Çözülmüş ikilide <code>cryptid</code> 0\'a düşer ve tüm runtime metadata yeniden görünür olur. Paketleme, FairPlay biti ve dump akışının tam resmi [[reverse-mobile]]\'da; kodun belleğe çözülmesini zorlayan kod-imzası/çalıştırma izni altyapısı [[macos-amfi]] ve [[macos-codesign]]\'da işlenir. Bu modül şifre çözme <em>nasıl yapılır</em>\'ı değil, çözüldükten sonra runtime\'ın <em>neden konuşkan</em> olduğunu anlatır.</p>' +
+
+      '<h3>10. Güvenlik dersi: istemci-tarafına güvenme</h3>' +
+      '<p>Bu modülün savunma açısından en önemli çıkarımı şudur: eğer bir uygulama kritik bir kontrolü (lisans doğrulama, jailbreak tespiti, "premium" kilidi, hatta bazı kimlik kontrolleri) yalnızca <b>istemci tarafı runtime</b>\'da yapıyorsa, bu kontrol swizzling/hooking ile atlatılabilir — çünkü runtime, onu analiz eden kişinin elindedir. Bir <code>-isJailbroken</code> ya da <code>-verifyLicense</code> metodu, selector→IMP tablosundaki tek bir girişten ibarettir; o IMP\'yi "her zaman güvenli döndür" ile değiştirmek bir satırlık bir Frida kancasıdır. Dayanıklı tasarım, güvenlik kararlarını sunucu tarafında ya da donanım destekli ([[macos-sep]], [[android-attestation]]) katmanlarda vermeyi gerektirir; istemci kontrolleri yalnızca ek bir sürtünme katmanıdır, güven sınırı değil. Jailbreak tespitinin nasıl kurulup atlatıldığı [[offensive-jbdetect]]\'te, gerçek iOS zincirlerinde bu kontrollerin nereye oturduğu [[offensive-ios-chains]]\'te ayrıca derinleşir.</p>' +
+      '<p>Bu, tüm atlasın "güven sınırını doğru yere koy" temasının uygulama katmanındaki yankısıdır. Objective-C/Swift runtime\'ını öğrenmek, bir uygulamayı hem saldıranın hem savunanın gözüyle okuyabilmektir: aynı dinamizm seni "konuşkan" bir hedefle buluşturur ve istemciye gömülü hiçbir sırrın gerçekten gizli olmadığını somutça gösterir.</p>'
+  },
+  underHood: {
+    heading: 'Kaputun altında: objc_msgSend bir IMP\'yi nasıl bulur?',
+    html: '<p class="prose">Lab\'da "isim → tablo → IMP" dedik; gerçek dağıtım birkaç halkalı bir zincirdir ve ilk halkası elle yazılmış assembly\'dir (hız için). <code>[hesap bakiye]</code> çağrısının <code>objc_msgSend</code>\'den çalışan IMP\'ye kadarki yolu (arm64):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/objc4" target="_blank" rel="noopener">objc_msgSend (giriş)</a><span class="where">objc4 · runtime/objc-msg-arm64.s</span><p>Derleyici <code>[hesap bakiye]</code>\'yi <code>objc_msgSend(hesap, @selector(bakiye))</code>\'ye çevirdi. Assembly stub önce <code>receiver</code> nil mi diye bakar (nil ise 0 döner), sonra <code>isa</code>\'yı yükler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">isa &amp; ISA_MASK → Class</span><span class="where">objc4 · objc-private.h</span><p>Non-pointer <code>isa</code>, maskelenerek gerçek <code>Class</code> işaretçisine çevrilir (shiftcls alanı). Artık metotların aranacağı sınıf nesnesi elde.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CacheLookup (hızlı yol)</span><span class="where">objc4 · objc-msg-arm64.s · cache_t</span><p>Sınıfın metot cache\'inde selector hash\'lenip aranır. İsabet (sık durum): IMP bulunur, doğrudan atlanır — çağrı burada biter. Iska: C++ tarafına sapılır.</p></div></li>' +
+      '<li class="boundary"><div>cache ıskası · assembly → C++ runtime</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/objc4" target="_blank" rel="noopener">lookUpImpOrForward()</a><span class="where">objc4 · runtime/objc-runtime-new.mm</span><p>Sınıfın metot listeleri taranır; yoksa <code>superclass</code> zinciri yukarı izlenir (NSObject\'e kadar). Bulunan IMP cache\'e yazılır (<code>log_and_fill_cache</code>), böylece sonraki çağrı hızlı yoldan geçer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">resolveMethod / _objc_msgForward</span><span class="where">objc4 · yönlendirme</span><p>Hiçbir yerde yoksa son çare: <code>+resolveInstanceMethod:</code> ile dinamik ekleme, sonra <code>forwardingTargetForSelector:</code> / <code>forwardInvocation:</code> yönlendirmesi, en sonunda <code>doesNotRecognizeSelector:</code> çökmesi.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">IMP(self, _cmd, ...) çağrılır</span><span class="where">metot gövdesi</span><p>Bulunan IMP, ilk iki gizli argümanı (<code>self</code> ve <code>_cmd</code> = selector) ve gerçek argümanları alarak çalışır. "Metot çağrıldı" dediğimiz an budur.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: swizzling bu zincire <em>dördüncü halkadaki metot listesini</em> (IMP takası) değiştirip <em>üçüncü halkadaki cache\'i temizleyerek</em> girer; Frida\'nın <code>Interceptor</code>\'ı ise bulunan IMP adresinin giriş-çıkışına kanca koyar. İkisi de aynı dağıtım zincirinin farklı halkalarını kullanır — ve ikisi de çözülmüş (decrypted), okunabilir metadata gerektirir.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (macOS; yalnızca kendi/izinli ikililer)',
+    items: [
+      { h3: '1. objc_msgSend\'i disassembly\'de gör — otool -tV', p: 'Objective-C bir ikilide her metot çağrısı <code>bl _objc_msgSend</code>\'den geçer. Yoğun objc_msgSend çağrıları karşındakinin Obj-C olduğunun ilk işaretidir. (macOS/Xcode araçları gerekir; bu konteynerde çalışmaz.)',
+        shells: [
+          { label: 'terminal · macOS', copy: 'cc -c obj.m -o obj.o && otool -tV obj.o | grep -m5 objc_msgSend', pre: '<span class="c">$</span> otool -tV ./MyApp | grep -m5 objc_msgSend' },
+          { label: 'terminal · macOS (temsilî çıktı)', pre: '0000000100003f14  <span class="y">bl</span>  _objc_msgSend\n0000000100003f2c  <span class="y">bl</span>  _objc_msgSend\n0000000100003f58  <span class="y">bl</span>  _objc_msgSend\n<span class="c"># her [nesne metot] çağrısı buradan geçer; selector argümanı ikilide dize olarak durur</span>' }
+        ] },
+      { h3: '2. Sınıf metadata\'sını listele — otool -oV', p: 'otool\'un <code>-o</code> seçeneği Objective-C bölümlerini (<code>__objc_classlist</code>, metot listeleri, selector adları) döker — class-dump\'ın okuduğu ham metadata budur.',
+        shells: [
+          { label: 'terminal · macOS', copy: 'otool -oV ./MyApp | head -30', pre: '<span class="c">$</span> otool -oV ./MyApp | head -30' },
+          { label: 'terminal · macOS (temsilî çıktı)', pre: '<span class="c">// Objective-C sınıf metadata</span>\nContents of (__DATA,__objc_classlist) section\n  isa          0x100008128 _OBJC_METACLASS_$_Account\n  superclass   0x0  _OBJC_CLASS_$_NSObject\n  name         0x100003f40 <span class="y">Account</span>\n  baseMethods  0x1000081a0\n     name  0x100003f6a <span class="y">balance</span>\n     types 0x100003f80 <span class="g">d16@0:8</span>   <span class="c"># double döner (self, _cmd)</span>\n     imp   0x100003e10\n<span class="c"># isim + imza + IMP: class-dump bunlardan @interface üretir</span>' }
+        ] },
+      { h3: '3. class-dump ile @interface üret', p: 'class-dump metadata\'yı okuyup her sınıfın başlığını (.h) yeniden kurar. Çözülmüş (decrypted) bir ikili ve macOS gerekir. Çıktıda gövdeler yoktur, ama tüm metot imzaları görünür — hook haritası budur.',
+        shells: [
+          { label: 'terminal · macOS', copy: 'class-dump ./MyApp.app/MyApp', pre: '<span class="c">$</span> class-dump ./MyApp.app/MyApp' },
+          { label: 'terminal · macOS (temsilî çıktı)', pre: '<span class="c">// üretilen başlık (iskelet)</span>\n@interface Account : NSObject\n{\n    double _balance;\n}\n- (double)<span class="y">balance</span>;\n- (BOOL)<span class="y">isPremiumUnlocked</span>;   <span class="c"># istemci-tarafı kontrol → hook adayı</span>\n- (void)setBalance:(double)arg1;\n@end\n<span class="c"># mantık (gövde) yok; ama yüzey alanı eksiksiz</span>' }
+        ] },
+      { h3: '4. Frida ile objc_msgSend\'i gözle (kavramsal, gözlem amaçlı)', p: 'Aşağıdaki iskelet bir metodu loglar — silahlandırılmış bir atlatma değil, hangi metodun çağrıldığını <i>gözlemleme</i> örneğidir. Yalnızca kendi/izinli uygulamada, kendi cihazında.',
+        shells: [
+          { label: 'gozlem.js · Frida ObjC köprüsü (kavramsal)', copy: 'var m = ObjC.classes.Account["- balance"];\nInterceptor.attach(m.implementation, {\n  onEnter: function (args) {\n    // args[0]=self, args[1]=_cmd (selector)\n    console.log("[+] -[Account balance] cagrildi");\n  },\n  onLeave: function (ret) {\n    console.log("    donus:", ret);   // yalnizca GOZLEM, degistirme yok\n  }\n});', pre: '<span class="c">// gozlem.js — bir metodu loglar (GOZLEM; davranis degistirmez)</span>\n<span class="y">var</span> m = ObjC.classes.Account[<span class="g">"- balance"</span>];\nInterceptor.attach(m.implementation, {\n  onEnter: <span class="y">function</span> (args) {\n    <span class="c">// args[0]=self, args[1]=_cmd (selector)</span>\n    console.log(<span class="g">"[+] -[Account balance] cagrildi"</span>);\n  },\n  onLeave: <span class="y">function</span> (ret) {\n    console.log(<span class="g">"    donus:"</span>, ret);   <span class="c">// yalnizca gozlem</span>\n  }\n});' },
+          { label: 'terminal · macOS (temsilî çıktı)', copy: 'frida -U -n MyApp -l gozlem.js', pre: '<span class="c">$</span> frida -U -n MyApp -l gozlem.js\n[+] -[Account balance] cagrildi\n    donus: 0x1.9p+6\n<span class="c"># dagitim zinciri (isa→cache→imp) gozlemlenebilir hale geldi; davranis degismedi</span>' }
+        ] },
+      { h3: '5. Swift sembolünü demangle et — nm + swift-demangle', p: 'Swift sembolleri mangle edilir ($s önekiyle). nm ham adları, swift-demangle insan-okunur hâlini verir. İsim kaybolmaz, yalnızca kodlanır.',
+        shells: [
+          { label: 'terminal · macOS', copy: 'nm ./MyApp | grep \'\\$s\' | head -3 | swift-demangle', pre: '<span class="c">$</span> nm ./MyApp | grep \'$s\' | head -3 | swift-demangle' },
+          { label: 'terminal · macOS (temsilî çıktı)', pre: '0000000100003a10 t <span class="y">$s4Bank7AccountC7balanceSdvg</span>\n   ---&gt; <span class="g">Bank.Account.balance.getter : Swift.Double</span>\n0000000100003a60 t $s4Bank7AccountC14isPremiumUnlockSbvg\n   ---&gt; <span class="g">Bank.Account.isPremiumUnlock.getter : Swift.Bool</span>\n<span class="c"># mangling kayipsiz: tip/imza ad icine kodlanmis, geri cozulur</span>' }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Objective-C ikilileri neden tersine çevrilmeye nispeten açıktır?', opts: ['Şifresiz oldukları için', 'Dinamik mesaj gönderimi (objc_msgSend) sınıf ve metot adlarını runtime metadata\'sında (__objc_* bölümleri) tutar; class-dump bunları başlık olarak geri üretir', 'Küçük oldukları için'], answer: 'Dinamik mesaj gönderimi (objc_msgSend) sınıf ve metot adlarını runtime metadata\'sında (__objc_* bölümleri) tutar; class-dump bunları başlık olarak geri üretir',
+        ok: 'Doğru. C\'de derlemeyle kaybolan isim bilgisi, geç bağlama yüzünden Obj-C\'de zorunlu olarak korunur.', no: 'İpucu: çağrı bir mesaj; isim veri olarak taşınır ve runtime ona ihtiyaç duyar.' },
+      { q: 'objc_msgSend bir IMP\'yi bulurken izlediği zincir hangisidir?', opts: ['Doğrudan sabit adrese call', 'isa → sınıf → metot cache → metot listesi → (yoksa) üst sınıf → (yoksa) yönlendirme', 'Ağ üzerinden çözümleme'], answer: 'isa → sınıf → metot cache → metot listesi → (yoksa) üst sınıf → (yoksa) yönlendirme',
+        ok: 'Doğru. Hızlı yol cache\'tir; ıskada metot listesi ve süper zincir taranır, en sonda mesaj yönlendirme devreye girer.', no: 'İpucu: önce nesnenin sınıfı (isa), sonra hızlı bir önbellek, sonra listeler.' },
+      { q: 'Method swizzling mekanizması neye dayanır?', opts: ['Dosya şifreleme', 'selector→IMP eşlemesinin (metot listesi + cache) çalışma anında değiştirilebilmesine; takas sonrası cache temizlenir', 'Ağ trafiğine'], answer: 'selector→IMP eşlemesinin (metot listesi + cache) çalışma anında değiştirilebilmesine; takas sonrası cache temizlenir',
+        ok: 'Doğru. method_exchangeImplementations/class_replaceMethod IMP\'yi değiştirir; cache flush sayesinde bir sonraki objc_msgSend yeni IMP\'yi bulur.', no: 'İpucu: dağıtım bir tabloya dayanır; o tabloyu değiştirip önbelleği temizlersen?' },
+      { q: 'Saf Swift kodu neden Objective-C\'ye göre hook\'laması daha zordur?', opts: ['Şifreli olduğu için', 'Varsayılan olarak statik/tablo (vtable/witness) dağıtımı kullanır ve isimleri mangle eder; objc_msgSend selector takası işe yaramaz', 'Hiç metadata içermediği için'], answer: 'Varsayılan olarak statik/tablo (vtable/witness) dağıtımı kullanır ve isimleri mangle eder; objc_msgSend selector takası işe yaramaz',
+        ok: 'Doğru. @objc ile köprülenen yüzey hariç, Swift dinamik selector dağıtımı kullanmaz; isimler yine ikilidedir ama swift-demangle ile çıkarılması gerekir.', no: 'İpucu: swizzle objc_msgSend\'e tutunur. Swift çağrıları oradan geçiyor mu?' }
+    ]
+  },
+  next: { eyebrow: 'İzlek tamamlandı · macOS/iOS', title: 'macOS/iOS izleği · tamam', desc: 'Açılış zincirinden runtime analizine kadar Apple güvenlik mimarisini gezdin. Ana sayfadan başka izleklere geçebilir ya da tersine mühendislik ([[reverse-mobile]]) ve ofansif izleklerle birleştirebilirsin.', href: '../index.html' },
+  sources: [
+    { href: 'https://github.com/apple-oss-distributions/objc4', text: 'apple-oss-distributions/objc4', note: 'Obj-C runtime kaynağı (birincil)' },
+    { href: 'https://developer.apple.com/documentation/objectivec/objective-c_runtime', text: 'Apple — Objective-C Runtime', note: 'objc_msgSend / mesaj gönderimi' },
+    { href: 'https://github.com/nygard/class-dump', text: 'class-dump', note: '__objc_* metadata → .h başlık' },
+    { href: 'https://frida.re/docs/javascript-api/', text: 'Frida — ObjC / Interceptor', note: 'runtime hooking API' },
+    { href: 'https://github.com/apple/swift/blob/main/docs/ABI/Mangling.rst', text: 'Swift ABI — Mangling', note: '$s sembol kodlaması' },
+    { href: 'https://mikeash.com/pyblog/friday-qa-2017-06-30-dissecting-objc_msgsend-on-arm64.html', text: 'Mike Ash — objc_msgSend on arm64', note: 'dağıtım assembly\'si (paraphrase)' },
+    { href: 'https://www.wiley.com/en-us/iOS+App+Reverse+Engineering', text: 'iOS App Reverse Engineering', note: 'Obj-C RE metodolojisi (kitap)' },
+    { href: 'https://nostarch.com/advanced-apple-debugging-reverse-engineering', text: 'Advanced Apple Debugging & RE', note: 'LLDB + hooking (kitap)' }
+  ],
+  pageTitle: 'Objective-C/Swift runtime ve uygulama RE'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Güvenlik mimarisi: token, SID, ACL</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.ac { display: grid; gap: 12px; }
+.ac .tok, .ac .sd { border: 1.5px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 11px 13px; }
+.ac .tl { font-family: var(--f-mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; }
+.ac .row { display: flex; justify-content: space-between; gap: 10px; font-family: var(--f-mono); font-size: 12.5px; padding: 3px 0; border-bottom: 1px dashed var(--line); }
+.ac .row:last-child { border-bottom: 0; }
+.ac .row b { font-weight: 500; }
+.ace { border: 1.5px solid var(--line); border-radius: 8px; padding: 7px 10px; margin-top: 6px; font-family: var(--f-mono); font-size: 12.5px; display: flex; align-items: center; gap: 8px; opacity: .5; transition: opacity .15s, border-color .15s, background .15s; }
+.ace.on { opacity: 1; border-color: var(--track); }
+.ace .verb { margin-left: auto; font-weight: 700; }
+.ace.allow .verb { color: var(--ok); } .ace.deny .verb { color: var(--bad); }
+.ace.on.allow { background: color-mix(in srgb, var(--ok) 12%, transparent); }
+.ace.on.deny { background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.verdict { margin-top: 10px; border-radius: 8px; padding: 9px 12px; font-weight: 700; font-family: var(--f-display); border: 1.5px solid var(--line); }
+.verdict.granted { color: var(--ok); border-color: var(--ok); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+.verdict.denied { color: var(--bad); border-color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+.verdict.pending { color: var(--muted); }
+/* SID / access mask / integrity bit şeritleri (linux-vm .bitstrip ailesi) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .sub { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'windows',
+  crumbs: 'windows › güvenlik mimarisi › modül 7',
+  eyebrow: 'Modül 7 · Windows · Güvenlik mimarisi',
+  titleHTML: 'Token, SID ve ACL: Windows kime neyi izin verir?',
+  lede: 'Windows\'ta her erişim kararı aynı üç parçaya dayanır: isteği yapanı tanımlayan bir access token, kaynağın sahibini ve kurallarını tutan bir security descriptor, ve ikisini çekirdekte karşılaştıran access check. Bu modül o zinciri bir dosyaya erişim örneğiyle adım adım gösterir; sonra NT\'nin discretionary erişim modelini — SID, token, DACL/SACL, Security Reference Monitor, integrity level, privilege, UAC ve AppContainer — spec ve kitap seviyesinde açar ve Unix\'in rwx basitliğiyle karşılaştırır.',
+  meta: ['~35 dk', 'ön koşul: süreç kavramı, Unix izinleri', 'platform: Windows NT', 'kaynak: Microsoft Learn + Windows Internals / Forshaw', 'derinlik: docs + kitap + deney'],
+  intuition: {
+    paras: [
+      'Unix\'te erişim kabaca üç bit (owner/group/other × rwx) ile anlatılır: kaynağın bir sahibi, bir grubu ve dokuz izin biti vardır. Windows bunu çok daha ayrıntılı bir modelle yapar: her thread\'in arkasında, onu çalıştıran kullanıcıyı ve gruplarını taşıyan bir <b>access token</b> vardır; her nesnenin (dosya, registry anahtarı, named pipe, process, servis…) arkasında ise kime hangi erişimin verildiğini liste liste anlatan bir <b>security descriptor</b> durur. Kimlik numarayla değil, değişken uzunluklu bir <b>SID</b> ile temsil edilir; kural tek bir bit değil, sıralı bir <b>ACE</b> listesidir.',
+      'Bir thread bir nesneyi açmak istediğinde çekirdekteki <b>Security Reference Monitor (SRM)</b> bir <b>access check</b> yürütür: token\'daki kimlik (SID\'ler), ayrıcalıklar ve integrity seviyesi ile descriptor\'daki kurallar (ACE\'ler) karşılaştırılır; istenen erişim ya verilir ya reddedilir. Karar <em>açılış anında bir kez</em> verilir ve handle o erişimi taşır. Bu zenginlik güç getirir (çok ince ayrıntılı yetkilendirme) ama bedeli de vardır: yanlış sıralanmış bir ACE ya da gereksiz bir privilege, hiçbir bug olmadan güvenliği deler.'
+    ],
+    ideas: [
+      { b: 'Kimlik = SID', span: 'Kullanıcı ve grup, okunur isim ya da Unix\'teki gibi küçük bir tamsayı değil; S-1-5-21-… biçiminde değişken uzunluklu bir Security Identifier (SID) ile temsil edilir. İsim yalnızca gösterim içindir.' },
+      { b: 'Kural = ACE', span: 'Security descriptor içindeki DACL, sıralı Access Control Entry (ACE) listesidir; her ACE bir SID\'e bir erişim maskesini ya izin verir (allow) ya reddeder (deny).' },
+      { b: 'Karar bir kez', span: 'Access check nesne açılırken SRM\'de çalışır; sonuç handle\'a gömülür. Sonradan descriptor değişse bile açık handle eski erişimi taşımaya devam eder.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir access check\'i adım adım izle',
+    intro: 'Orta integrity seviyesinde, <code>Users</code> grubundaki bir kullanıcı bir dosyayı <b>yazmak için</b> (<code>FILE_WRITE_DATA</code>) açmaya çalışıyor. SRM önce bütünlük (mandatory) kontrolünü, sonra token kontrolünü, sonra DACL\'i ACE sırasıyla değerlendirir. İlk eşleşen karar kazanır.',
+    codeLabel: 'erişim isteği',
+    cmd: 'CreateFile("C:\\\\data\\\\rapor.txt", GENERIC_WRITE, ...)',
+    foot: 'SID, maske ve değerler örnektir. ← → tuşlarıyla da ilerleyebilirsin.',
+    code: [
+      { t: '<span class="c">// isteyen thread\'in token\'ı</span>' },
+      { t: 'User  = <span class="s">S-1-5-21-…-1001</span> (Ahmet)' },
+      { t: 'Group = <span class="s">S-1-5-32-545</span> (Users)' },
+      { t: 'Integrity = <span class="n">Medium</span>' },
+      { t: '' },
+      { t: '<span class="c">// rapor.txt güvenlik tanımlayıcısı</span>' },
+      { t: 'Owner = <span class="s">S-1-5-21-…-1001</span> (Ahmet)' },
+      { t: 'ACE1: <span class="bad">DENY</span>  Users      WRITE' },
+      { t: 'ACE2: <span class="ok">ALLOW</span> Ahmet      WRITE' },
+      { t: 'ACE3: <span class="ok">ALLOW</span> Administrators FULL' }
+    ],
+    steps: [
+      { pc: [2,3,4], title: 'İstek ve istenen erişim', stage: 'req', ace: -1, verdict: 'pending',
+        text: 'Thread <code>FILE_WRITE_DATA</code> istiyor. SRM, token\'ı (kimlik + gruplar + integrity) ve dosyanın security descriptor\'ını alır. Henüz karar yok.',
+        term: ['access check başladı', 'istenen: FILE_WRITE_DATA (0x0002)'] },
+      { pc: [3], title: 'Mandatory (bütünlük) kontrolü', stage: 'il', ace: -1, verdict: 'pending',
+        text: 'Önce <b>integrity</b> karşılaştırılır (SACL\'deki mandatory label). Token Medium; dosyanın label\'ı yok sayıldığında varsayılan Medium kabul edilir, yani yazma için bütünlük engeli yok. Düşük bütünlükten yüksek nesneye yazma burada kesilirdi.',
+        term: ['mandatory: Medium ≥ Medium → geçti'] },
+      { pc: [8], title: 'DACL · ACE1 (deny) değerlendiriliyor', stage: 'ace', ace: 0, verdict: 'pending',
+        text: 'DACL sırayla okunur. ACE1 <b>Users</b> grubuna WRITE\'ı reddediyor. Token Users grubunu içeriyor ve maske isteği kapsıyor. <b>Deny ACE, allow\'dan önce ve her zaman ağır basar.</b>',
+        term: ['ACE1 DENY Users WRITE — token Users içeriyor'] },
+      { pc: [8], title: 'Karar: erişim reddedildi', stage: 'done', ace: 0, verdict: 'denied',
+        text: 'İlk eşleşen ACE bir deny olduğu için access check burada durur ve <code>ERROR_ACCESS_DENIED</code> döner. ACE2 Ahmet\'e izin verse de sıra oraya gelmez — bu yüzden deny ACE\'ler listenin başına konur (canonical order).',
+        term: ['ACE1 eşleşti: DENY', 'sonuç: ACCESS_DENIED (0x5)'] },
+      { pc: [9,10], title: 'Karşı senaryo: deny ACE olmasaydı', stage: 'alt', ace: 1, verdict: 'granted',
+        text: 'ACE1 kaldırılsaydı, SRM ACE2\'ye ulaşırdı: <b>Ahmet\'e WRITE allow</b>. İstenen maskenin tamamı karşılandığı an erişim verilir ve handle bu erişimle döner. Hiçbir ACE eşleşmeseydi sonuç yine reddti (örtük izin yoktur).',
+        term: ['ACE2 ALLOW Ahmet WRITE — maske karşılandı', 'sonuç: ERİŞİM VERİLDİ'] }
+    ],
+    render: function (s, el, u) {
+      var aces = [
+        { who: 'Users', verb: 'DENY', right: 'WRITE', cls: 'deny' },
+        { who: 'Ahmet', verb: 'ALLOW', right: 'WRITE', cls: 'allow' },
+        { who: 'Administrators', verb: 'ALLOW', right: 'FULL', cls: 'allow' }
+      ];
+      var tok =
+        '<div class="tok"><p class="tl">Access token</p>' +
+        '<div class="row"><span>User</span><b>Ahmet · S-1-5-21-…-1001</b></div>' +
+        '<div class="row"><span>Group</span><b>Users · S-1-5-32-545</b></div>' +
+        '<div class="row"><span>Integrity</span><b>' + (s.stage === 'il' ? '▸ ' : '') + 'Medium</b></div></div>';
+      var aceHTML = aces.map(function (a, i) {
+        var on = (s.ace === i) ? ' on' : '';
+        return '<div class="ace ' + a.cls + on + '"><span>' + a.who + '</span><span>' + a.right +
+          '</span><span class="verb">' + a.verb + '</span></div>';
+      }).join('');
+      var sd =
+        '<div class="sd"><p class="tl">rapor.txt · security descriptor</p>' +
+        '<div class="row"><span>Owner</span><b>Ahmet</b></div>' +
+        '<p class="tl" style="margin:9px 0 2px">DACL (sıralı)</p>' + aceHTML + '</div>';
+      var vtext = s.verdict === 'granted' ? 'ERİŞİM VERİLDİ' : (s.verdict === 'denied' ? 'ERİŞİM REDDEDİLDİ (ACCESS_DENIED)' : 'değerlendiriliyor…');
+      el.innerHTML = '<p class="lab-label">Kimlik, kural ve karar</p><div class="ac">' + tok + sd +
+        '<div class="verdict ' + s.verdict + '">' + vtext + '</div></div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: NT discretionary erişim modeli',
+    html: `<p class="lead">Üç yapı — token, security descriptor, access check — Windows güvenliğinin tamamını taşır. Bu bölüm o üçlüyü parçalarına ayırır: SID\'in ikili yapısı, token\'ın güvenlik bağlamı, nesneye bağlı olmayan privilege\'lar, DACL/SACL ve access mask, Security Reference Monitor\'ün karar algoritması, DACL\'in altındaki Mandatory Integrity Control, UAC\'ın bölünmüş token\'ı ve AppContainer sandbox\'ı. Anlatım Microsoft Learn belgelerine ve <i>Windows Internals</i> ile James Forshaw\'ın <i>Windows Security Internals</i> kitaplarına dayanır; metin birebir aktarılmaz, Türkçe özetlenir. Boyunca Unix\'in rwx basitliğiyle karşılaştırırız: NT modeli güçlüdür ama o güç aynı zamanda saldırı yüzeyidir.</p>
+
+<h3>1. İki felsefe: Unix DAC\'ı basit, NT DAC\'ı zengin</h3>
+<p>Her iki sistem de <strong>discretionary access control (DAC)</strong> kullanır: kaynağın sahibi, kime erişim vereceğine kendi karar verir. Fark ayrıntı seviyesindedir. Unix\'te bir dosyanın güvenliği üç kimliğe (owner, group, other) ve her biri için üç bite (rwx) iner — toplam dokuz anlamlı izin biti, artı setuid/setgid/sticky. Sade, okunur, hızlı; ama kaba: "owner ve group dışında <em>belirli</em> üç kullanıcıya yazma izni" demek doğrudan mümkün değildir (POSIX ACL\'ler sonradan eklenmiş bir uzantıdır).</p>
+<p>NT\'de ise <em>her</em> securable nesnenin bir security descriptor\'ı ve içinde istenildiği kadar ACE olabilir: her ACE bir SID\'e ayrıntılı bir erişim maskesi (okuma, yazma, silme, sahiplik alma, DACL değiştirme… onlarca ayrı bit) ya verir ya reddeder. Sonuç, "şu kullanıcıya oku-yaz, şu gruba sadece oku, şu kullanıcıya her şeyi reddet" gibi keyfi ince kuralları tek bir nesnede ifade edebilmektir. Bedeli karmaşıklıktır: bir descriptor okunur değildir, sıralama (canonical order) hatalıysa güvenlik sessizce zayıflar ve çoğu yapılandırma hatası burada doğar.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Böl. 7 — Security</div><p>Kitap, NT güvenlik modelinin merkezine <b>Security Reference Monitor (SRM)</b>\'ü koyar: kullanıcı-alanı değil, çekirdek içinde yaşayan ve bütün erişim kararlarını tek elden veren bileşen. Her nesne bir security descriptor taşır, her süreç bir token taşır ve SRM ikisini <code>SeAccessCheck</code> ile karşılaştırır. Vurgu şudur: politika dağınık değil tek bir tutarlı denetimdir — "kim neye erişebilir" sorusunun tek bir cevaplayıcısı vardır.</p></div>
+
+<h3>2. Security principal ve SID\'in yapısı</h3>
+<p>NT\'de bir güvenlik aktörü (kullanıcı, grup, bilgisayar, servis) bir <strong>security principal</strong>\'dır ve değişken uzunluklu bir ikili değerle — <strong>SID (Security Identifier)</strong> — adlandırılır. Unix\'in tek bir 32-bit UID\'sinin aksine SID birkaç alandan oluşur ve <code>S-1-5-21-…-1001</code> gibi okunur biçimde yazılır:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">bayt 0</span><span class="nm">S-1</span><span class="sub">revision (sürüm = 1)</span></div>
+  <div class="bitcell"><span class="r">bayt 1</span><span class="nm">sub-auth sayısı</span><span class="sub">kaç RID gelecek</span></div>
+  <div class="bitcell k wide"><span class="r">bayt 2–7 (48-bit)</span><span class="nm">identifier authority</span><span class="sub">5 = NT Authority, 1 = World, 16 = Mandatory Label, 15 = AppContainer</span></div>
+  <div class="bitcell ok wide"><span class="r">4\x27er bayt × N</span><span class="nm">sub-authority / RID\x27ler</span><span class="sub">21-domain-… ve sondaki relative ID (RID)</span></div>
+  <span class="legend">Örnek: <code>S-1-5-21-&lt;d1&gt;-&lt;d2&gt;-&lt;d3&gt;-500</code> → NT Authority (5), yerel/alan hesapları yetkisi (21), makine/alanı tanımlayan üç sub-authority, sondaki RID 500 = yerleşik Administrator. Unix\x27te karşılığı sadece tek bir sayı olurdu: uid=0.</span>
+</div>
+<p>Sondaki <strong>RID (relative identifier)</strong> çoğu zaman aktörün kim olduğunu belirler. Bazıları her sistemde aynıdır (<em>well-known</em>): RID 500 yerleşik Administrator, 501 Guest, 512 Domain Admins; <code>S-1-5-32-544</code> yerleşik Administrators grubu, 545 Users, 18 (<code>S-1-5-18</code>) LocalSystem. Sıradan kullanıcılar 1000\'den başlar. İsimler yalnızca gösterim için SID\'den çözülür; <b>güvenlik kararları her zaman SID üzerinden verilir</b> — bu yüzden bir hesabı yeniden adlandırmak erişimini değiştirmez, ama RID 500\'ü silip yeniden yaratmak aynı kimliği geri getirmez.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Security Identifiers</div><p>Belge SID\'i, bir güvenlik principal\'ını benzersiz tanımlayan değişken uzunluklu bir yapı olarak tanımlar: bir revision, bir 48-bit identifier authority ve bir dizi sub-authority değeri (sonuncusu çoğu zaman RID). Bazı SID\'ler bütün sistemlerde sabittir (well-known SID\'ler, ör. Everyone = <code>S-1-1-0</code>, LocalSystem = <code>S-1-5-18</code>). Erişim denetimi hiçbir zaman isme değil, bu ikili kimliğe bakar.</p></div>
+
+<h3>3. Access token: sürecin içinde taşıdığı güvenlik bağlamı</h3>
+<p>Token, bir oturum açma (logon) sırasında LSASS içindeki LSA tarafından üretilir ve o oturumun süreçlerine bağlanır ([[win-auth]]). Çekirdekte her sürecin yapısı (<code>EPROCESS</code>) bir token nesnesine işaret eder — <em>süreç bu token\'ın tanımladığı güvenlik bağlamı altında koşar</em>; EPROCESS\'in token alanı ve süreç iç yapısı [[win-process]] modülünün konusudur. Access check\'te kullanılan başlıca alanlar:</p>
+<div class="deflist">
+<div><dt>User SID</dt><dd>Oturumu açan kullanıcının kimliği. DACL eşlemesinde ve owner karşılaştırmasında kullanılır.</dd></div>
+<div><dt>Group SIDs</dt><dd>Kullanıcının üyesi olduğu gruplar. Her birinin <code>Enabled</code>, <code>UseForDenyOnly</code> gibi bayrakları vardır; <code>UseForDenyOnly</code> bir grubu yalnızca deny eşlemesinde geçerli kılar (yetki vermez, yalnızca kısıtlar).</dd></div>
+<div><dt>Privileges</dt><dd>SID eşlemesinden bağımsız özel yetkiler (ör. <code>SeDebugPrivilege</code>). Ayrı bir liste; bazıları DACL\'i tamamen aşar (bkz. 4).</dd></div>
+<div><dt>Integrity level</dt><dd>Mandatory label SID\'i (Low/Medium/High/System). DACL\'in altındaki ikinci kontrol bunu kullanır (bkz. 7).</dd></div>
+<div><dt>Logon session (LUID)</dt><dd>Token\'ı üreten oturumu tanımlayan yerel benzersiz kimlik; aynı kullanıcının iki ayrı oturumu farklı token taşır.</dd></div>
+<div><dt>Token türü</dt><dd><b>Primary</b> token bir sürece bağlanır; <b>impersonation</b> token bir thread\'in geçici olarak başka bir kimliğe bürünmesini sağlar (bir sunucunun istemci adına iş yapması). Impersonation seviyeleri (Identification/Impersonation/Delegation) sunucunun istemci kimliğiyle ne kadar ileri gidebileceğini sınırlar.</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Forshaw · Windows Security Internals — Access Tokens</div><p>Kitap, yönetici ayrıcalığının çoğu zaman tek bir şeye indiğini vurgular: <b>o an aktif olan token</b>. UAC altında bir yönetici hesabı normalde <i>filtered</i> (kısıtlı) bir token taşır; yükseltme (elevation) ancak tam yetkili <b>linked token</b>\'ı etkinleştirdiğinde gerçek yönetici erişimi doğar (bkz. 8). Yani "yönetici misin" sorusunun cevabı hesapta değil, o an sürecin taşıdığı token\'dadır — saldırı ve savunma da bu token\'ın etrafında döner.</p></div>
+
+<h3>4. Privilege\'lar: nesneye bağlı olmayan yetkiler</h3>
+<p>DACL modeli "şu nesneye şu erişim" der. Ama bazı yetkiler hiçbir nesneye bağlı değildir: sistemin tamamında geçerli eylemlerdir ve token\'ın <em>privileges</em> listesinde ayrı dururlar. Bunlardan güçlü olanlar, access check\'in DACL aşamasını baştan baypas eder — yani "bu dosyanın DACL\'i bana izin vermiyor" demek, doğru privilege varsa bir anlam ifade etmez:</p>
+<div class="deflist">
+<div><dt><code>SeDebugPrivilege</code></dt><dd>Herhangi bir sürecin (SYSTEM dahil) belleğine/handle\'ına erişim. Pratikte makinenin her sürecini açabilmek demektir; kavramsal olarak en çok istismar edilen privilege\'lardandır ([[win-offense]]).</dd></div>
+<div><dt><code>SeBackupPrivilege</code> / <code>SeRestorePrivilege</code></dt><dd>Yedekleme/geri yükleme için DACL\'i yok sayarak okuma/yazma. Bir dosyanın DACL\'i herkese kapalı olsa bile bu privilege ile okunabilir — "yedekleme = her şeyi okuma" sonucu buradan gelir.</dd></div>
+<div><dt><code>SeTcbPrivilege</code></dt><dd>"Act as part of the operating system." Güvenilen hesaplama tabanının (TCB) parçası gibi davranma; token üretimine kadar uzanan en kritik yetkilerden.</dd></div>
+<div><dt><code>SeImpersonatePrivilege</code></dt><dd>Başka bir istemcinin token\'ına bürünme. Servis hesaplarının çoğunda vardır; bir dizi yerel yetki yükseltme tekniğinin (ör. "potato" ailesi) kavramsal hedefi budur.</dd></div>
+<div><dt><code>SeLoadDriverPrivilege</code> / <code>SeTakeOwnershipPrivilege</code></dt><dd>Sürücü yükleme (kernel\'e kod) ve herhangi bir nesnenin sahipliğini zorla alma. Sahip, nesnenin DACL\'ini yeniden yazabildiği için sahiplik almak dolaylı olarak tam erişim demektir.</dd></div>
+</div>
+<p>Çıkarım: Windows\'ta "admin" dediğimiz şey çoğu zaman bir dosya izni değil, bu privilege kümesidir. Bir servis hesabına gereksizce verilmiş tek bir güçlü privilege, hiçbir zafiyet olmadan access check\'i etkisiz kılar. Unix\'te bunun kabaca karşılığı tek bir süper-yetki (root/uid 0) ya da ince bölünmüş <code>CAP_*</code> capability\'leridir; NT bu yetkileri baştan onlarca ayrı isimli privilege\'a böler.</p>
+
+<h3>5. Security descriptor: owner, DACL ve SACL</h3>
+<p>Her securable nesne (dosya, registry anahtarı, process, thread, servis, named pipe, mutex…) bir <strong>security descriptor</strong> taşır. İçinde dört ana parça vardır:</p>
+<div class="deflist">
+<div><dt>Owner SID</dt><dd>Nesnenin sahibi. Sahip, DACL ne derse desin descriptor\'ı yeniden yazma (<code>WRITE_DAC</code>) hakkını örtük olarak taşır — bu yüzden "sahiplik" kritik bir kavramdır.</dd></div>
+<div><dt>Group SID</dt><dd>POSIX uyumluluğu için taşınan birincil grup; modern Windows erişim kararında nadiren belirleyicidir.</dd></div>
+<div><dt>DACL (Discretionary ACL)</dt><dd>Asıl erişim kuralları. Sıralı bir <b>ACE (Access Control Entry)</b> listesidir; her ACE bir SID\'e bir erişim maskesini <em>allow</em> ya da <em>deny</em> eder. DACL <code>NULL</code> ise herkese tam erişim (tehlikeli); DACL boş ise kimseye erişim yok.</dd></div>
+<div><dt>SACL (System ACL)</dt><dd>İki işi görür: <b>denetim (audit)</b> ACE\'leri (hangi erişimlerin güvenlik günlüğüne yazılacağı) ve <b>mandatory label</b> ACE\'si (nesnenin integrity seviyesi — bkz. 7). Kullanıcı değil sistem yönetir; okumak için ayrı bir privilege (<code>SeSecurityPrivilege</code>) gerekir.</dd></div>
+</div>
+<p>Bir ACE\'nin kalbindeki erişim maskesi 32-bit bir <strong>ACCESS_MASK</strong>\'tır ve üç bölgeye ayrılır — Unix\'in üç bitinin (rwx) NT\'deki çok daha ayrıntılı karşılığı:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">31–28</span><span class="nm">generic</span><span class="sub">GR / GW / GE / GA — nesne türüne göre haritalanan genel haklar</span></div>
+  <div class="bitcell"><span class="r">25</span><span class="nm">MAX_ALLOWED</span><span class="sub">"verilebilen azamiyi hesapla" isteği</span></div>
+  <div class="bitcell sec"><span class="r">24</span><span class="nm">ACCESS_SYSTEM_SECURITY</span><span class="sub">SACL\x27a erişim (SeSecurityPrivilege gerektirir)</span></div>
+  <div class="bitcell wide"><span class="r">23–16</span><span class="nm">standard rights</span><span class="sub">DELETE, READ_CONTROL, WRITE_DAC, WRITE_OWNER, SYNCHRONIZE</span></div>
+  <div class="bitcell ok wide"><span class="r">15–0</span><span class="nm">object-specific rights</span><span class="sub">ör. dosyada FILE_READ_DATA(0x1), FILE_WRITE_DATA(0x2), FILE_EXECUTE…</span></div>
+  <span class="legend">İstenen erişim ve ACE\x27lerdeki haklar aynı 32-bit maskeyle ifade edilir. Generic haklar (GR/GW/GE/GA) açılışta nesne türüne özel bitlere "map" edilir — bir dosyada GENERIC_READ, FILE_READ_DATA|READ_CONTROL|… demektir.</span>
+</div>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Access Control Lists (DACL/SACL)</div><p>Belge bir ACL\'i sıralı bir ACE listesi olarak tanımlar. <b>DACL</b> erişimi denetler: içindeki her ACE bir trustee (SID) için belirli hakları allow ya da deny eder; DACL yoksa (NULL) nesneye tam erişim verilir, boş DACL ise tüm erişimi reddeder. <b>SACL</b> denetim ve mandatory integrity label\'ı taşır. ACE\'lerin doğru sırada (canonical order) olması gerekir; aksi halde bir allow yanlışlıkla bir deny\'dan önce eşleşebilir.</p></div>
+
+<h3>6. Access check: Security Reference Monitor nasıl karar verir</h3>
+<p>Bir süreç bir nesneyi bir <em>desired access</em> maskesiyle açmak istediğinde, SRM\'deki <code>SeAccessCheck</code> çağrılır ve üç aşamalı bir değerlendirme yapar. Lab tam bu algoritmayı canlandırır; işte sırası:</p>
+<div class="deflist">
+<div><dt>1 · Mandatory (integrity) kontrolü</dt><dd>Önce token\'ın integrity seviyesi nesnenin mandatory label\'ıyla karşılaştırılır. Varsayılan politika <b>no-write-up</b>: token nesnenin seviyesinden düşükse yazma istekleri daha DACL\'e bakılmadan reddedilir (bkz. 7).</dd></div>
+<div><dt>2 · Privilege kontrolü</dt><dd>Bazı privilege\'lar DACL\'i baypas eder: <code>SeBackupPrivilege</code> okumayı, <code>SeRestorePrivilege</code> yazmayı, <code>SeTakeOwnershipPrivilege</code> sahiplik almayı DACL\'e bakmadan verebilir. Varsa, istenen erişimin o kısmı doğrudan tanınır.</dd></div>
+<div><dt>3 · DACL yürüyüşü</dt><dd>DACL baştan sona okunur. Her <b>deny</b> ACE: SID token\'da varsa ve maske isteğin bir bitini kapsıyorsa, o bit için erişim anında başarısız olur. Her <b>allow</b> ACE: SID token\'da varsa, maskesindeki bitler "verilenler" kümesine eklenir. İstenen maskenin <em>tüm</em> bitleri birikince erişim verilir; liste bittiğinde hâlâ karşılanmamış bit varsa reddedilir. <b>Örtük izin yoktur.</b></dd></div>
+</div>
+<p>Sonuç: istenen erişim karşılandıysa SRM bir <b>granted access</b> maskesi üretir ve Object Manager bu maskeyi handle\'a gömerek döndürür. <code>MAXIMUM_ALLOWED</code> istenmişse SRM "bu token\'a bu nesnede verilebilecek azami maske" neyse onu hesaplar. Kritik ayrıntı: <b>deny her zaman allow\'dan önce etkir</b>, bu yüzden canonical order deny ACE\'leri başa koyar; yanlış sıralama sessiz bir güvenlik açığıdır. Unix\'in "sahibi misin? değilsen grupta mısın? değilsen other bitleri" üç adımlı sade kuralının yanında bu, nesne başına rastgele uzunlukta bir algoritmadır — güçlü ama denetlenmesi zor.</p>
+<div class="manpage src-book"><div class="ref">Forshaw · Windows Security Internals — Access Check</div><p>Kitap access check\'i çalışan bir denetimle öğretir: PowerShell\'de <code>Get-NtGrantedAccess</code> ile bir token ve bir security descriptor verip SRM\'nin vereceği granted access\'i birebir yeniden üretir. Böylece soyut "deny önce, allow birikir" kuralı, her aşamanın çıktısı gözlemlenebilen somut bir hesaba dönüşür; mandatory ve privilege aşamalarının DACL\'den <em>önce</em> geldiği de bu deneyde netleşir.</p></div>
+
+<h3>7. Mandatory Integrity Control: DACL\'in altındaki ikinci kat</h3>
+<p>DACL "kime izin var"ı söyler; <strong>Mandatory Integrity Control (MIC)</strong> bunun <em>altında</em>, ikinci ve zorunlu bir kontrol koyar. Her token ve her nesne bir <b>integrity level (IL)</b> taşır ve varsayılan kural basittir: düşük bütünlükteki bir süreç, daha yüksek bütünlükteki bir nesneye <em>yazamaz</em> (no-write-up), DACL ne derse desin. Seviyeler sıralıdır:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">S-1-16-0</span><span class="nm">Untrusted</span><span class="sub">en dar; anonim/çok kısıtlı</span></div>
+  <div class="bitcell sec"><span class="r">S-1-16-4096</span><span class="nm">Low</span><span class="sub">tarayıcı sekmesi, AppContainer tabanı</span></div>
+  <div class="bitcell k"><span class="r">S-1-16-8192</span><span class="nm">Medium</span><span class="sub">sıradan kullanıcı süreçleri (varsayılan)</span></div>
+  <div class="bitcell ok"><span class="r">S-1-16-12288</span><span class="nm">High</span><span class="sub">yükseltilmiş (elevated) yönetici</span></div>
+  <div class="bitcell ok"><span class="r">S-1-16-16384</span><span class="nm">System</span><span class="sub">SYSTEM / çekirdek hizmetleri</span></div>
+  <span class="legend">Mandatory label bir SID\x27dir (identifier authority 16) ve nesnede SACL\x27da durur. Kural no-write-up: Low bir süreç Medium bir dosyaya yazamaz — sandbox\x27ın temeli budur.</span>
+</div>
+<p>Bu neden sandbox\'ın temeli? Bir web tarayıcısının içerik işleyen süreci <b>Low IL</b>\'de koşar; kullanıcının belgeleri Medium IL\'dedir. Renderer ele geçirilse ve kullanıcının token\'ını taşısa bile, Low→Medium yazma MIC tarafından kesilir — DACL zaten izin verse de. Aynı fikir [[win-integrity]] modülündeki korumalarla birleşir ve [[android-sandbox]]\'taki per-app UID + SELinux integrity yaklaşımının NT\'deki karşılığıdır: Android izolasyonu ayrı <em>kullanıcı</em> kimliğine kurar, NT ise aynı kullanıcı içinde bir <em>bütünlük</em> ekseni ekler. İkisi de "ele geçen bileşen yukarı yazamasın" hedefine, farklı mekanizmalarla ulaşır.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Mandatory Integrity Control</div><p>Belge MIC\'i, DACL kontrolünden <em>önce</em> uygulanan bir bütünlük mekanizması olarak anlatır: her principal ve securable nesne bir integrity level taşır; access check, token\'ın seviyesi nesnenin label\'ından düşükse (ve politika no-write-up ise) yazma erişimini DACL\'e bakmadan engeller. Label bir SID biçiminde (authority 16) SACL içinde tutulur ve seviyeler Untrusted &lt; Low &lt; Medium &lt; High &lt; System olarak sıralıdır.</p></div>
+
+<h3>8. UAC: bölünmüş (filtered) token ve elevation</h3>
+<p>Bir yönetici hesabıyla oturum açtığında Windows sana <em>iki</em> token üretir ve bağlar (linked tokens): tam yetkili bir yönetici token\'ı (High IL, tüm güçlü privilege\'lar açık) ve ondan süzülmüş bir <b>filtered token</b> (Medium IL, yönetici grubu <code>UseForDenyOnly</code>\'ye indirgenmiş, güçlü privilege\'lar çıkarılmış). Gündelik süreçlerin hepsi <b>filtered token</b> altında koşar — yani yönetici olsan bile normalde Medium IL\'desin ve admin yetkilerini taşımıyorsun. Bu, <strong>User Account Control (UAC)</strong>\'ın kalbidir.</p>
+<p>Yükseltme (elevation) gereken bir işlem başlatıldığında (ör. yönetici hakları isteyen bir kurulum) sistem bir <b>consent prompt</b> gösterir; onaylarsan Application Information Service, sürece tam yetkili linked token\'ı verir ve süreç High IL\'de başlar. Böylece "yöneticiyim" ile "şu an yönetici yetkileriyle çalışıyorum" ayrışır — ikincisi açık bir onay anıdır. UAC bir güvenlik <em>sınırı</em> değil bir <em>kolaylık/ayrışma</em> katmanıdır (Microsoft bunu böyle konumlandırır); yine de saldırı yüzeyini daraltır ve çoğu kötü amaçlı kodu Medium IL\'de tutar. Bütünlük tarafındaki korumalar ve UAC baypas sınıfları [[win-integrity]] modülünde işlenir.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · UAC ve virtualization</div><p>Kitap UAC\'ın özünün <b>split token</b> olduğunu anlatır: LSA oturum açışta yönetici için iki token üretir ve ilişkilendirir; filtered olanı varsayılan süreçlere bağlanır. Elevation, bağlı tam token\'ı yeni süreç için etkinleştirmekten ibarettir. Ek olarak eski uygulamalar için dosya/registry sanallaştırması (ör. Program Files\'a yazma girişimini kullanıcı başına bir konuma yönlendirme) tanımlanır — amaç, least-privilege\'ı bozan eski yazılımı kırmadan Medium IL\'de tutmaktır.</p></div>
+
+<h3>9. AppContainer: modern sandbox ve capability SID\'leri</h3>
+<p>Low IL güçlü bir izolasyon tabanı ama tek başına "bu süreç yalnızca şu kaynaklara erişsin" diyemez. <strong>AppContainer</strong> bunu ekler: süreç Low IL\'de koşar <em>ve</em> token\'ı bir <b>package SID</b> (identifier authority 15, <code>S-1-15-2-…</code>) ile damgalanır, ayrıca yalnızca açıkça verilmiş <b>capability SID</b>\'lerini (<code>S-1-15-3-…</code>, ör. "internetClient", "picturesLibrary") taşır. Erişim kararı artık sadece kullanıcı SID\'ine değil, bu capability SID\'lerine de bakar: AppContainer\'daki bir süreç, kullanıcı o kaynağa erişebilse bile, ilgili capability\'si yoksa erişemez.</p>
+<p>Böylece AppContainer bir <em>allow-list</em> sandbox\'ıdır: varsayılan olarak hiçbir şeye erişilemez, her yetenek ayrı bir SID olarak eklenir — kavram olarak [[android-sandbox]]\'taki izin modeline çok yakın (orada yetenekler Android permission\'ları ve GID\'lerdir; burada capability SID\'leridir). UWP uygulamaları ve modern tarayıcıların (Edge, Chromium tabanlılar) renderer\'ları bu kutuda koşar; Windows\'un kendi sandbox/izolasyon ve savunma teknolojileri [[win-defense]] modülünde ele alınır. Düz Win32 süreçleri de "AppContainer isolation" ile aynı mekanizmaya sokulabilir.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · AppContainer isolation</div><p>Belge AppContainer\'ı, bir sürecin yalnızca kendisine açıkça verilen kaynaklara erişebildiği bir izolasyon mekanizması olarak tanımlar: süreç düşük ayrıcalıkla (Low IL) çalışır, benzersiz bir package kimliğine sahiptir ve ağ, dosya kütüphaneleri, cihazlar gibi yetenekler ancak uygulama bildiriminde beyan edilip capability olarak verildiğinde erişilebilir. Varsayılan erişim yoktur; model allow-list temellidir.</p></div>
+
+<h3>10. Özet: güç ile saldırı yüzeyi aynı yerden gelir</h3>
+<p>NT modeli Unix DAC\'ının yapamadığını yapar: nesne başına keyfi ince kurallar, nesneye bağlı olmayan isimli yetkiler, DACL\'in altında zorunlu bir bütünlük ekseni, allow-list sandbox\'ları. Ama bu güç bedelsiz değildir. Saldırgan gözüyle en değerli hedefler <em>bug</em> değil <em>yapılandırma</em>dır: yanlış sıralanmış (non-canonical) bir DACL, fazla geniş bir grup SID\'inin fazla nesneye yazılmış olması, bir servis hesabına gereksizce bırakılmış güçlü bir privilege (<code>SeImpersonate</code>, <code>SeBackup</code>, <code>SeDebug</code>) — bunların hiçbiri zafiyet değildir, ama her biri access check\'i meşru biçimde baypas ettirir.</p>
+<p>Bu yüzden pratik Windows sertleştirmesi çoğu zaman exploit avı değil, <b>token ve ACL hijyeni</b>dir: en az ayrıcalık (least privilege), gereksiz privilege\'ların sökülmesi, hassas nesnelerin DACL\'lerinin daraltılması, bütünlük sınırlarının (Low IL, AppContainer) doğru çizilmesi. Saldırı tekniklerinin kavramsal çerçevesi [[win-offense]], tespit ve savunma tarafı [[win-defense]], bütünlük korumaları [[win-integrity]]; aynı "zorunlu erişim kontrolü" fikrinin Linux\'taki karşılığı için [[linux-lsm]], Android\'deki uygulaması için [[android-sandbox]]. Hepsi aynı soruyu farklı mekanizmalarla sorar: <em>bu süreç, tam olarak neye erişebilmeli?</em></p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir handle\'ın doğuşu',
+    html: '<p class="prose">"Bir nesneyi aç" dediğinde arka planda bir access check zinciri işler. Bir dosyayı yazmak için açma örneğinde (<code>CreateFile</code> → <code>NtCreateFile</code>), kontrolün izlediği yol şöyledir. Fonksiyon adları ve sıra, Microsoft\'un belgelediği SRM/Object Manager modeline dayanır; bazı iç rutin adları sürümden sürüme değişebilir (bkz. belirsizlikler).</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CreateFile(..., GENERIC_WRITE, ...)</span><span class="where">user mode · kernel32 → ntdll</span><p>Uygulama bir <em>desired access</em> maskesiyle çağrı yapar. <code>kernel32!CreateFile</code>, <code>ntdll!NtCreateFile</code>\'a iner ve bir system call ile çekirdeğe geçer; henüz hiçbir karar verilmedi.</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · user mode → kernel mode</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NtCreateFile → I/O Manager</span><span class="where">ntoskrnl · I/O Manager</span><p>Çekirdekteki giriş, isteği I/O Manager\'a verir. Nesnenin adı (<code>\\??\\C:\\data\\rapor.txt</code>) çözülmek üzere Object Manager\'a geçer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ObOpenObjectByName → security descriptor</span><span class="where">ntoskrnl · Object Manager</span><p>Object Manager nesneyi bulur ve ona iliştirilmiş <strong>security descriptor</strong>\'ı (owner, DACL, SACL) alır. Artık karşılaştırmanın iki tarafı da hazır: çağıran sürecin token\'ı ve nesnenin descriptor\'ı.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SeAccessCheck(token, SD, desiredAccess)</span><span class="where">ntoskrnl · Security Reference Monitor</span><p>SRM çağrılır. Sırayla: <b>(1) mandatory/integrity</b> — token IL\'i nesnenin label\'ıyla kıyaslanır (no-write-up); <b>(2) privilege</b> — <code>SeBackup/SeRestore/SeTakeOwnership</code> gibi yetkiler ilgili erişimi DACL\'siz verebilir; <b>(3) DACL yürüyüşü</b> — deny ACE\'ler önce etkir, allow ACE\'ler istenen maskeyi biriktirir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">granted access → handle</span><span class="where">ntoskrnl · Object Manager (handle tablosu)</span><p>İstenen maske karşılandıysa SRM bir <strong>granted access</strong> maskesi döndürür; Object Manager sürecin handle tablosunda bir giriş yaratır ve granted access\'i oraya gömer. Karşılanmadıysa <code>STATUS_ACCESS_DENIED</code> döner, handle açılmaz.</p></div></li>' +
+      '<li class="boundary"><div>karar verildi · handle artık granted access\'i taşır</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sonraki erişimler yeniden denetlenmez</span><span class="where">user mode · açık handle</span><p>Dönen handle üzerinden yapılan <code>WriteFile</code> çağrıları, handle\'daki granted access ile <em>bit karşılaştırması</em> yapar — DACL\'e tekrar bakılmaz. Descriptor sonradan daralsa bile açık handle eski erişimini korur; karar açılışta bir kez verildi.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Özet: access check nesnenin <em>açılışında</em>, SRM\'de, üç aşamalı (integrity → privilege → DACL) tek bir denetimle verilir ve sonucu handle\'a gömülür. Lab bu üç aşamayı canlandırır; buradaki zincir ise aynı kararın çekirdek içindeki yolunu gösterir.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Kendi token\'ına bak (whoami /all)', p: 'Windows deneyi (komutlar bir Windows makinesinde çalıştırılır; aşağıdaki çıktılar temsilîdir). Mevcut oturumun kullanıcı ve grup SID\'lerini, integrity seviyesini ve privilege\'larını tek ekranda listeler — token\'ın access check\'te kullandığı her alanı burada görürsün.',
+        shells: [{ label: 'cmd / PowerShell · Windows · temsilî çıktı', copy: 'whoami /all', pre: '<span class="c">&gt;</span> whoami /all\n\nUSER INFORMATION\n----------------\nUser Name   SID\n=========== ==============================\npc\\ahmet    S-1-5-21-1844237615-...-1001\n\nGROUP INFORMATION\n-----------------\nBUILTIN\\Users                 S-1-5-32-545   Mandatory group, Enabled\nBUILTIN\\Administrators        S-1-5-32-544   <span class="y">Group used for deny only</span>\nMandatory Label\\Medium Mandatory Level  S-1-16-8192\n\nPRIVILEGES INFORMATION\n----------------------\nSeChangeNotifyPrivilege        Enabled\nSeShutdownPrivilege            Disabled\n<span class="c"># Administrators "deny only" → filtered (UAC) token; Medium IL</span>' }] },
+      { h3: '2. Sadece privilege\'lara bak (whoami /priv)', p: 'Windows deneyi. Token\'ın privilege listesini ve her birinin o an Enabled/Disabled olduğunu gösterir. Güçlü bir privilege (ör. SeDebug, SeBackup, SeImpersonate) burada görünüyorsa, o yetki access check\'in DACL aşamasını baypas edebilir.',
+        shells: [{ label: 'cmd · Windows · temsilî çıktı', copy: 'whoami /priv', pre: '<span class="c">&gt;</span> whoami /priv\n\nPRIVILEGES INFORMATION\n----------------------\nPrivilege Name                Description                    State\n============================= ============================== ========\nSeChangeNotifyPrivilege       Bypass traverse checking       Enabled\nSeImpersonatePrivilege        Impersonate a client           Enabled\nSeCreateGlobalPrivilege       Create global objects          Enabled\n<span class="c"># Yükseltilmiş bir shell\x27de SeDebugPrivilege / SeBackupPrivilege de belirir</span>' }] },
+      { h3: '3. Bir dosyanın DACL\'ini oku (icacls)', p: 'Windows deneyi. ACE\'leri ve kısaltılmış haklarını (F=full, RX=read+execute, M=modify) gösterir; deny girdileri satır başında (N) ile işaretlenir. ACE\'lerin sırasına bak — deny\'lar allow\'lardan önce mi (canonical order)?',
+        shells: [{ label: 'cmd · Windows · temsilî çıktı', copy: 'icacls C:\\Windows\\notepad.exe', pre: '<span class="c">&gt;</span> icacls C:\\Windows\\notepad.exe\nC:\\Windows\\notepad.exe NT SERVICE\\TrustedInstaller:(F)\n                       BUILTIN\\Administrators:(RX)\n                       BUILTIN\\Users:(RX)\n                       APPLICATION PACKAGES\\ALL APPLICATION PACKAGES:(RX)\n\nSuccessfully processed 1 files.\n<span class="c"># her satır bir ACE: SID + kısaltılmış access mask</span>' }] },
+      { h3: '4. Descriptor\'ı PowerShell ile aç (Get-Acl)', p: 'Windows deneyi. Get-Acl bir nesnenin owner\'ını ve DACL\'ini .NET nesnesi olarak verir; Format-List her ACE\'yi IdentityReference (SID/ad), AccessControlType (Allow/Deny) ve FileSystemRights (maske) olarak açar — labdaki üç parçanın gerçek karşılığı.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: 'Get-Acl C:\\data\\rapor.txt | Format-List', pre: '<span class="c">PS&gt;</span> Get-Acl C:\\data\\rapor.txt | Format-List\n\nPath   : ...\\rapor.txt\nOwner  : pc\\ahmet\nAccess : pc\\ahmet Allow  Write, Read\n         BUILTIN\\Users Deny  Write\n         BUILTIN\\Administrators Allow  FullControl\n<span class="c"># AccessToString her ACE\x27yi: kimlik + Allow/Deny + haklar olarak dizer</span>' }] },
+      { h3: '5. Access check\'i birebir çalıştır (Get-NtGrantedAccess)', p: 'Windows deneyi (Forshaw\'ın NtObjectManager modülü kurulu olmalı). Bir yol verip SRM\'nin o token için üreteceği granted access\'i birebir hesaplar — soyut algoritmayı çalışan bir denetime çevirir.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: 'Get-NtGrantedAccess -Path "\\??\\C:\\data\\rapor.txt"', pre: '<span class="c">PS&gt;</span> Get-NtGrantedAccess -Path "\\??\\C:\\data\\rapor.txt"\nReadData, WriteData, ReadAttributes, Synchronize\n<span class="c"># bu token + bu descriptor → bu granted mask</span>' }] },
+      { h3: '6. Process Explorer: token sekmesi', p: 'Windows deneyi (GUI · Sysinternals Process Explorer). Bir sürece çift tıkla → Security sekmesi: sürecin token\'ının User SID\'i, grup SID\'leri (ve her birinin Flags\'i: Deny/UseForDenyOnly), integrity seviyesi ve privilege listesi tek pencerede görünür. whoami /all\'ın GUI karşılığıdır ve istediğin sürecin bağlamını canlı gösterir.',
+        shells: [{ label: 'Process Explorer · Windows · adımlar', copy: 'procexp.exe', pre: '<span class="c"># Sysinternals Process Explorer</span>\n1) procexp.exe\x27i yönetici olarak aç\n2) listeden bir süreç seç → çift tıkla\n3) <span class="y">Security</span> sekmesi: User SID, Group SIDs + Flags,\n   Integrity (Medium/High/...), Privileges listesi\n<span class="c"># aynı token alanlarını canlı bir süreçte gör</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Bir DACL\'de önce bir ALLOW ACE (Users\'a Write), sonra bir DENY ACE (Users\'a Write) olsaydı, Users üyesi Write isteği ne olurdu?', opts: ['Reddedilir', 'İzin verilir', 'Hata döner'], answer: 'İzin verilir',
+        ok: 'Doğru. Access check listeyi baştan okur ve istenen maske karşılanınca durur; allow önce geldiği için izin verilir. Bu tam da deny\'ın başta olması gerektiğini (canonical order) gösterir.', no: 'İpucu: liste baştan sona okunur; istenen maske karşılanan ilk anda karar verilir.' },
+      { q: 'Windows güvenlik kararları kimliği neyle temsil eder?', opts: ['Kullanıcı adı (string)', 'SID', 'Process ID'], answer: 'SID',
+        ok: 'Doğru. İsim yalnızca gösterim içindir; karar değişken uzunluklu SID üzerinden verilir, bu yüzden yeniden adlandırma erişimi değiştirmez.', no: 'Tekrar dene. İsim yalnızca SID\'den çözülen bir gösterimdir.' },
+      { q: 'SeBackupPrivilege taşıyan bir süreç, DACL\'i kendisine okumayı reddeden bir dosyayı okuyabilir mi?', opts: ['Hayır, DACL her zaman son sözü söyler', 'Evet; bazı privilege\'lar access check\'te DACL\'i baypas eder', 'Yalnızca dosyanın sahibiyse'], answer: 'Evet; bazı privilege\'lar access check\'te DACL\'i baypas eder',
+        ok: 'Doğru. Access check DACL\'den önce privilege aşamasını işler: SeBackupPrivilege okumayı, SeRestorePrivilege yazmayı, SeTakeOwnership sahiplik almayı DACL\'e bakmadan verebilir. Bu yüzden güçlü privilege\'lar "effectively admin"dir.', no: 'İpucu: access check\'in üç aşaması vardı — integrity, privilege, DACL. Privilege hangi sırada?' },
+      { q: 'Low integrity\'deki bir tarayıcı renderer\'ı, DACL kullanıcıya yazma izni verse bile Medium integrity bir kullanıcı dosyasına neden yazamaz?', opts: ['DACL\'de deny ACE olduğu için', 'Mandatory Integrity Control (no-write-up) DACL\'den önce yazmayı kestiği için', 'Renderer\'ın SID\'i farklı olduğu için'], answer: 'Mandatory Integrity Control (no-write-up) DACL\'den önce yazmayı kestiği için',
+        ok: 'Doğru. MIC, DACL\'in altında zorunlu bir kat: token IL\'i (Low) nesnenin label\'ından (Medium) düşükse yazma, DACL\'e bakılmadan reddedilir. Sandbox\'ın temeli budur.', no: 'İpucu: access check\'in ilk aşaması DACL değildi. Düşük bütünlük yüksek nesneye yazabilir mi?' },
+      { q: 'Bir thread nesneyi açtıktan sonra nesnenin DACL\'i daha kısıtlayıcı olacak şekilde değişirse, açık handle ne olur?', opts: ['Anında erişimi kesilir', 'Eski erişimini korur', 'Yeniden denetlenir'], answer: 'Eski erişimini korur',
+        ok: 'Doğru. Access check açılışta bir kez yapılır ve granted access handle\'a gömülür; sonraki descriptor değişiklikleri açık handle\'ı etkilemez.', no: 'İpucu: karar ne zaman veriliyor — her erişimde mi, yoksa açılışta bir kez mi?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Windows Modül 8', title: 'Kimlik doğrulama: LSASS, NTLM, Kerberos', desc: 'Token nereden geliyor? Logon, LSA ve ağ kimlik doğrulamasının mantığı — SID ve token\'ın üretildiği yer.' },
+  sources: [
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/access-tokens', text: 'Microsoft Learn: Access Tokens', note: 'token alanları (resmi)' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/security-identifiers', text: 'Microsoft Learn: Security Identifiers', note: 'SID yapısı, well-known SID\'ler' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/access-control-lists', text: 'Microsoft Learn: ACL ve ACE', note: 'DACL/SACL, canonical order' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/how-access-check-works', text: 'Microsoft Learn: How Access Check Works', note: 'erişim denetimi algoritması' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control', text: 'Microsoft Learn: Mandatory Integrity Control', note: 'integrity seviyeleri, no-write-up' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation', text: 'Microsoft Learn: AppContainer isolation', note: 'capability SID\'leri, sandbox' },
+    { href: 'https://www.microsoftpressstore.com/store/windows-internals-part-1-9780135462409', text: 'Windows Internals, Part 1 (7th ed.)', note: 'Böl. 7: Security (SRM, token, UAC)' },
+    { href: 'https://nostarch.com/windows-security-internals', text: 'James Forshaw — Windows Security Internals (No Starch)', note: 'access check, token, SID derinlemesine' },
+    { href: 'https://github.com/googleprojectzero/sandbox-attacksurface-analysis-tools', text: 'NtObjectManager / sandbox tools', note: 'Get-NtGrantedAccess' },
+    { href: 'https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer', text: 'Sysinternals Process Explorer', note: 'token sekmesi' }
+  ],
+  pageTitle: 'Güvenlik mimarisi: token, SID, ACL'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

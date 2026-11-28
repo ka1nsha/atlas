@@ -22,8 +22,18 @@
 .tstage.active .td { color: var(--fg); }
 .memnote { margin-top: 12px; border: 1px dashed var(--line); border-radius: var(--r); padding: 10px 12px; font-size: 13px; background: var(--sunk); }
 .memnote b { font-family: var(--f-mono); font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; display: block; margin-bottom: 4px; }
+/* açılış aşaması / bzImage bit şeridi (linux-vm'den uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var STAGES = [
@@ -40,8 +50,8 @@ var MODULE = {
   crumbs: 'linux › açılış › modül 13',
   eyebrow: 'Modül 13 · Linux · Açılış',
   titleHTML: 'Güç düğmesinden <code>PID 1</code>\'e: açılış süreci',
-  lede: 'Bilgisayar açıldığında kod nasıl çalışmaya başlar? Firmware\'den önyükleyiciye, çekirdeğin ilk komutundan tüm süreçlerin atası olan PID 1\'e kadar zinciri adım adım izle ve kendi makinende doğrula.',
-  meta: ['~15 dk', 'ön koşul: süreçler (fork)', 'çekirdek: Linux 6.x'],
+  lede: 'Bilgisayar açıldığında kod nasıl çalışmaya başlar? Firmware\'den (UEFI/BIOS) önyükleyiciye, sıkıştırılmış çekirdeğin kendini açmasından tüm süreçlerin atası olan PID 1\'e kadar güven ve yetenek zincirini adım adım izle; UEFI boot fazlarına, bzImage\'ın anatomisine, initramfs\'in çözdüğü tavuk-yumurta problemine ve Secure Boot\'a inip her halkayı kendi makinende doğrula.',
+  meta: ['~30 dk', 'ön koşul: süreçler (fork)', 'çekirdek: Linux 6.x', 'firmware: UEFI / legacy BIOS', 'derinlik: man + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'Açılış (boot), her katmanın bir sonrakini belleğe yükleyip ona kontrolü devrettiği bir zincirdir. Firmware önyükleyiciyi, önyükleyici çekirdeği, çekirdek de ilk kullanıcı sürecini (PID 1) başlatır. Her halka bir öncekinden daha çok şey bilir ve daha az ayrıcalıklı bir ortama doğru ilerler.',
@@ -99,79 +109,140 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: boot zinciri ve kernel command line",
-    html: `<p class="lead">Boot, her halkanın bir sonrakini belleğe yükleyip kontrolü devrettiği bir güven ve yetenek zinciridir. "Nasıl oluyor da çekirdek daha hiçbir sürücü yokken diski okuyup init'i çalıştırıyor?" sorusunun yanıtı bu bölümde. Anlatı büyük ölçüde boot(7) ve bootparam(7) man sayfalarına dayanır.</p>
+    heading: "Derinlemesine: firmware'den PID 1'e boot zinciri",
+    html: `<p class="lead">Boot, her halkanın bir sonrakini belleğe yükleyip kontrolü devrettiği bir güven ve yetenek zinciridir. "Nasıl oluyor da çekirdek daha hiçbir sürücü yokken diski okuyup init'i çalıştırıyor?" ve "firmware bir disk dolusu dosya arasından tam olarak hangi programı çalıştıracağını nereden biliyor?" sorularının yanıtı bu bölümde. Anlatı büyük ölçüde <code>boot(7)</code> ve <code>bootparam(7)</code> man sayfalarına, UEFI/PI spesifikasyonlarına ve çekirdek kaynağına dayanır.</p>
 
 <h3>1. Zincirin tamamı: firmware → OS loader → kernel → init</h3>
-<p>Her aşama belleğe daha fazla kod getirir ve bir sonrakine atlar. En altta donanım/ROM, en üstte ilk user space süreci (PID 1) vardır.</p>
+<p>Her aşama belleğe daha fazla kod getirir ve bir sonrakine atlar. En altta donanım/ROM, en üstte ilk user space süreci (PID 1) vardır. <code>boot(7)</code> bu akışı beş bileşene böler:</p>
 <div class="deflist">
-<div><dt>firmware / ROM</dt><dd>Güç açılınca kontrol, ROM'daki (genelde PROM/UEFI) sabit bir programa verilir; donanımı sınar ve boot loader'ı belleğe alır.</dd></div>
-<div><dt>boot loader</dt><dd>Tek işi çekirdeği (kernel image) bir aygıtta bulup belleğe yükleyip çalıştırmaktır. GRUB ayrıca initramfs'i yükler ve kernel command line'ı geçirir.</dd></div>
+<div><dt>firmware / ROM</dt><dd>Güç açılınca kontrol, ROM'daki (BIOS ya da UEFI) sabit bir programa verilir; donanımı sınar (POST) ve OS loader'ı belleğe alır.</dd></div>
+<div><dt>OS loader (boot loader)</dt><dd>Tek işi çekirdeği (kernel image) bir aygıtta bulup belleğe yükleyip çalıştırmaktır. GRUB ayrıca initramfs'i yükler ve kernel command line'ı geçirir.</dd></div>
 <div><dt>kernel</dt><dd>Kendini açar (decompress), alt sistemleri kurar, bir root filesystem'i <code>/</code> yoluna mount eder ve ilk user space sürecini yaratır.</dd></div>
-<div><dt>init (PID 1)</dt><dd>İlk user space sürecidir; PID'i 1'dir. Servisleri başlatır ve fork modülündeki süreç ağacının kökü olur.</dd></div>
+<div><dt>init (PID 1)</dt><dd>İlk user space sürecidir; PID'i 1'dir. Servisleri başlatır ve fork modülündeki süreç ağacının kökü ([[linux-fork]]) olur.</dd></div>
 </div>
-<div class="manpage"><div class="ref">7 boot · DESCRIPTION</div><p class="orig">After power-on or hard reset, control is given to a program stored in read-only memory (normally PROM).</p><p>Boot, yazılımdan önce donanımla başlar: CPU, ROM'daki sabit bir adresten çalışmaya başlar. Bu kod diski veya ağı okuyup boot loader'ı belleğe getirir — henüz ne çekirdek ne de işletim sistemi vardır.</p></div>
-<div class="manpage"><div class="ref">7 boot · DESCRIPTION</div><p class="orig">Only then does the kernel create the initial user-space process, which is given the number 1 as its PID (process ID).</p><p>Çekirdek, root filesystem'i <code>/</code>'a mount ettikten <em>sonra</em> ilk user space sürecini yaratır ve ona PID 1 verir. Bu sıralama önemlidir: PID 1 çalışabilmek için bir kök dosya sistemine ihtiyaç duyar.</p></div>
+<div class="manpage src-posix"><div class="ref">7 boot · Hardware</div><p class="orig">After power-on or hard reset, control is given to a program stored in read-only memory (normally PROM);</p><p>Boot, yazılımdan önce donanımla başlar: CPU, ROM'daki sabit bir adresten çalışmaya başlar. Bu kod diski veya ağı okuyup boot loader'ı belleğe getirir — henüz ne çekirdek ne de işletim sistemi vardır.</p></div>
+<div class="manpage src-posix"><div class="ref">7 boot · Kernel</div><p class="orig">Only then does the kernel create the initial user-space process, which is given the number 1 as its PID (process ID).</p><p>Çekirdek, root filesystem'i <code>/</code>'a mount ettikten <em>sonra</em> ilk user space sürecini yaratır ve ona PID 1 verir. Bu sıralama önemlidir: PID 1 çalışabilmek için bir kök dosya sistemine ihtiyaç duyar. Aynı zincir diğer işletim sistemlerinde de vardır; karşılaştırma için [[macos-kernel-boot]] ve [[android-boot]].</p></div>
 
-<h3>2. initramfs: tavuk-yumurta problemi</h3>
+<h3>2. UEFI vs legacy BIOS: iki ayrı dünya</h3>
+<p>İlk halkanın iki büyük türü var ve aralarındaki fark tüm açılış tasarımını belirler:</p>
+<div class="deflist">
+<div><dt>Legacy BIOS</dt><dd>Firmware, diskin ilk 512 baytındaki <strong>MBR</strong>'yi (Master Boot Record) belleğe (0x7C00) yükleyip çalıştırır. Bu 446 baytlık minik kod, ikinci aşama önyükleyiciyi (ör. GRUB'un <code>core.img</code>'i) zincirleme yükler (chainloading). Firmware dosya sistemi bilmez; sadece ham sektörleri okur.</dd></div>
+<div><dt>UEFI</dt><dd>Firmware bir <strong>FAT</strong> dosya sistemini (ESP) okuyabilir ve içindeki <code>.efi</code> uzantılı bir <strong>PE/COFF</strong> yürütülebilirini doğrudan bir uygulama gibi çalıştırır. MBR'deki ham makine koduna ihtiyaç yoktur; önyükleyici artık bir dosyadır. Modern x86-64 sistemlerin varsayılanı budur.</dd></div>
+</div>
+<p>UEFI'nin iç akışı, <strong>Platform Initialization (PI)</strong> spesifikasyonunun tanımladığı fazlardan geçer. Firmware kodu kendini şu aşamalarda açar; en sonunda bir OS önyükleyicisini seçip çalıştıran faz <strong>BDS</strong>'tir:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">faz 1</span><span class="nm">SEC</span></div>
+  <div class="bitcell"><span class="r">faz 2</span><span class="nm">PEI</span></div>
+  <div class="bitcell wide"><span class="r">faz 3</span><span class="nm">DXE (sürücüler)</span></div>
+  <div class="bitcell k"><span class="r">faz 4</span><span class="nm">BDS (boot seçimi)</span></div>
+  <div class="bitcell"><span class="r">faz 5</span><span class="nm">TSL → RT</span></div>
+  <span class="legend">SEC=Security, PEI=Pre-EFI Init, DXE=Driver Execution Environment, BDS=Boot Device Selection. Çekirdeği çalıştıran OS önyükleyicisi BDS fazında, NVRAM'daki boot sırasına göre yüklenir.</span>
+</div>
+<div class="manpage src-spec"><div class="ref">UEFI / PI Specification · Boot Phases</div><p>PI spesifikasyonu platformun açılışını SEC → PEI → DXE → BDS fazlarına böler: SEC ilk güven kökünü (root of trust) kurar, PEI asıl belleği (DRAM) ayağa kaldırır, DXE sürücüleri ve boot servislerini yükler, BDS ise boot aygıtlarını sıralayıp bir UEFI uygulamasını (OS loader) çalıştırır. Ayrıntılar uefi.org'daki UEFI ve PI spesifikasyonlarındadır.</p></div>
+
+<h3>3. ESP, EFI boot manager ve efibootmgr</h3>
+<p>UEFI firmware'inin önyükleyicileri aradığı yer <strong>ESP</strong>'dir (EFI System Partition): GPT disk üzerinde özel tipte, FAT32 biçimli bir bölüm, Linux'ta genelde <code>/boot/efi</code>'ye mount edilir. Önyükleyiciler orada <code>EFI/&lt;satıcı&gt;/*.efi</code> altında durur — örn. <code>EFI/ubuntu/shimx64.efi</code>, <code>EFI/BOOT/BOOTX64.EFI</code> (yedek/fallback yol).</p>
+<p>Firmware hangi <code>.efi</code> dosyasını çalıştıracağını diskten değil, kalıcı <strong>NVRAM</strong>'daki EFI değişkenlerinden öğrenir: her açılış girdisi bir <code>Boot####</code> değişkeninde (bir etiket + ESP içindeki dosya yolu) saklanır, <code>BootOrder</code> değişkeni de bunların denenme sırasını verir. <code>BootCurrent</code> o anki açılışın hangi girdiyle yapıldığını söyler. Linux'ta bu değişkenleri okuyup değiştiren araç <code>efibootmgr</code>'dir; <code>efivarfs</code> (<code>/sys/firmware/efi/efivars</code>) üzerinden çekirdeğe konuşur. Bu yüzden <code>efibootmgr</code> yalnızca UEFI ile açılmış sistemlerde anlamlıdır — legacy BIOS'ta NVRAM boot değişkeni kavramı yoktur.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org · efivarfs</div><p>Çekirdek EFI değişkenlerini <code>efivarfs</code> dosya sistemiyle (<code>/sys/firmware/efi/efivars</code>) kullanıcı alanına açar; her değişken bir dosyadır. <code>efibootmgr</code> gibi araçlar <code>BootOrder</code> ve <code>Boot####</code> girdilerini bu arayüzle okuyup yazar. <code>/sys/firmware/efi</code> dizininin varlığı sistemin UEFI ile mi yoksa BIOS ile mi açıldığının en basit göstergesidir.</p></div>
+
+<h3>4. Önyükleyici: GRUB2 ya da EFI stub, ve vmlinuz'un anatomisi</h3>
+<p>UEFI dünyasında iki farklı yol var. Birincisi klasik: firmware <strong>GRUB2</strong>'yi (ya da öncesinde <code>shim</code>'i) bir EFI uygulaması olarak çalıştırır; GRUB menüyü gösterir, <code>vmlinuz</code> ve <code>initramfs</code>'i belleğe okur, kernel command line'ı hazırlar. İkincisi daha sade: Linux çekirdeğinin kendisi bir <strong>EFI stub</strong> ile derlenmiştir (CONFIG_EFI_STUB), yani <code>vmlinuz</code> aynı zamanda geçerli bir PE/COFF EFI uygulamasıdır. O zaman firmware ayrı bir önyükleyici olmadan çekirdeği doğrudan çalıştırabilir — <code>systemd-boot</code> ve bazı kurulumlar bunu kullanır.</p>
+<p><code>vmlinuz</code> "çekirdek" değil, <strong>sıkıştırılmış</strong> çekirdektir (x86'da <strong>bzImage</strong> biçimi). Yapısı iç içe geçmiş katmanlardan oluşur:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">bölüm 1</span><span class="nm">setup (real-mode) + PE/COFF başlık</span></div>
+  <div class="bitcell"><span class="r">bölüm 2</span><span class="nm">decompressor stub</span></div>
+  <div class="bitcell wide k"><span class="r">bölüm 3</span><span class="nm">sıkıştırılmış vmlinux (gzip/zstd)</span></div>
+  <span class="legend">bzImage = sıkıştırılmış çekirdek. Baştaki setup başlığı boot protokolünü taşır; EFI stub için aynı başlığın üstüne bir PE/COFF başlık bindirilir. Firmware/GRUB en baştaki koda atlar; stub asıl çekirdeği (vmlinux) belleğe açar.</span>
+</div>
+<p>Önyükleyici kontrolü bzImage'ın başına verdiğinde çalışan ilk şey küçük bir gerçek-mod (real-mode) setup koduyla decompression stub'dır: bu stub, asıl çekirdeği (<code>vmlinux</code>) belleğe açar ve ona atlar. "z" harfi buradan gelir — <code>vmlinuz</code> = sıkıştırılmış <code>vmlinux</code>.</p>
+<div class="manpage src-code"><div class="ref">arch/x86/boot/compressed · extract_kernel()</div><p>Sıkıştırılmış çekirdeği açan C fonksiyonu <code>extract_kernel()</code>'dir: piggy (asıl vmlinux) yükünü hedefe açar, relocation'ları uygular ve açılmış çekirdeğin giriş noktasına döner. EFI üzerinden gelindiğinde giriş <code>drivers/firmware/efi/libstub/</code> içindeki <code>efi_stub_entry</code> yoludur; buradan da aynı açma ve çekirdeğe atlama gerçekleşir.</p></div>
+
+<h3>5. Çekirdek C tarafına geçer: start_kernel ve rest_init</h3>
+<p>Decompression bittikten ve mimariye özel erken assembly kodu çalıştıktan sonra çekirdeğin ilk C fonksiyonu <code>start_kernel()</code>'dir (<code>init/main.c</code>). Burada memory management, scheduler, interrupt altyapısı, zaman ve konsol kurulur. En sonunda <code>start_kernel()</code>, <code>rest_init()</code>'i çağırır.</p>
+<p><code>rest_init()</code> iki çekirdek iş parçacığı (kernel thread) oluşturur: <code>kernel_init</code> (ileride PID 1 olacak user space init'e dönüşecek olan) ve <code>kthreadd</code> (PID 2, tüm kernel thread'lerin atası). Ardından <code>kernel_init</code>, <code>kernel_init_freeable()</code> ile sürücüleri ve (initramfs yoksa) kök aygıtı hazırlar, <code>free_initmem</code> ile açılışa özel belleği geri verir ve ilk kullanıcı programını <code>execve</code> eder. Bu <code>execve</code> başarılı olduğu an, çekirdek thread'i artık PID 1 olan kullanıcı sürecine dönüşmüştür.</p>
+
+<h3>6. initramfs: tavuk-yumurta problemi</h3>
 <p>Gerçek kök dosya sistemi şifreli bir LVM/RAID birimin üzerinde olabilir. Ama o birimi açacak sürücü ve araçlar da kök dosya sistemindedir — yani çekirdeğin diski okuyabilmek için zaten diski okumuş olması gerekir. Bu döngüyü <strong>initramfs</strong> kırar.</p>
-<p>initramfs, boot loader'ın çekirdekle birlikte belleğe yüklediği, sıkıştırılmış bir <code>cpio</code> arşividir. Çekirdek onu bellekte geçici bir root filesystem (tmpfs) olarak açar ve içindeki <code>/init</code>'i çalıştırır. Bu erken user space'in görevi: gerçek diski görünür kılacak kernel module'leri yüklemek, şifreli/LVM birimi açmak, ardından gerçek kökü mount edip <code>pivot_root</code> (veya <code>switch_root</code>) ile köke taşınmak. Bu noktada initramfs'in tuttuğu bellek geri verilir.</p>
+<p>initramfs, boot loader'ın çekirdekle birlikte belleğe yüklediği, sıkıştırılmış bir <code>cpio</code> arşividir. Çekirdek onu bellekte geçici bir root filesystem (tmpfs/rootfs) olarak açar ve içindeki <code>/init</code>'i çalıştırır. Bu erken user space'in görevi: gerçek diski görünür kılacak kernel module'leri yüklemek, şifreli/LVM birimi açmak, ardından gerçek kökü mount edip <code>pivot_root</code> (veya <code>switch_root</code>) ile köke taşınmak. Bu noktada initramfs'in tuttuğu bellek geri verilir.</p>
+<div class="manpage src-code"><div class="ref">init/initramfs.c · unpack_to_rootfs()</div><p>Çekirdek, gömülü/boot loader'dan gelen cpio arşivini <code>unpack_to_rootfs()</code> ile açar ve dosyaları başlangıç rootfs'ine (ramfs) yazar. Eğer arşivde bir <code>/init</code> varsa, <code>ramdisk_execute_command</code> değişkeni <code>"/init"</code> olur ve çekirdek diskten kök aramak yerine bu programı PID 1 olarak çalıştırır. Yoksa klasik <code>root=</code> aygıtı mount etme yoluna düşer.</p></div>
 
-<h3>3. Kernel command line: çekirdeğe ve init'e ayar geçirmek</h3>
+<h3>7. Gerçek köke geçiş: root= ve pivot_root</h3>
+<p>initramfs'teki <code>/init</code> gerçek kök aygıtını (çoğu zaman bir ext4 ya da başka dosya sistemi) mount eder; hangi aygıt olduğunu kernel command line'daki <code>root=</code> söyler. Mount gerçekleştikten sonra <code>pivot_root</code>/<code>switch_root</code> kökü oraya taşır, eski rootfs'i söker ve asıl sistemin <code>/sbin/init</code>'ini çalıştırır. Dosya sisteminin kendisinin nasıl mount edildiği ve inode'ların nasıl okunduğu [[linux-ext4]] modülünün konusudur.</p>
+<p>initramfs hiç kullanılmayan (gömülü/özel) kurulumlarda ise bu işi çekirdek doğrudan yapar: <code>prepare_namespace()</code> (<code>init/do_mounts.c</code>) <code>root=</code> ile verilen aygıtı mount edip <code>/</code> yapar. Her iki durumda da amaç aynıdır: <code>execve</code>'den önce elde çalışan bir kök dosya sistemi olmalıdır.</p>
+<div class="manpage src-posix"><div class="ref">7 bootparam · root=</div><p class="orig">This argument tells the kernel what device is to be used as the root filesystem while booting.</p><p><code>root=</code> çekirdeğe kök dosya sistemini hangi aygıttan mount edeceğini söyler: <code>root=/dev/sda2</code> gibi bir yol ya da aygıt yeniden adlandırmalarına dayanıklı <code>root=UUID=...</code> biçiminde. Yanlış/okunamaz bir <code>root=</code>, "VFS: Unable to mount root fs" paniğiyle sonuçlanır.</p></div>
+
+<h3>8. Kernel command line: çekirdeğe ve init'e ayar geçirmek</h3>
 <p>Boot loader çekirdeğe tek bir metin satırı geçirir: kernel command line. Bu satır hem çekirdeği ayarlar hem de çekirdeğin tanımadığı parçaları init'e ve ortama (environment) devreder. Çalışan bir sistemde onu <code>/proc/cmdline</code>'dan okuyabilirsin.</p>
-<div class="manpage"><div class="ref">7 bootparam · DESCRIPTION</div><p class="orig">The Linux kernel accepts certain 'command-line options' or 'boot time parameters' at the moment it is started.</p><p>Komut satırı, açılış anında davranışı belirler: hangi kök aygıt (<code>root=</code>), kök salt okunur mu (<code>ro</code>), log seviyesi, sürücü parametreleri… Derlenmiş çekirdeği değiştirmeden sistemi ayarlamanın yoludur.</p></div>
-<div class="manpage"><div class="ref">7 bootparam · init=</div><p class="orig">This sets the initial command to be executed by the kernel. ... then interpreted as an environment variable to be set.</p><p>Çözümleme sırası şöyledir: çekirdek bir argümanı tanırsa kendi ayarına uygular; <code>foo=bar</code> biçiminde tanımadıklarını bir environment variable olarak ayarlar; geri kalan her şeyi PID 1'e argüman olarak geçirir. <code>init=/bin/sh</code> vererek kurtarma kabuğu açmak bu mekanizmanın ünlü kullanımıdır.</p></div>
+<div class="manpage src-posix"><div class="ref">7 bootparam · DESCRIPTION</div><p class="orig">The Linux kernel accepts certain 'command-line options' or 'boot time parameters' at the moment it is started.</p><p>Komut satırı, açılış anında davranışı belirler: hangi kök aygıt (<code>root=</code>), kök salt okunur mu (<code>ro</code>), log seviyesi, sürücü parametreleri… Derlenmiş çekirdeği değiştirmeden sistemi ayarlamanın yoludur. Çözümleme sırası şöyledir: çekirdek bir argümanı tanırsa kendi ayarına uygular; <code>foo=bar</code> biçiminde tanımadıklarını bir environment variable yapar; geri kalan her şeyi PID 1'e argüman olarak geçirir.</p></div>
 <div class="deflist">
 <div><dt>root=</dt><dd>Gerçek kök dosya sisteminin bulunduğu aygıt (örn. <code>root=/dev/sda2</code> veya <code>root=UUID=...</code>).</dd></div>
-<div><dt>ro / rw</dt><dd>Kök başta read-only mount edilir (fsck güvenliği için), sonra read-write'a geçirilir.</dd></div>
-<div><dt>init=</dt><dd>PID 1 olarak çalıştırılacak programı değiştirir; kurtarma için <code>init=/bin/sh</code>.</dd></div>
+<div><dt>ro / rw</dt><dd>Kök başta read-only mount edilir (fsck güvenliği için), sonra read-write'a geçirilir. <code>bootparam(7)</code>: <span class="mono">"The 'ro' option tells the kernel to mount the root filesystem as 'read-only'"</span>.</dd></div>
+<div><dt>init=</dt><dd>PID 1 olarak çalıştırılacak programı değiştirir. <code>bootparam(7)</code>'ye göre bu parametre "sets the initial command to be executed by the kernel"; bulunamazsa çekirdek sırayla <code>/sbin/init</code>, <code>/etc/init</code>, <code>/bin/init</code>, <code>/bin/sh</code> dener ve hepsi başarısızsa panik verir. Kurtarma için <code>init=/bin/sh</code> ünlü kullanımdır.</dd></div>
 <div><dt>quiet / loglevel=</dt><dd>Açılışta çekirdek log çıktısının ayrıntı düzeyini ayarlar.</dd></div>
 </div>
 
-<h3>4. start_kernel'den init'e: çekirdek ilk süreci nasıl bulur</h3>
-<p>Mimariye özel erken assembly kodundan sonra çekirdeğin ilk C fonksiyonu <code>start_kernel()</code>'dir. Alt sistemleri (memory management, scheduler, interrupts) kurduktan sonra <code>kernel_init</code> yoluna girer ve <code>run_init_process()</code> ile ilk user space programını <code>execve</code> eder. Çekirdek init'i sırayla arar: önce command line'daki <code>init=</code>, yoksa <code>/sbin/init</code>, <code>/etc/init</code>, <code>/bin/init</code>, <code>/bin/sh</code>. Hiçbiri bulunamazsa ünlü <em>"No working init found"</em> kernel panic'i oluşur — çünkü PID 1 olmadan sistem anlamsızdır.</p>
+<h3>9. PID 1 olarak systemd: unit, target ve paralel başlatma</h3>
+<p>Çoğu modern dağıtımda <code>/sbin/init</code> aslında systemd'ye bir symlink'tir. Eski SysV init servisleri sıralı ve script'lerle başlatırken, systemd servisleri <strong>unit</strong> dosyalarıyla tanımlar ve bağımlılık grafiğine göre <strong>paralel</strong> başlatır; bir servis gerçekten gerekene kadar ertelenebilir (socket/D-Bus activation). Hedef durumlar <strong>target</strong> olarak ifade edilir (örn. <code>multi-user.target</code>, <code>graphical.target</code>). Açılışın varmak istediği son hedef <code>default.target</code>'tır; genellikle bu ikisinden birine symlink'tir ve <code>systemctl get-default</code> ile görülür.</p>
+<div class="manpage src-docs"><div class="ref">systemd · bootup(7)</div><p>systemd, PID 1 olarak kernel'in başlattığı ilk süreçtir; <code>initrd</code> aşamasından <code>basic.target</code> ve nihai <code>default.target</code>'a kadar olan başlatma sırasını bağımlılıklarla yönetir. Aşamaları ve süreleri <code>systemd-analyze</code> ve <code>systemd-analyze blame</code> ile ölçebilirsin. Ayrıntı: freedesktop.org systemd <code>bootup(7)</code> belgesi.</p></div>
+<p>systemd açılışı ölçülebilir kılar: <code>systemd-analyze</code> toplam süreyi firmware/loader/kernel/userspace olarak ayırır (firmware ve loader süreleri yalnızca UEFI bunları bildirdiğinde görünür); <code>systemd-analyze blame</code> ise en yavaş servisleri sıralar. Bu, "neden açılış 20 saniye sürüyor" sorusunun somut cevabıdır.</p>
 
-<h3>5. PID 1 olarak systemd: paralel başlatma</h3>
-<p>Çoğu modern dağıtımda <code>/sbin/init</code> aslında systemd'ye bir symlink'tir. Eski SysV init servisleri sıralı ve script'lerle başlatırken, systemd servisleri <strong>unit</strong> dosyalarıyla tanımlar ve bağımlılık grafiğine göre <strong>paralel</strong> başlatır; bir servis gerçekten gerekene kadar ertelenebilir (socket/D-Bus activation). Hedef durumlar <strong>target</strong> olarak ifade edilir (örn. <code>multi-user.target</code>, <code>graphical.target</code>).</p>
-<div class="manpage src-docs"><div class="ref">systemd · bootup(7)</div><p>systemd, PID 1 olarak kernel'in başlattığı ilk süreçtir; <code>initrd</code> aşamasından <code>basic.target</code> ve nihai hedefe kadar olan başlatma sırasını bağımlılıklarla yönetir. Aşamaları ve süreleri <code>systemd-analyze</code> ve <code>systemd-analyze blame</code> ile ölçebilirsin. Ayrıntı: freedesktop.org systemd <code>bootup(7)</code> belgesi.</p></div>`
+<h3>10. Secure Boot: zincirin güvenini imzayla bağlamak</h3>
+<p>Boot bir <em>güven</em> zinciri olduğu için, her halkanın bir sonrakini çalıştırmadan önce doğrulaması gerekir — yoksa diske sızan bir saldırgan önyükleyiciyi ya da çekirdeği değiştirip (bootkit) tüm sistemi ele geçirebilir. <strong>Secure Boot</strong> bunu imzayla kurar: UEFI firmware, yalnızca güvenilir bir anahtarla imzalanmış EFI uygulamalarını çalıştırır.</p>
+<p>Linux'ta tipik zincir şudur: firmware, Microsoft'un 3rd-party UEFI CA'sıyla imzalı küçük bir ön-yükleyici olan <strong>shim</strong>'i doğrular; shim de dağıtımın anahtarıyla imzalı GRUB'u (ya da doğrudan çekirdeği) doğrular; GRUB/çekirdek de imzalı modülleri doğrular. Kullanıcının kendi derlediği çekirdeği imzalayabilmesi için <strong>MOK</strong> (Machine Owner Key) vardır: <code>mokutil</code> ile kaydedilen, firmware'in de güvendiği kişisel bir anahtar. Böylece güven kökü firmware'de kalırken kullanıcı zincire kendi halkasını ekleyebilir.</p>
+<p>Bu bir savunma mekanizmasıdır; aynı "boot zincirinin güvenini kırma" fikri saldırgan tarafında da incelenir — kavramsal olarak [[offensive-jailbreak]] ve platform karşılaştırması için [[macos-secureboot]]. Mobil tarafta doğrulanmış açılışın (verified boot) nasıl kurulduğu için [[android-boot]]. Bir sonraki adımda ise bu tek PID 1'in izole dünyalar ([[linux-namespaces]]) kurması gelir.</p>`
   },
   underHood: {
-    html: '<p class="prose">Çekirdeğin ilk C fonksiyonu <code>start_kernel()</code>\'dir; alt sistemleri kurduktan sonra ilk kullanıcı sürecini çalıştıran yola iner. Fonksiyonlar Elixir\'deki kaynak tanımına gider.</p>' +
-      '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">firmware → GRUB</span><span class="where">donanım / disk</span><p>POST, önyükleyiciyi belleğe alır; GRUB çekirdeği + initramfs\'i yükleyip çekirdeğe atlar.</p></div></li>' +
-      '<li class="boundary"><div>önyükleyici → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/start_kernel" target="_blank" rel="noopener">start_kernel()</a><span class="where">init/main.c</span><p>Bellek, zamanlayıcı, kesmeler, temel sürücüler kurulur. Açılışın C tarafının başlangıcı.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/rest_init" target="_blank" rel="noopener">rest_init() → kernel_init</a><span class="where">init/main.c</span><p>İlk çekirdek iş parçacığını (kernel thread) ve ardından ilk kullanıcı sürecini oluşturacak yolu başlatır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/run_init_process" target="_blank" rel="noopener">kernel_init → run_init_process()</a><span class="where">init/main.c</span><p>initramfs\'teki <code>/init</code> ya da diskteki <code>/sbin/init</code> çalıştırılır. Buradan sonrası tamamen kullanıcı alanı (user space).</p></div></li>' +
-      '</ol>' +
-      '<p class="prose" style="margin-top:14px">Çekirdek, <code>run_init_process</code> başarısız olursa sırayla birkaç yol dener (<code>/sbin/init</code>, <code>/etc/init</code>, <code>/bin/sh</code>); hiçbiri bulunamazsa ünlü <em>"No working init found"</em> paniğini (kernel panic) verir.</p>'
+    html: `<p class="prose">Çekirdeğin ilk C fonksiyonu <code>start_kernel()</code>'dir; alt sistemleri kurduktan sonra ilk kullanıcı sürecini çalıştıran yola iner. Aşağıdaki zincir, decompression'dan <code>execve</code>'ye kadar gerçek kod yolunu izler; fonksiyon adları Elixir'deki kaynak tanımına gider.</p>
+<ol class="chain">
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">firmware → GRUB / EFI stub</span><span class="where">donanım / ESP</span><p>UEFI, NVRAM'daki BootOrder'a göre ESP'den bir <code>.efi</code> uygulaması (shim/GRUB) ya da EFI stub'lı çekirdeği yükler; <code>vmlinuz</code> + <code>initramfs</code> belleğe gelir.</p></div></li>
+<li class="boundary"><div>önyükleyici → çekirdek görüntüsü</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/extract_kernel" target="_blank" rel="noopener">extract_kernel()</a><span class="where">arch/x86/boot/compressed/misc.c</span><p>Sıkıştırılmış bzImage içindeki asıl çekirdeği (vmlinux) belleğe açar, relocation uygular ve açılmış çekirdeğin giriş noktasına döner.</p></div></li>
+<li class="boundary"><div>decompression → çekirdek C tarafı</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/start_kernel" target="_blank" rel="noopener">start_kernel()</a><span class="where">init/main.c</span><p>Bellek, zamanlayıcı, kesmeler, zaman ve temel sürücüler kurulur. Açılışın C tarafının başlangıcı; en sonunda <code>rest_init()</code>'i çağırır.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/rest_init" target="_blank" rel="noopener">rest_init()</a><span class="where">init/main.c</span><p>İki kernel thread doğurur: <code>kernel_init</code> (ileride PID 1'e dönüşecek) ve <code>kthreadd</code> (PID 2). Kendisi idle (PID 0) olur.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/kernel_init_freeable" target="_blank" rel="noopener">kernel_init_freeable()</a><span class="where">init/main.c</span><p>Sürücüleri başlatır (<code>do_basic_setup</code>), initramfs varsa <code>/init</code>'i (<code>ramdisk_execute_command</code>) hedefler; yoksa <a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/prepare_namespace" target="_blank" rel="noopener">prepare_namespace()</a> ile <code>root=</code> aygıtını mount eder.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/run_init_process" target="_blank" rel="noopener">kernel_init → run_init_process()</a><span class="where">init/main.c</span><p>initramfs'teki <code>/init</code> ya da diskteki <code>/sbin/init</code> <code>execve</code> edilir. <code>execve</code> başarılı olunca bu çekirdek thread'i artık PID 1 kullanıcı sürecidir; buradan sonrası tamamen user space.</p></div></li>
+</ol>
+<p class="prose" style="margin-top:14px">Çekirdek, <code>run_init_process</code> başarısız olursa sırayla birkaç yol dener (<code>/sbin/init</code>, <code>/etc/init</code>, <code>/bin/init</code>, <code>/bin/sh</code>); hiçbiri bulunamazsa ünlü <em>"No working init found"</em> paniğini (kernel panic) verir — çünkü PID 1 olmadan sistem anlamsızdır.</p>`
   },
   tryIt: {
     items: [
-      { h3: '1. Çekirdeğe verilen komut satırını gör', p: 'Önyükleyicinin çekirdeğe geçirdiği parametreler burada durur; açılışta neyin nasıl ayarlandığını anlatır.',
-        shells: [{ label: 'terminal (gerçek çıktı)', copy: 'cat /proc/cmdline', pre: '<span class="c">$</span> cat /proc/cmdline\nconsole=ttyS0 reboot=k panic=1 ... rdinit=/process_api' }] },
-      { h3: '2. PID 1 kim?', p: 'İlk sürecin adını ve açılışın çekirdek günlüğündeki (dmesg) ilk satırlarını gör. Çoğu masaüstü/sunucuda PID 1 systemd\'dir.',
-        shells: [{ label: 'terminal (gerçek çıktı)', copy: 'ps -p 1 -o pid,comm= ; uname -r ; ls -l /sbin/init', pre: '<span class="c">$</span> ps -p 1 -o pid,comm=\n    1 process_api      <span class="c"># bu mikroVM; normal sistemde: systemd</span>\n<span class="c">$</span> uname -r\n6.18.44-fc-v139\n<span class="c">$</span> ls -l /sbin/init\n/sbin/init -> ../lib/systemd/systemd   <span class="c"># init aslında systemd</span>' }] },
-      { h3: '3. Açılış süresini çöz (systemd\'li sistemde)', p: 'systemd ile açılan bir sistemde her aşamanın ne kadar sürdüğünü görebilir, en yavaş servisleri bulabilirsin.',
-        shells: [{ label: 'terminal (temsilî)', copy: 'systemd-analyze ; systemd-analyze blame | head', pre: '<span class="c">$</span> systemd-analyze\nStartup finished in 2.1s (kernel) + 4.6s (userspace) = 6.7s\n<span class="c">$</span> systemd-analyze blame | head -3\n2.310s NetworkManager-wait-online.service\n0.820s docker.service\n0.410s snapd.service' }] }
+      { h3: '1. Çekirdeğe verilen komut satırını gör', p: 'Önyükleyicinin çekirdeğe geçirdiği parametreler burada durur; açılışta neyin nasıl ayarlandığını (kök aygıt, ro/rw, log seviyesi) anlatır.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/cmdline', pre: '<span class="c">$</span> cat /proc/cmdline\nBOOT_IMAGE=/vmlinuz-6.8.0-45-generic <span class="y">root=UUID=4e1f...-2c</span> <span class="g">ro quiet splash</span>' }] },
+      { h3: '2. /boot ve ESP içinde ne var?', p: 'Çekirdek görüntüsü (vmlinuz), initramfs ve (UEFI ise) ESP\'deki EFI uygulamaları burada. ESP yoksa sistem büyük olasılıkla legacy BIOS ile açılmıştır.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ls -1 /boot ; echo --- ; ls /boot/efi/EFI 2>/dev/null || echo "ESP yok (muhtemelen BIOS)"', pre: '<span class="c">$</span> ls -1 /boot\nconfig-6.8.0-45-generic\n<span class="y">initrd.img-6.8.0-45-generic</span>\nSystem.map-6.8.0-45-generic\n<span class="y">vmlinuz-6.8.0-45-generic</span>\ngrub\n<span class="c">$</span> ls /boot/efi/EFI        <span class="c"># UEFI sistemde ESP</span>\n<span class="g">BOOT  ubuntu</span>' }] },
+      { h3: '3. UEFI açılış girdilerini listele (yalnızca UEFI)', p: 'Firmware\'in NVRAM\'ında saklı Boot#### girdilerini ve denenme sırasını (BootOrder) gösterir. Legacy BIOS\'ta bu komut çalışmaz; "EFI variables are not supported" der.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'efibootmgr', pre: '<span class="c">$</span> efibootmgr          <span class="c"># UEFI-only; sudo gerekebilir</span>\nBootCurrent: 0001\nTimeout: 1 seconds\n<span class="y">BootOrder: 0001,0000</span>\nBoot0000* Windows Boot Manager\n<span class="g">Boot0001* ubuntu</span>' }] },
+      { h3: '4. PID 1 kim, varsayılan hedef ne?', p: 'İlk sürecin adını ve systemd\'nin varmak istediği son hedefi gör. Çoğu masaüstü/sunucuda PID 1 systemd, hedef graphical.target ya da multi-user.target olur.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ps -p 1 -o pid,comm= ; ls -l /sbin/init ; systemctl get-default', pre: '<span class="c">$</span> ps -p 1 -o pid,comm=\n    1 systemd\n<span class="c">$</span> ls -l /sbin/init\n/sbin/init -> <span class="g">/lib/systemd/systemd</span>   <span class="c"># init aslında systemd</span>\n<span class="c">$</span> systemctl get-default\n<span class="y">graphical.target</span>' }] },
+      { h3: '5. Açılış süresini çöz', p: 'systemd ile açılan bir sistemde her aşamanın ne kadar sürdüğünü görebilir, en yavaş servisleri bulabilirsin. firmware/loader satırları yalnızca UEFI bu süreleri bildirdiğinde çıkar.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'systemd-analyze ; systemd-analyze blame | head -3', pre: '<span class="c">$</span> systemd-analyze\nStartup finished in 2.9s (firmware) + 1.8s (loader) + 2.3s (kernel) + 4.6s (userspace) = 11.6s\n<span class="c">$</span> systemd-analyze blame | head -3\n<span class="y">2.310s</span> NetworkManager-wait-online.service\n0.820s docker.service\n0.410s snapd.service' }] },
+      { h3: '6. Çekirdeğin açılıştaki ilk sözleri (dmesg)', p: 'Çekirdeğin sürümü ve kendisine geçirilen komut satırı, günlüğün en başında durur. dmesg kısıtlıysa sudo gerekir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'dmesg | head -4', pre: '<span class="c">$</span> dmesg | head -4       <span class="c"># gerekirse: sudo dmesg</span>\n[    0.000000] <span class="y">Linux version 6.8.0-45-generic</span> ...\n[    0.000000] Command line: BOOT_IMAGE=/vmlinuz-6.8.0-45-generic root=UUID=... ro quiet splash\n[    0.000000] KERNEL supported cpus:\n[    0.000000] BIOS-provided physical RAM map:' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'initramfs neden vardır?', opts: ['Çekirdeği hızlandırmak için', 'Gerçek diski okuyacak sürücüler yüklenene kadar geçici kök sağlamak için', 'Ekran kartı için'], answer: 'Gerçek diski okuyacak sürücüler yüklenene kadar geçici kök sağlamak için',
         ok: 'Doğru. Çekirdek gerçek diski (LVM/RAID/şifreli) okuyacak sürücüye henüz sahip olmayabilir; initramfs bellekte geçici bir kök sağlar, sürücüler yüklenince pivot_root ile gerçek köke geçilir.', no: 'İpucu: çekirdek açılışta gerçek diski okuyamayabilir. O boşluğu ne doldurur?' },
-      { q: 'PID 1\'in fork modülündeki süreç ağacıyla ilişkisi nedir?', opts: ['Ağacın kökü, tüm süreçlerin atası', 'Yapraklarından biri', 'Ağaçla ilgisi yok'], answer: 'Ağacın kökü, tüm süreçlerin atası',
-        ok: 'Doğru. PID 1 ilk kullanıcı sürecidir; diğer tüm süreçler doğrudan ya da dolaylı olarak ondan fork edilir. Öksüz kalan süreçleri de PID 1 evlat edinir.', no: 'İpucu: fork modülünde kökte kim vardı?' },
-      { q: 'Çekirdeğin ilk C fonksiyonu olarak kabul edilen hangisidir?', opts: ['main()', 'start_kernel()', 'fork()'], answer: 'start_kernel()',
-        ok: 'Doğru. Mimariye özel erken assembly kodundan sonra start_kernel() çalışır; bellek, zamanlayıcı ve sürücüleri kurup ilk kullanıcı sürecine giden yolu başlatır.', no: 'İpucu: init/main.c içinde, alt sistemleri kuran fonksiyon.' }
+      { q: 'UEFI firmware hangi .efi uygulamasını çalıştıracağını nereden öğrenir?', opts: ['Diskin ilk 446 baytındaki MBR kodundan', 'NVRAM\'daki BootOrder / Boot#### değişkenlerinden', '/etc/fstab dosyasından'], answer: 'NVRAM\'daki BootOrder / Boot#### değişkenlerinden',
+        ok: 'Doğru. UEFI, kalıcı NVRAM\'daki Boot#### girdilerini (etiket + ESP\'deki dosya yolu) ve BootOrder sırasını okur; efibootmgr bunları yönetir. MBR kodu legacy BIOS dünyasına aittir.', no: 'İpucu: UEFI ham sektör değil, kalıcı değişkenler kullanır. efibootmgr neyi düzenler?' },
+      { q: 'vmlinuz tam olarak nedir?', opts: ['Açılmış, çalışmaya hazır çekirdek', 'Sıkıştırılmış çekirdek (bzImage); içinde decompressor stub + sıkıştırılmış vmlinux var', 'initramfs arşivinin başka adı'], answer: 'Sıkıştırılmış çekirdek (bzImage); içinde decompressor stub + sıkıştırılmış vmlinux var',
+        ok: 'Doğru. "z" sıkıştırmayı gösterir: vmlinuz = sıkıştırılmış vmlinux. Önyükleyici baştaki setup/stub koduna atlar, stub asıl çekirdeği belleğe açar (extract_kernel).', no: 'İpucu: isimdeki "z" harfi neyi ima ediyor? Önyükleyici neden önce bir stub çalıştırıyor?' },
+      { q: 'Çekirdeğin ilk C fonksiyonu olarak kabul edilen hangisidir ve sonrasında ne gelir?', opts: ['main(), ardından fork()', 'start_kernel(), ardından rest_init() → kernel_init → PID 1', 'run_init_process(), ardından start_kernel()'], answer: 'start_kernel(), ardından rest_init() → kernel_init → PID 1',
+        ok: 'Doğru. Erken assembly sonrası start_kernel() alt sistemleri kurar, rest_init() kernel_init thread\'ini doğurur, o da run_init_process ile ilk kullanıcı sürecini execve edip PID 1\'e dönüşür.', no: 'İpucu: init/main.c içinde alt sistemleri kuran fonksiyon hangisi? Sonrasında hangi fonksiyon thread doğuruyor?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 14', title: 'Namespace ve cgroup', desc: 'Konteynerlerin temeli: bir süreç kendi izole dünyasını (PID, ağ, mount) ve kaynak sınırlarını nasıl alır?' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man7/boot.7.html', text: 'man 7 boot', note: 'açılış aşamaları' },
+    { href: 'https://man7.org/linux/man-pages/man7/boot.7.html', text: 'man 7 boot', note: 'açılış aşamaları (birincil)' },
+    { href: 'https://man7.org/linux/man-pages/man7/bootparam.7.html', text: 'man 7 bootparam', note: 'kernel command line parametreleri' },
     { href: 'https://man7.org/linux/man-pages/man1/systemd-analyze.1.html', text: 'man systemd-analyze', note: 'açılış süresi analizi' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/Initialization/', text: 'linux-insides: Booting & Initialization', note: 'kaynak gezintisi' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/init/main.c', text: 'init/main.c', note: 'start_kernel, Elixir' }
+    { href: 'https://www.freedesktop.org/software/systemd/man/latest/bootup.html', text: 'systemd bootup(7)', note: 'systemd açılış sırası' },
+    { href: 'https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html', text: 'Kernel docs: initramfs', note: 'rootfs / initramfs mekaniği' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/init/main.c', text: 'init/main.c', note: 'start_kernel, rest_init, kernel_init (Elixir)' },
+    { href: 'https://uefi.org/specifications', text: 'UEFI & PI Specifications', note: 'ESP, boot manager, boot fazları' },
+    { href: 'https://0xax.gitbooks.io/linux-insides/content/Initialization/', text: 'linux-insides: Booting & Initialization', note: 'kaynak gezintisi' }
   ],
   pageTitle: 'Açılış Süreci'
 };

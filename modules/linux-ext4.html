@@ -30,8 +30,18 @@
 .ext-node.root { border-color: var(--track); background: var(--track-soft); }
 .ext-leaf { margin-left: 18px; border-left: 2px solid var(--line); padding-left: 12px; display: grid; gap: 6px; }
 .ext-rec { border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; font-family: var(--f-mono); font-size: 11.5px; background: var(--surface); min-width: 0; overflow-wrap: anywhere; }
+/* on-disk alan şeritleri (inode / extent / superblock düzeni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--warn); background: var(--warn-soft); } .bitcell.sec .nm { color: var(--warn); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -39,8 +49,8 @@ var MODULE = {
   crumbs: 'linux › ext4 › modül 9',
   eyebrow: 'Modül 9 · Linux · Dosya sistemi',
   titleHTML: 'Bir isim veriye nasıl ulaşır? <code>ext4</code> iç yapısı',
-  lede: 'Bir dosyanın adını yazarsın; çekirdek birkaç katman inip diskteki baytlara ulaşır. Bu modülde dizin girdisinden (directory entry) düğüme (inode), oradan uzam ağacına (extent tree) ve veri bloklarına kadar yolu adım adım izleyecek, sonra günlüklemenin (journaling) çökmelere karşı dosya sistemini nasıl koruduğunu göreceksin.',
-  meta: ['~18 dk', 'ön koşul: VFS, inode kavramı', 'bağlam: ext4'],
+  lede: 'Bir dosyanın adını yazarsın; çekirdek birkaç katman inip diskteki baytlara ulaşır. Bu modülde dizin girdisinden (directory entry) düğüme (inode), oradan uzam ağacına (extent tree) ve veri bloklarına kadar yolu adım adım izleyecek, sonra on-disk yerleşimi (block group, superblock, bitmap, group descriptor) alan alan açacak ve günlüklemenin (journaling, jbd2) çökmelere karşı dosya sistemini nasıl koruduğunu göreceğiz — spec seviyesinde struct alanları, çekirdek kaynağı ve kendi makinende çalıştıracağın gerçek <code>dumpe2fs</code>/<code>filefrag</code>/<code>debugfs</code> deneyleriyle.',
+  meta: ['~30 dk', 'ön koşul: VFS, inode kavramı', 'bağlam: ext4', 'derinlik: disk düzeni + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'VFS modülünde bir düğümün (inode) dosyanın üst verisini (metadata) tuttuğunu gördük: boyut, sahip, izinler ve verinin nerede olduğu. ext4, bu düğümü ve veriyi diskte nasıl düzenlediğini belirleyen somut bir dosya sistemidir. Disk, eşit boyutlu <strong>blok gruplarına (block groups)</strong> bölünür; her grup kendi düğüm tablosunu ve veri bloklarını taşır.',
@@ -125,79 +135,123 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: diskte bir dosya nasıl durur?",
-    html: `<p class="lead">ext4, bir dosyanın adından içeriğine ulaşmayı birkaç katmanlı bir yapıyla çözer. Bu bölüm diskteki asıl yerleşimi ayrıntılandırır: block group'lar, inode, extent tree ve journaling. Kaynak: Linux kernel ext4 belgeleri.</p>
+    html: `<p class="lead">Dört aşamalı okuma yolu (isim → inode → extent → blok) hikâyenin iskeleti; asıl ayrıntı diskteki alanların tam düzeninde saklı: superblock'taki feature bayrakları, inode'un 256 baytı, extent kaydının 48-bit fiziksel adresi, HTree'nin gizli hash ağacı, jbd2 commit/checkpoint döngüsü ve sessiz bozulmaya karşı metadata_csum. Bu bölüm o katmanı spec, struct alanları ve çekirdek kaynağı seviyesinde açar. Birincil kaynak: <code>docs.kernel.org/filesystems/ext4</code> ve <code>fs/ext4</code>.</p>
 
-<h3>1. Disk nasıl bölünür: block group'lar</h3>
-<p>Bir ext4 bölümü eşit boyutlu <strong>block group</strong>'lara ayrılır. Her grup hem veriyi hem de o veriyi yöneten metadata'yı bir arada tutar; böylece ilişkili bloklar diskte yakın durur ve seek azalır. Modern ext4'te <code>flex_bg</code> özelliği birkaç grubun metadata'sını tek yerde toplayarak bunu iyileştirir.</p>
+<h3>1. Diskin anatomisi: block group, superblock, group descriptor</h3>
+<p>Bir ext4 bölümü önce eşit boyutlu <strong>block group</strong>'lara bölünür. Blok boyutu superblock'taki <code>s_log_block_size</code>'dan türetilir: boyut = 2^(10 + s_log_block_size), yani tipik 4 KiB için bu alan 2'dir. Her grup, metadata'sını (bitmap'ler, inode table) ve veri bloklarını bir arada tutar; böylece bir dosyanın inode'u ile verisi diskte yakın durur ve kafa hareketi (seek) azalır.</p>
+<p>Grup boyutunun "doğal" sınırı tek bir block bitmap'tir: 4 KiB'lik bir blok 4096×8 = 32768 biti tutar, bu yüzden varsayılan <code>s_blocks_per_group</code> = 8 × blok_boyutu = 32768 bloktur (4 KiB blokla grup başına 128 MiB). Diskteki sabit yerleşim şöyledir:</p>
 <div class="deflist">
-<div><dt>superblock</dt><dd>Dosya sisteminin genel bilgisi: toplam inode/block sayısı, block boyutu, feature flag'ler. Grup 0'da asıl kopya, bazı gruplarda yedekleri bulunur.</dd></div>
-<div><dt>group descriptor</dt><dd>Her grubun bitmap ve inode table'ının yerini gösteren tablo.</dd></div>
-<div><dt>block bitmap</dt><dd>Gruptaki her data block'un boş mu dolu mu olduğunu tutan 1 bit/block harita.</dd></div>
-<div><dt>inode bitmap</dt><dd>Gruptaki inode slot'larının boş/dolu haritası.</dd></div>
-<div><dt>inode table</dt><dd>Gruba ait inode'ların asıl dizisi; her inode sabit boyutludur (genelde 256 bayt).</dd></div>
-<div><dt>data blocks</dt><dd>Dosyaların gerçek içeriğinin durduğu bloklar.</dd></div>
+<div><dt>superblock</dt><dd>Dosya sisteminin genel bilgisi: toplam inode/blok sayısı, blok boyutu, inode boyutu, feature bayrakları. İmzası <code>s_magic = 0xEF53</code>'tür (offset 0x38). Asıl kopya grup 0'dadır; <code>sparse_super</code> ile yalnızca belirli gruplarda (1, 3, 5, 7 ve bunların kuvvetleri) yedekleri tutulur.</dd></div>
+<div><dt>group descriptor table</dt><dd><code>struct ext4_group_desc</code> dizisi: her grubun block bitmap, inode bitmap ve inode table'ının nerede olduğunu (<code>bg_block_bitmap_lo</code>, <code>bg_inode_bitmap_lo</code>, <code>bg_inode_table_lo</code>) ve boş sayaçlarını tutar. Bitmap ve inode table "yüzebilir"; yalnızca superblock ve descriptor table'ın yeri sabittir. Descriptor varsayılan 32 bayt; <code>64bit</code> özelliği açıksa 64 bayta çıkar (<code>_hi</code> alanları + <code>s_desc_size</code>).</dd></div>
+<div><dt>reserved GDT blocks</dt><dd><code>resize_inode</code> özelliği, dosya sistemi büyüdüğünde descriptor table'ın yanında büyüyebilmesi için önceden blok ayırır (<code>s_reserved_gdt_blocks</code>). Online <code>resize2fs</code>'in sırrı budur.</dd></div>
+<div><dt>flex_bg</dt><dd>Birkaç ardışık grubu bir "flex group"a toplar ve hepsinin bitmap + inode table'larını flex group'un ilk grubunda bitişik bir alanda biriktirir. Böylece metadata bir arada, veri için uzun bitişik koşular kalır — büyük dosyalar daha az parçalanır.</dd></div>
 </div>
+<div class="manpage src-docs"><div class="ref">ext4 · Layout / Super Block</div><p>Çekirdek belgesi feature bayraklarını değer değer verir: <code>INCOMPAT_EXTENTS=0x40</code>, <code>INCOMPAT_64BIT=0x80</code>, <code>INCOMPAT_FLEX_BG=0x200</code>, <code>COMPAT_DIR_INDEX=0x20</code>, <code>RO_COMPAT_HUGE_FILE=0x8</code>, <code>RO_COMPAT_METADATA_CSUM=0x400</code>. "incompat" bir bayrağı tanımayan çekirdek bağlamayı reddeder; "ro_compat" tanınmazsa yalnızca salt-okunur bağlanır; "compat" tanınmasa da yazılabilir.</p></div>
 
-<h3>2. inode: dosyanın kimliği</h3>
-<p>Bir <strong>inode</strong>, dosyanın adını DEĞİL geri kalan her şeyini tutar: izinler, sahiplik, boyut, timestamp'ler ve verinin nerede olduğu. Ad, directory entry'de tutulur ve bir inode numarasına işaret eder — bu yüzden aynı inode'a birden çok ad (hard link) bağlanabilir.</p>
+<h3>2. Bitmap'ler: tahsisin ikili haritası</h3>
+<p>Her grupta iki küçük harita vardır. <strong>Block bitmap</strong> gruptaki her veri bloğu için 1 bit tutar (1 = dolu, 0 = boş); <strong>inode bitmap</strong> aynısını o grubun inode slot'ları için yapar. İkisi de tek bir bloğa sığacak şekilde tasarlanmıştır — grup boyutunun neden 32768 blok olduğunun sebebi budur.</p>
+<p>Modern ext4 bu haritaları tembel tutar: hiç kullanılmamış bir grubun descriptor'ında <code>EXT4_BG_BLOCK_UNINIT (0x2)</code> veya <code>EXT4_BG_INODE_UNINIT (0x1)</code> bayrağı set edilir, böylece <code>mkfs</code> terabaytlarca bitmap'i gerçekten yazmak zorunda kalmaz; bitmap ilk kullanımda oluşturulur. <code>EXT4_BG_INODE_ZEROED (0x4)</code> ise inode table'ın sıfırlandığını işaretler. <code>fsck</code>'nin devasa boş diskleri saniyeler içinde taramasının bir nedeni de budur.</p>
+
+<h3>3. inode: struct ext4_inode — 256 baytın anatomisi</h3>
+<p>Bir <strong>inode</strong> dosyanın adını DEĞİL geri kalan her şeyini tutar: tür + izinler, sahiplik, boyut, zaman damgaları ve verinin nerede olduğu. Ad, directory entry'de durur ve bir inode numarasına işaret eder — bu yüzden aynı inode'a birden çok ad (hard link) bağlanabilir. ext2/3'te inode sabit 128 bayttı; ext4'te varsayılan 256 bayttır ve ilk 128 baytın ötesindeki alanlar <code>i_extra_isize</code> ile korunur. Inode'un numarasından grubu bulunur: grup = (inode_no − 1) / <code>s_inodes_per_group</code> (inode 0 yoktur).</p>
 <div class="deflist">
-<div><dt>i_mode</dt><dd>Dosya türü (regular/dir/symlink...) ve izin bitleri.</dd></div>
-<div><dt>i_uid / i_gid</dt><dd>Sahip user ve group.</dd></div>
-<div><dt>i_size</dt><dd>Dosya boyutu (bayt).</dd></div>
-<div><dt>timestamps</dt><dd>atime, ctime, mtime ve ext4'te crtime (oluşturma). ext4 nanosaniye çözünürlük ekler.</dd></div>
-<div><dt>i_block[15]</dt><dd>ext2/3'te blok işaretçileri dizisiydi; ext4'te bu 60 baytlık alan extent tree'nin kökünü tutar.</dd></div>
+<div><dt>i_mode · 0x0</dt><dd>Üst bitler dosya türü (regular/dir/symlink/device...), alt bitler izinler (<code>rwx</code> + setuid/setgid/sticky).</dd></div>
+<div><dt>i_size_lo / i_size_high</dt><dd>Dosya boyutu (bayt), 64-bit. Üst 32 bit <code>i_size_high</code>, ext2'de <code>i_dir_acl</code> olan alanın yeniden kullanımıdır.</dd></div>
+<div><dt>i_blocks_lo · 0x1C</dt><dd>Dosyanın tuttuğu alan — kritik ayrıntı: birim <strong>512 baytlık sektör</strong>dür, dosya sistemi bloğu değil. Bu yüzden 4 KiB'lik bir blok burada 8 görünür (8 × 512 = 4096). <code>huge_file</code> özelliğiyle dosya sistemi bloğu birimine geçebilir.</dd></div>
+<div><dt>i_flags · 0x20</dt><dd>Davranış bayrakları. En önemlisi <code>EXT4_EXTENTS_FL (0x80000)</code>: set ise <code>i_block</code> bir extent ağacıdır, değilse eski indirect blok haritasıdır. <code>IMMUTABLE</code>, <code>APPEND</code>, <code>INLINE_DATA</code> de buradadır.</dd></div>
+<div><dt>i_block[15] · 0x28</dt><dd>60 bayt (15 × 4). ext2/3'te blok işaretçileri dizisiydi; ext4'te bu alan extent ağacının kökünü (header + ilk 4 extent) taşır. Çok küçük dosyalarda <code>inline_data</code> ile dosyanın kendisi bile buraya sığabilir.</dd></div>
+<div><dt>timestamps · atime/ctime/mtime/dtime + crtime</dt><dd>Temel alanlar 32-bit işaretli saniyedir (2038'de taşar). Büyük inode'da ctime/atime/mtime 64 bite genişler: 2 ek bit saniyeyi uzatır (taşma 2446'ya kayar), üst 30 bit nanosaniyedir. ext4 ayrıca oluşturma zamanı <code>i_crtime</code> ekler — <code>stat()</code> bunu göstermez, <code>debugfs</code> gösterir.</dd></div>
 </div>
+<div class="manpage src-code"><div class="ref">fs/ext4/ext4.h — struct ext4_inode</div><p>Çekirdek bu düzeni <code>struct ext4_inode</code> olarak tanımlar; <code>i_block</code> dizisinin boyutu <code>EXT4_N_BLOCKS = 15</code> sabitidir. Bellekteki karşılığı ise <code>struct ext4_inode_info</code>'dur (<code>i_data[]</code>, extent durum ağacı vb.). <code>ext4_iget()</code> diskteki yapıyı okuyup VFS'nin <code>struct inode</code>'una çevirir.</p></div>
 
-<h3>3. extent tree: ext4'ün ext2/3'ten en büyük farkı</h3>
-<p>ext2/3 büyük dosyaları <strong>indirect block</strong> zinciriyle haritalardı: her blok tek tek işaretlenirdi, bu da büyük dosyalarda hem yavaş hem yer israfıydı. ext4 yerine <strong>extent</strong> kullanır — "şu mantıksal bloktan başlayan şu kadar bitişik blok, şu fiziksel adreste" diyen tek bir kayıt. Bitişik büyük bir dosya, binlerce işaretçi yerine tek bir extent'le haritalanabilir.</p>
+<h3>4. Eski yöntem: indirect block mapping (neden terk edildi)</h3>
+<p>ext4'ü anlamak için önce yerine geçtiği şeyi görmek gerekir. ext2/3'te <code>i_block[15]</code> doğrudan bir blok adres tablosuydu:</p>
+<ul>
+<li><strong>i_block[0..11]</strong> — 12 doğrudan (direct) işaretçi: dosya bloğu 0–11'i tek tek gösterir.</li>
+<li><strong>i_block[12]</strong> — tekli dolaylı (single indirect): bir bloğa işaret eder, o blok da işaretçilerle dolu. 4 KiB blokta 1024 işaretçi → dosya bloğu 12–1035.</li>
+<li><strong>i_block[13]</strong> — ikili dolaylı (double indirect): işaretçi bloklarına işaret eden blok.</li>
+<li><strong>i_block[14]</strong> — üçlü dolaylı (triple indirect): bir seviye daha derin.</li>
+</ul>
+<p>Sorun ortada: 1 GiB'lik bir dosya için çekirdek on binlerce işaretçiyi tek tek saklamak ve her erişimde dolaylı blokları okumak zorundaydı. Üstelik bu haritanın <em>magic number'ı ve checksum'ı yoktu</em> — bir dolaylı blok bozulsa sessizce yanlış veriye gidilirdi. Ve adres alanı 32-bit işaretçiyle 2^32 blokla sınırlıydı. extent tam bu üç sorunu birden çözer.</p>
+
+<h3>5. extent tree: ardışıklığı aralıkla ifade etmek</h3>
+<p>extent'in fikri basittir: "şu mantıksal bloktan başlayan şu kadar bitişik blok, diskte şu fiziksel adreste." Bitişik 128 MiB'lik bir dosya, 32768 işaretçi yerine <strong>tek</strong> bir extent kaydıyla haritalanır. Ağacın her düğümü bir <strong>header</strong> ile başlar; <code>i_block</code>'un içindeki kök header + ilk dört extent'i taşır, dosya parçalandıkça ağaç diske taşan düğümlerle derinleşir.</p>
+<p>Bir yaprak extent kaydının 12 baytı şöyle bölünür:</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">0x0 · __le32</span><span class="nm">ee_block — ilk mantıksal blok</span></div>
+  <div class="bitcell"><span class="r">0x4 · __le16</span><span class="nm">ee_len</span></div>
+  <div class="bitcell"><span class="r">0x6 · __le16</span><span class="nm">ee_start_hi</span></div>
+  <div class="bitcell wide"><span class="r">0x8 · __le32</span><span class="nm">ee_start_lo — fiziksel blok (alt 32)</span></div>
+  <span class="legend">ee_start_hi + ee_start_lo = 48-bit fiziksel blok adresi. 48 bit × 4 KiB → 1 EiB adresleme.</span>
+</div>
 <div class="deflist">
-<div><dt>ext4_extent_header</dt><dd>Her düğümün başı: eh_magic (0xF30A), eh_entries, eh_max, eh_depth (0 = leaf).</dd></div>
-<div><dt>ext4_extent (leaf)</dt><dd>Bitişik bir blok aralığını eşler: mantıksal başlangıç, uzunluk (en çok 32768 block), fiziksel başlangıç.</dd></div>
-<div><dt>ext4_extent_idx (internal)</dt><dd>Dosya parçalandıkça ağaç derinleşir; bu düğüm bir sonraki seviyeye işaret eder.</dd></div>
+<div><dt>ext4_extent_header</dt><dd>12 bayt: <code>eh_magic = 0xF30A</code>, <code>eh_entries</code> (dolu giriş), <code>eh_max</code> (sığabilecek), <code>eh_depth</code> (0 = yaprak, veri gösterir; &gt;0 = iç düğüm). Magic sayesinde bozuk/sahte bir düğüm anlaşılır — indirect haritada olmayan şey.</dd></div>
+<div><dt>ext4_extent (yaprak)</dt><dd><code>ee_block</code> + <code>ee_len</code> + 48-bit fiziksel başlangıç. İnce numara: <code>ee_len ≤ 32768</code> ise extent başlatılmıştır (initialized); <code>ee_len &gt; 32768</code> ise <strong>uninitialized/unwritten</strong> extent'tir ve gerçek uzunluk <code>ee_len − 32768</code>'dir. Böylece <code>fallocate</code> ile yer ayrılıp henüz yazılmamış bölgeler diske sıfır yazmadan işaretlenebilir — okununca sıfır döner.</dd></div>
+<div><dt>ext4_extent_idx (iç düğüm)</dt><dd><code>ei_block</code> + bir sonraki seviye düğümün blok numarası (<code>ei_leaf_lo/ei_leaf_hi</code>). Ağaç derinleştiğinde kök bu indeks kayıtlarını taşır.</dd></div>
 </div>
+<div class="manpage src-code"><div class="ref">fs/ext4/extents.c — ext4_find_extent()</div><p><code>ext4_find_extent()</code> kökten (i_block) başlayıp her seviyede <code>ext4_extent_idx</code>'leri ikili arama ile gezerek mantıksal bloğu kapsayan yaprak extent'i bulur; yol boyunca okunan düğümleri bir <code>ext4_ext_path</code> dizisinde tutar. Blok eşlemenin giriş noktası <code>ext4_ext_map_blocks()</code>'tur; <code>ext4_map_blocks()</code> extent bayrağına bakıp buraya ya da eski indirect yoluna (<code>ext4_ind_map_blocks</code>) dallanır.</p></div>
 
-<h3>4. Directory: linear vs htree</h3>
-<p>Küçük dizinler, directory entry'lerin basit bir listesidir (<code>ext4_dir_entry_2</code>): her girdi bir ad + inode numarası tutar. Dizin büyüdükçe doğrusal arama yavaşlar; bu yüzden <code>dir_index</code> özelliğiyle ext4 bir <strong>htree</strong> (hashed B-tree) kurar: adın hash'i üzerinden indeksli, neredeyse sabit zamanlı arama. htree kullanıcıya hâlâ sıradan bir dizin gibi görünür.</p>
+<h3>6. Dizinler: linear liste vs HTree (gizli hash ağacı)</h3>
+<p>Bir dizin aslında bir dosyadır; içeriği <code>ext4_dir_entry_2</code> kayıtlarının ardışık listesidir. Her kayıt: <code>inode</code> (__le32), <code>rec_len</code> (__le16, bu kaydın uzunluğu), <code>name_len</code> (__u8), <code>file_type</code> (__u8) ve ad. <code>rec_len</code> değişken olduğundan silinen bir girdi, bir öncekinin <code>rec_len</code>'i uzatılarak "atlanır" (inode = 0 boş işaretidir). <code>filetype</code> özelliği açıksa tür doğrudan burada tutulur (1 = regular, 2 = dir, 7 = symlink...), yoksa inode okunmak zorundadır.</p>
+<p>Küçük dizinde doğrusal arama sorun değildir; ama on binlerce girdili bir dizinde her <code>open</code> O(n) tarama olurdu. Çözüm <code>dir_index</code> özelliği ve <strong>HTree</strong> (hashed B-tree): adın bir hash'i hesaplanır ve girdiler bu hash'e göre indekslenir, arama neredeyse sabit zamanlı olur. İnce nokta: HTree, eski sürümlerin <em>boş görüp atladığı</em> dizin bloklarının içine gizlenir — kök blok normal bir dizin gibi "." ve ".." ile başlar (<code>struct dx_root</code>), ardından <code>dx_root_info</code> (hash_version, indirect_levels) ve 8 baytlık <code>dx_entry</code> (hash, blok) kayıtları gelir. Böylece HTree'yi anlamayan bir araç bile dizini doğrusal olarak okuyabilir.</p>
+<div class="manpage src-docs"><div class="ref">ext4 · Directory Entries / Hash Tree</div><p>Hash sürümleri: 0 legacy, 1 half_md4, 2 tea, 3–5 bunların "unsigned" çeşitleri, 6 siphash. Ağaç derinliği <code>indirect_levels</code> en çok 2'dir (<code>large_dir</code> özelliğiyle 3). Çekirdekte okuma <code>ext4_readdir()</code> ve <code>ext4_htree_fill_tree()</code>, arama <code>ext4_dx_find_entry()</code> ile yapılır.</p></div>
 
-<h3>5. journaling: çökmeye karşı tutarlılık (jbd2)</h3>
-<p>Bir yazma işlemi birden çok bloğu (bitmap, inode, data) güncellediğinden, tam ortasında elektrik kesilirse dosya sistemi tutarsız kalır. ext4 bunu <strong>journaling</strong> ile çözer: değişiklikler önce bir journal alanına yazılır, oraya tam işlendikten (commit) sonra asıl yerlerine uygulanır (checkpoint). Çökme sonrası açılışta journal tekrar oynatılır (replay); bu yüzden ext4 bölümleri tam fsck gerektirmeden hızlı kurtarılır.</p>
+<h3>7. journaling (jbd2): atomik değişim ve commit/checkpoint döngüsü</h3>
+<p>Tek bir dosya oluşturma bile birden çok metadata bloğunu değiştirir: inode bitmap, inode table, block bitmap, dizin bloğu. Tam ortada elektrik kesilirse dosya sistemi tutarsız kalır (ör. inode ayrılmış ama dizinde adı yok). ext4 bunu <strong>journaling</strong> ile çözer ve işi ayrı bir çekirdek katmanına, <strong>jbd2</strong>'ye (journaling block device v2) devreder. İlginç ayrıntı: jbd2 alanları <em>big-endian</em>'dır — ext4'ün little-endian'ının tersi — ve her journal bloğu ortak bir başlıkla, <code>h_magic = 0xC03B3998</code> ile başlar.</p>
+<p>Döngü şöyle işler: ilgili metadata değişiklikleri bir <strong>transaction</strong>'da toplanır ve journal'a yazılır; bir <strong>descriptor bloğu</strong> hangi blokların geldiğini anlatır, sonunda bir <strong>commit bloğu</strong> işlemin eksiksiz yazıldığını mühürler. Yalnızca commit bloğu diske indikten sonra çekirdek değişiklikleri asıl yerlerine uygular — buna <strong>checkpoint</strong> denir — ve ardından commit kaydını siler. Çökme sonrası açılışta journal <strong>replay</strong> edilir: en son commit'e kadar olan işlemler yeniden oynatılır, commit'i eksik kalan son işlem atılır. Sonuç atomiktir: ya hepsi ya hiç. Bu yüzden ext4 tam <code>fsck</code> gerektirmeden saniyelerde kurtulur.</p>
 <div class="deflist">
-<div><dt>journal mode</dt><dd>Hem metadata hem data journal'a yazılır — en güvenli, en yavaş.</dd></div>
-<div><dt>ordered mode</dt><dd>Varsayılan. Yalnızca metadata journal'a yazılır; ama data, metadata commit'inden ÖNCE diske yazılır, böylece bir inode'a çöp/eski data bağlanmaz.</dd></div>
-<div><dt>writeback mode</dt><dd>Yalnızca metadata journal'a; data'nın sırası garanti edilmez — en hızlı, en riskli.</dd></div>
+<div><dt>data=journal</dt><dd>Hem metadata hem veri journal'a yazılır — en güvenli, en yavaş (her veri iki kez yazılır).</dd></div>
+<div><dt>data=ordered (varsayılan)</dt><dd>Yalnızca metadata journal'a gider; ama veri blokları, metadata commit'inden ÖNCE asıl yerlerine yazılır. Böylece bir inode asla eski/çöp veriye işaret etmez (başka birinin silinmiş verisi sızmaz).</dd></div>
+<div><dt>data=writeback</dt><dd>Yalnızca metadata journal'a; veri ile metadata arasında sıra garantisi yok — en hızlı, en riskli (çökmede yeni dosyada çöp görülebilir).</dd></div>
 </div>
-<p>jbd2 (journaling block device), bu mekanizmayı sağlayan ayrı çekirdek katmanıdır ve başka dosya sistemlerince de kullanılabilir.</p>
+<div class="manpage src-code"><div class="ref">include/linux/jbd2.h — journal_header_t</div><p>Blok tipleri <code>h_blocktype</code> ile ayrılır: <code>JBD2_DESCRIPTOR_BLOCK=1</code>, <code>JBD2_COMMIT_BLOCK=2</code>, <code>JBD2_SUPERBLOCK_V1/V2=3/4</code>, <code>JBD2_REVOKE_BLOCK=5</code>. Commit'i <code>jbd2_journal_commit_transaction()</code> (fs/jbd2/commit.c) yürütür; "revoke" kayıtları, eski bir journal kopyasının replay'de yanlışlıkla yeniden uygulanmasını engeller. Veri bloğunun ilk 4 baytı tesadüfen magic'e eşitse sıfırlanır ve "escaped" olarak işaretlenir.</p></div>
 
-<h3>6. delayed allocation: yazarken değil, boşaltırken yerleştir</h3>
-<p>ext4, bir yazma geldiğinde block'u hemen ayırmaz; veriyi bir süre page cache'te tutar ve asıl writeback anında tüm parçayı birden görerek <strong>bitişik</strong> yerleştirmeye çalışır. Buna <strong>delayed allocation</strong> (delalloc) denir; fragmentation'ı azaltır ama çökme anında henüz yazılmamış veriyi riske atabilir.</p>
+<h3>8. delayed allocation ve multiblock allocator (mballoc)</h3>
+<p>ext4 bir <code>write()</code> geldiğinde bloğu hemen tahsis etmez. Veriyi page cache'te tutar, yalnızca sayacı rezerve eder ve asıl tahsisi <strong>writeback</strong> anına erteler — <strong>delayed allocation</strong> (delalloc, varsayılan). Avantajı: çekirdek o an dosyanın ne kadar büyüdüğünü topluca görür ve tek seferde geniş bitişik bir aralık ayırabilir; fragmentation ciddi şekilde azalır. Sayfa önbelleği ve writeback mekanizması burada devreye girer: [[linux-vm]].</p>
+<p>Asıl yerleştirmeyi <strong>mballoc</strong> (multiblock allocator) yapar. Her grup için bir "buddy" (ikizler) bitmap tutar ve bitişik boş blok koşularını hızlıca bulur. İki önbellekleme (preallocation) stratejisi vardır: büyük dosyalar için <em>inode başına</em> preallocation (dosyanın büyümesine yer ayırır), küçük dosyalar için <em>locality group</em> preallocation (aynı anda yazan küçük dosyaları diskte bir araya toplar). delalloc'un bedeli: çökme anında henüz writeback edilmemiş veri kaybolabilir — bu yüzden ext4, bir dosyayı <code>rename</code>/<code>truncate</code> ile "yerine koyan" yaygın kalıbı sezip (<code>auto_da_alloc</code>) veriyi önce diske iter.</p>
+<div class="manpage src-code"><div class="ref">fs/ext4/mballoc.c — ext4_mb_new_blocks()</div><p>Tahsisin giriş noktası <code>ext4_mb_new_blocks()</code>'tur; önce preallocation alanlarına bakar, yoksa buddy bitmap üzerinde uygun koşuyu arar (<code>ext4_mb_regular_allocator</code>). delalloc yolunun yazma başlangıcı <code>ext4_da_write_begin()</code>, asıl toplu yazımı <code>ext4_writepages()</code>'tir.</p></div>
 
-<p style="font-size:14px;color:var(--muted)">Kaynak: <a href="https://docs.kernel.org/filesystems/ext4/" target="_blank" rel="noopener">Linux kernel — ext4 Data Structures and Algorithms</a>.</p>`
+<h3>9. metadata_csum: sessiz bozulmaya karşı sağlama</h3>
+<p>Modern ext4'te (<code>metadata_csum</code>, <code>RO_COMPAT_METADATA_CSUM=0x400</code>) neredeyse her metadata yapısı bir <strong>crc32c</strong> sağlama taşır: superblock, group descriptor'lar, inode (<code>i_checksum_lo/hi</code>), extent düğümleri (<code>ext4_extent_tail</code>), dizin blokları (<code>ext4_dir_entry_tail</code>) ve bitmap'ler. Tohum superblock'taki <code>s_checksum_seed = crc32c(~0, fs_uuid)</code>'dir. Bir blok bozulursa (disk hatası, kablo gürültüsü) checksum tutmaz ve çekirdek yanlış veriyle sessizce çalışmak yerine hatayı görür. Bu, indirect blok çağında olmayan bir güvencedir ve ext4'ü büyük, uzun ömürlü disklerde ciddi biçimde daha dayanıklı yapar.</p>
+<p>Bütün bu yapı (isim → inode → extent → blok, üstüne journaling) VFS'nin soyut <code>inode</code>/<code>dentry</code> katmanının altına oturur: adı çözen üst katman [[linux-vfs]], kurtarmayı tetikleyen açılış zinciri ise [[linux-boot]] modülünde.</p>`
   },
   underHood: {
-    html: '<p class="prose">ext4, VFS\'nin <code>inode</code> ve <code>file</code> soyutlamalarını kendi disk düzenine bağlar. Bir okumanın çekirdekteki yolu, VFS\'den ext4\'e ve uzam aramasına iner:</p>' +
+    html: '<p class="prose">ext4, VFS\'nin soyut <code>inode</code>/<code>dentry</code> katmanını kendi disk düzenine bağlar. Bir <code>open()</code> + <code>read()</code> çağrısının çekirdekteki yolu, isim çözümünden extent aramasına iner (gerçek fonksiyon adları, Elixir kaynak bağlantılı):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_lookup" target="_blank" rel="noopener">ext4_lookup()</a><span class="where">fs/ext4/namei.c</span><p>Dizin bloklarında (veya HTree\'de) adı arar, düğüm numarasını bulur.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_iget" target="_blank" rel="noopener">ext4_iget()</a><span class="where">fs/ext4/inode.c</span><p>Düğüm tablosundan düğümü okur, VFS inode\'unu doldurur.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_map_blocks" target="_blank" rel="noopener">ext4_map_blocks()</a><span class="where">fs/ext4/inode.c</span><p>Mantıksal bloğu fiziksel bloğa çevirir; uzam tabanlı dosyalarda ext4_ext_map_blocks\'a gider.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_ext_find_extent" target="_blank" rel="noopener">ext4_find_extent()</a><span class="where">fs/ext4/extents.c</span><p>Uzam ağacında mantıksal bloğu kapsayan uzamı bulur.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/source/fs/jbd2/" target="_blank" rel="noopener">jbd2</a><span class="where">fs/jbd2/</span><p>Yazmada: günlük işlemini (transaction) açar, üst veriyi günlüğe yazar, commit eder.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_lookup" target="_blank" rel="noopener">ext4_lookup()</a><span class="where">fs/ext4/namei.c</span><p>Dizin bloklarında adı arar; <code>dir_index</code> varsa <code>ext4_dx_find_entry()</code> ile HTree hash araması yapar, yoksa doğrusal <code>ext4_find_entry()</code>. Sonuç: inode numarası.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_iget" target="_blank" rel="noopener">ext4_iget()</a><span class="where">fs/ext4/inode.c</span><p>Inode numarasından grubu ve inode table ofsetini hesaplar, diskteki <code>struct ext4_inode</code>\'u okur, VFS <code>struct inode</code>\'unu ve <code>ext4_inode_info</code>\'yu doldurur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_map_blocks" target="_blank" rel="noopener">ext4_map_blocks()</a><span class="where">fs/ext4/inode.c</span><p>Mantıksal bloğu fiziksel bloğa çevirir. <code>EXT4_EXTENTS_FL</code> bayrağına bakıp extent yoluna (<code>ext4_ext_map_blocks</code>) ya da eski indirect yoluna (<code>ext4_ind_map_blocks</code>) dallanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_find_extent" target="_blank" rel="noopener">ext4_find_extent()</a><span class="where">fs/ext4/extents.c</span><p>extent ağacını kökten (i_block) gezer, her seviyede <code>ext4_extent_idx</code>\'lerde ikili arama yapar ve mantıksal bloğu kapsayan yaprak <code>ext4_extent</code>\'i bulur → fiziksel blok + uzunluk.</p></div></li>' +
+      '<li class="boundary"><div>buraya kadar okuma · aşağısı yazma + günlük yolu</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ext4_mb_new_blocks" target="_blank" rel="noopener">ext4_mb_new_blocks()</a><span class="where">fs/ext4/mballoc.c</span><p>Yeni veri için blok tahsisi: önce preallocation, sonra grup buddy bitmap\'inde bitişik koşu. delalloc\'ta bu, <code>ext4_writepages()</code> içindeki writeback anında çağrılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/jbd2_journal_get_write_access" target="_blank" rel="noopener">jbd2_journal_get_write_access()</a><span class="where">fs/jbd2/transaction.c</span><p>Değişecek her metadata bloğu (bitmap, inode, dizin) için transaction\'a yazma izni alınır; <code>ext4_handle_dirty_metadata()</code> ile kirli işaretlenip journal\'a bağlanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/jbd2_journal_commit_transaction" target="_blank" rel="noopener">jbd2_journal_commit_transaction()</a><span class="where">fs/jbd2/commit.c</span><p>Transaction\'ı journal\'a yazıp commit bloğuyla mühürler; sonra checkpoint ile asıl yerlerine uygular. Çökme olursa açılışta <code>jbd2_journal_recover()</code> bunu replay eder.</p></div></li>' +
       '</ol>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Yapı</th><th>Görevi</th></tr></thead><tbody>' +
-      '<tr><td><b>superblock</b></td><td>Dosya sistemi geneli: blok boyutu, grup sayısı, özellik bayrakları</td></tr>' +
-      '<tr><td><b>blok grubu (block group)</b></td><td>Disk bölümü: düğüm tablosu + veri blokları + bitmap\'ler</td></tr>' +
-      '<tr><td><b>düğüm (inode)</b></td><td>Dosyanın üst verisi + uzam ağacının kökü (i_block)</td></tr>' +
-      '<tr><td><b>uzam (extent)</b></td><td>Ardışık blok aralığı: mantıksal blok → fiziksel blok + uzunluk</td></tr>' +
-      '<tr><td><b>jbd2 günlüğü</b></td><td>Üst veri değişikliklerini atomik yapan günlük (journal)</td></tr>' +
+      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Yapı (struct)</th><th>Diskteki görevi</th></tr></thead><tbody>' +
+      '<tr><td><b>ext4_super_block</b></td><td>Dosya sistemi geneli: blok/inode sayısı, blok boyutu, feature bayrakları, <code>s_magic=0xEF53</code></td></tr>' +
+      '<tr><td><b>ext4_group_desc</b></td><td>Blok grubu tanımı: bitmap\'lerin ve inode table\'ın yeri + boş sayaçlar (32/64 bayt)</td></tr>' +
+      '<tr><td><b>ext4_inode</b></td><td>Dosyanın üst verisi (mode, size, timestamps) + extent ağacının kökü (i_block[15])</td></tr>' +
+      '<tr><td><b>ext4_extent_header + ext4_extent</b></td><td>extent ağacı: ardışık blok aralığı (mantıksal → 48-bit fiziksel + uzunluk)</td></tr>' +
+      '<tr><td><b>ext4_dir_entry_2</b></td><td>Dizin girdisi: ad → inode numarası (+ HTree dx_root/dx_entry indeksi)</td></tr>' +
+      '<tr><td><b>jbd2 journal_header_t</b></td><td>Metadata değişikliğini atomik yapan günlük (descriptor/commit/revoke blokları)</td></tr>' +
       '</tbody></table></div>'
   },
   tryIt: {
     items: [
-      { h3: '1. Dosyanın düğümüne ve bloklarına bak', p: '`stat` düğüm numarasını, boyutu ve kaç 512 baytlık blok kapladığını gösterir. Aşağıdaki çıktı bu konteynerde gerçek alındı.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'printf "merhaba ext4 dunyasi\\n" > ext4demo.txt && stat ext4demo.txt', pre: '<span class="c">$</span> stat ext4demo.txt\n  File: ext4demo.txt\n  Size: 21        Blocks: 8          IO Block: 4096   regular file\nDevice: 254,0   <span class="y">Inode: 950451</span>      Links: 1\nAccess: (0644/-rw-r--r--)  Uid: (0/root)   Gid: (0/root)' }] },
-      { h3: '2. Dosya sistemi tipini doğrula', p: 'Kök dosya sisteminin ext4 olduğunu ve blok boyutunu gör.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'df -T / && stat -f -c "tip=%T blok=%s" /', pre: '<span class="c">$</span> df -T /\nFilesystem   Type  1K-blocks  Used  ...  Mounted on\n/dev/vda     <span class="g">ext4</span>  264212084 ...  /\n<span class="c">$</span> stat -f -c "blok=%s" /\nblok=4096' }] },
-      { h3: '3. Uzam ağacını oku (debugfs)', p: 'debugfs, düğümün uzam kayıtlarını ham olarak gösterir (root ve ham cihaz erişimi gerekir). Aşağısı temsilî bir çıktıdır — kendi makinende `debugfs -R "stat <dosya>" /dev/sdaX` ile deneyebilirsin.',
-        shells: [{ label: 'temsilî çıktı', copy: 'sudo debugfs -R "stat /tmp/ext4demo.txt" /dev/vda', pre: '<span class="c">$</span> sudo debugfs -R "stat &lt;dosya&gt;" /dev/sdaX   <span class="c"># temsilî</span>\nInode: 950451   Type: regular    Size: 21\nEXTENTS:\n(0):230144    <span class="c"># mantıksal 0 → fiziksel blok 230144</span>' }] }
+      { h3: '1. Dosyanın inode\'una ve bloklarına bak', p: 'stat; inode numarasını, boyutu, kaç 512 baytlık sektör kapladığını (Blocks) ve dosya sistemi I/O blok boyutunu gösterir. "Blocks" alanının 512 baytlık birimde olduğuna dikkat: 21 baytlık dosya tek 4 KiB bloğa oturur → 8 × 512 = 4096. <code>stat -f</code> ise dosya sisteminin kendi blok boyutunu verir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'printf "merhaba ext4 dunyasi\\n" > ext4demo.txt\nstat ext4demo.txt\nstat -f -c "tip=%T blok=%s" .', pre: '<span class="c">$</span> printf "merhaba ext4 dunyasi\\n" &gt; ext4demo.txt\n<span class="c">$</span> stat ext4demo.txt\n  File: ext4demo.txt\n  Size: 21        <span class="y">Blocks: 8</span>          IO Block: 4096   regular file\nDevice: 254,0   <span class="y">Inode: 950451</span>      Links: 1\nAccess: (0644/-rw-r--r--)  Uid: ( 1000/ user)\n<span class="c">$</span> stat -f -c "tip=%T blok=%s" .\ntip=ext2/ext3   blok=4096   <span class="c"># statfs ext4\'u ext2/ext3 ailesi raporlar</span>' }] },
+
+      { h3: '2. Superblock\'u oku: dumpe2fs -h (loopback imaj)', p: 'Boş bir dosyadan kendi ext4 imajını kurup superblock başlığını okuyabilirsin — gerçek diske dokunmadan, çoğu sistemde root bile gerekmeden. <code>dumpe2fs -h</code> blok boyutunu, inode boyutunu, grup başına blok/inode sayısını ve açık <strong>feature</strong> bayraklarını (extent, 64bit, flex_bg, metadata_csum...) döker.',
+        shells: [
+          { label: 'terminal · deney diskini kur', copy: 'dd if=/dev/zero of=/tmp/ext4.img bs=1M count=64 status=none\nmkfs.ext4 -q -F /tmp/ext4.img\ndumpe2fs -h /tmp/ext4.img', pre: '<span class="c">$</span> dd if=/dev/zero of=/tmp/ext4.img bs=1M count=64 status=none\n<span class="c">$</span> mkfs.ext4 -q -F /tmp/ext4.img\n<span class="c">$</span> dumpe2fs -h /tmp/ext4.img' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: '', pre: '<span class="c">$</span> dumpe2fs -h /tmp/ext4.img\nFilesystem magic number:  <span class="y">0xEF53</span>\nInode count:              16384\nBlock count:              65536\nFilesystem features:      <span class="g">ext_attr resize_inode dir_index filetype extent\n                          64bit flex_bg metadata_csum ...</span>\nBlock size:               <span class="y">1024</span>     <span class="c"># küçük imajda 1 KiB seçilebilir</span>\nInode size:               <span class="y">256</span>\nBlocks per group:         8192\nInodes per group:         2048\nFlex block group size:    16\nDefault mount options:    user_xattr acl\nJournal size:             1024k' }
+        ] },
+
+      { h3: '3. Gerçek extent haritasını gör: filefrag -v', p: 'filefrag, bir dosyanın extent kayıtlarını (mantıksal → fiziksel blok eşlemesi) root olmadan gösterir. Küçük bitişik bir dosya tek extent; parçalanmış büyük bir dosya birden çok extent olur. "expected" sütunundaki boşluk, bir sonraki extent\'in fiziksel olarak bitişik OLMADIĞINI, yani parçalanmayı işaret eder.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'dd if=/dev/urandom of=big.bin bs=1M count=20 status=none\nfilefrag -v big.bin', pre: '<span class="c">$</span> dd if=/dev/urandom of=big.bin bs=1M count=20 status=none\n<span class="c">$</span> filefrag -v big.bin\nFilesystem type is: ef53\nFile size of big.bin is 20971520 (5120 blocks of 4096 bytes)\n ext:  logical_offset:  physical_offset:   length:  <span class="g">flags</span>:\n   0:     0..  2047:   230144.. 232191:    2048:\n   1:  2048..  4095:   241664.. 243711:    2048:   <span class="y">expected 232192</span>\n   2:  4096..  5119:   255000.. 256023:    1024:   <span class="y">last,eof</span>\nbig.bin: 3 extents found' }] },
+
+      { h3: '4. Ham inode ve extent düğümü: debugfs', p: 'debugfs, inode\'u disk seviyesinde (tür, boyut, crtime, extent kayıtları) gösterir. Loopback imajda kök dizinin inode\'una (&lt;2&gt;) bakmak için ham cihaz erişimi yeterli, mount gerekmez. Kendi diskinde bir dosya için: <code>debugfs -R "stat &lt;yol&gt;" /dev/sdaX</code> (root gerekir).',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'debugfs -R "stat <2>" /tmp/ext4.img', pre: '<span class="c">$</span> debugfs -R "stat &lt;2&gt;" /tmp/ext4.img\nInode: 2   Type: directory    Mode:  0755   Flags: 0x80000   <span class="c"># 0x80000 = EXTENTS_FL</span>\nUser:  0   Group:  0   Size: 1024\nLinks: 3   Blockcount: 2\n crtime: 0x66f0a1b2 -- ...                <span class="c"># oluşturma zamanı (stat gizler)</span>\nEXTENTS:\n(0):231             <span class="c"># mantıksal blok 0 → fiziksel blok 231</span>' }] }
     ]
   },
   quiz: {
@@ -206,16 +260,22 @@ var MODULE = {
         ok: 'Doğru. Dizin bir "isim → inode" tablosudur; içerik düğümün gösterdiği bloklardadır. Bu yüzden sabit bağ (hard link) aynı düğüme ikinci bir isim verebilir.', no: 'İpucu: "ext4demo.txt" adını arayınca ne buluyoruz — içerik mi, bir numara mı?' },
       { q: 'ext4 uzamı (extent) eski ext3 blok eşlemesine göre neyi iyileştirir?', opts: ['Şifrelemeyi', 'Ardışık veriyi az kayıtla ifade etmeyi', 'Dosya adı uzunluğunu'], answer: 'Ardışık veriyi az kayıtla ifade etmeyi',
         ok: 'Doğru. Bir uzam "şu fiziksel bloktan N blok ardışık" der; büyük, ardışık dosyalar birkaç kayıtla anlatılır, dolaylı bloklara gerek kalmaz.', no: 'İpucu: ext3 her bloğu tek tek listeliyordu. Uzam neyi aralık olarak saklıyor?' },
-      { q: 'Günlükleme (journaling) çökme sonrası tutarlılığı nasıl sağlar?', opts: ['Veriyi iki kez yazarak', 'Üst veriyi önce günlüğe yazıp replay ederek', 'Her yazmada yedek alarak'], answer: 'Üst veriyi önce günlüğe yazıp replay ederek',
-        ok: 'Doğru. Değişiklik önce günlüğe yazılıp commit edilir; çökme olursa açılışta yeniden oynatılır (replay) — işlem ya tümüyle uygulanır ya hiç.', no: 'İpucu: "önce günlüğe, sonra yerine" — çökünce günlükle ne yapılır?' }
+      { q: 'ext4\'ün varsayılan günlük modu (data=ordered) tam olarak neyi garanti eder?', opts: ['Hem metadata hem veri günlüğe yazılır', 'Yalnızca metadata günlüğe; veri, metadata commit\'inden ÖNCE diske yazılır', 'Hiçbir şey günlüğe yazılmaz, sıra garanti edilmez'], answer: 'Yalnızca metadata günlüğe; veri, metadata commit\'inden ÖNCE diske yazılır',
+        ok: 'Doğru. ordered modda veri journal\'a girmez ama metadata commit\'inden önce yerine yazılır; böylece bir inode asla eski/çöp veriye (başkasının silinmiş verisi) işaret etmez. data=journal her ikisini yazar (yavaş), data=writeback sırayı garanti etmez (riskli).', no: 'İpucu: "ordered" = sıralı. Veri mi önce metadata mı önce diske iner?' },
+      { q: 'stat çıktısındaki "Blocks: 8" alanı 21 baytlık bir dosya için neden 8?', opts: ['Dosya 8 ayrı bloğa yayılmış', 'Birim 512 baytlık sektör; 1 × 4 KiB blok = 8 × 512', 'Her dosya en az 8 blok ayırır'], answer: 'Birim 512 baytlık sektör; 1 × 4 KiB blok = 8 × 512',
+        ok: 'Doğru. inode\'daki i_blocks alanı (ve stat\'ın Blocks\'u) 512 baytlık sektör cinsindendir, dosya sistemi bloğu değil. Tek bir 4 KiB blok 8 sektördür.', no: 'İpucu: 4096 / 512 kaç eder? i_blocks hangi birimde sayar?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 10', title: 'IPC: pipe, socket, paylaşılan bellek', desc: 'Süreçler veriyi birbirine nasıl aktarır? Çekirdek tamponu, soketler ve paylaşımlı bellek.', href: 'linux-ipc.html' },
   sources: [
-    { href: 'https://www.kernel.org/doc/html/latest/filesystems/ext4/index.html', text: 'ext4 Data Structures (kernel.org)', note: 'resmi disk düzeni' },
-    { href: 'https://man7.org/linux/man-pages/man5/ext4.5.html', text: 'man 5 ext4', note: 'bağlama seçenekleri' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/', text: 'linux-insides' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/ext4/extents.c', text: 'fs/ext4/extents.c', note: 'Elixir' }
+    { href: 'https://docs.kernel.org/filesystems/ext4/index.html', text: 'ext4 Data Structures and Algorithms', note: 'birincil: disk düzeni (kernel.org)' },
+    { href: 'https://docs.kernel.org/filesystems/ext4/dynamic.html', text: 'ext4 docs: inode & extent tree', note: 'struct ext4_inode, i_block, extent' },
+    { href: 'https://docs.kernel.org/filesystems/ext4/journal.html', text: 'ext4 docs: jbd2 journal', note: 'commit/checkpoint, blok tipleri' },
+    { href: 'https://man7.org/linux/man-pages/man5/ext4.5.html', text: 'man 5 ext4', note: 'data= modları, commit, mkfs seçenekleri' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/ext4/ext4.h', text: 'fs/ext4/ext4.h', note: 'struct ext4_inode, feature bayrakları' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/ext4/extents.c', text: 'fs/ext4/extents.c', note: 'ext4_find_extent, extent ağacı' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/fs/ext4/mballoc.c', text: 'fs/ext4/mballoc.c', note: 'multiblock allocator (mballoc)' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/include/linux/jbd2.h', text: 'include/linux/jbd2.h', note: 'journal_header_t, blok tipleri' }
   ],
   pageTitle: 'ext4 İç Yapısı'
 };

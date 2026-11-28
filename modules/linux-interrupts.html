@@ -21,8 +21,19 @@
 .half.deferred { border-color: var(--warn); background: var(--warn-soft); } .half.deferred b { color: var(--warn); }
 .half.done { opacity: .55; }
 .irqline { font-family: var(--f-mono); font-size: 12px; border: 1px dashed var(--track); border-radius: var(--r); background: var(--track-soft); color: var(--track); padding: 8px 10px; overflow-wrap: anywhere; }
+/* vektör / softirq bit şeritleri (linux-vm'den) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.warn { border-color: var(--warn); background: var(--warn-soft); } .bitcell.warn .nm { color: var(--warn); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -31,7 +42,7 @@ var MODULE = {
   eyebrow: 'Modül 12 · Linux · Kesmeler ve sürücüler',
   titleHTML: 'Kesmeler (<code>IRQ</code>): donanım çekirdeği nasıl durdurur?',
   lede: 'Klavyeye basıldığında, paket geldiğinde, disk işini bitirdiğinde donanım çekirdeğe "bana bak" der. Bu bir kesmedir (interrupt). Bu modülde bir klavye kesmesinin yolculuğunu, çekirdeğin işi neden üst yarı ve alt yarı olarak ikiye böldüğünü izleyecek ve kendi makinende gerçek kesme sayaçlarını göreceksin.',
-  meta: ['~15 dk', 'ön koşul: süreç ve CPU kavramı', 'çekirdek: Linux 6.x'],
+  meta: ['~25 dk', 'ön koşul: süreç ve CPU kavramı', 'mimari: x86-64', 'çekirdek: Linux 6.x', 'derinlik: spec + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'Çekirdek, donanımı sürekli yoklayarak (polling) "yeni bir şey var mı?" diye sormaz; bu CPU israfı olurdu. Bunun yerine donanım, hazır olduğunda bir <strong>kesme (interrupt)</strong> sinyali gönderir. CPU o an ne yapıyorsa bırakır, kaydeder, ve önceden kaydedilmiş bir kesme işleyicisine (interrupt handler) atlar.',
@@ -106,53 +117,103 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: kesmenin yolu ve işin bölünmesi",
-    html: `<p class="lead">Bir interrupt yüzeyde basit görünür — "donanım dikkat istiyor" — ama altında interrupt controller'dan IDT'ye, interrupt context'in katı kurallarından bottom half mekanizmalarına uzanan bir mimari yatar. Bu bölüm neden işin ikiye bölündüğünü ve bir aygıt sürücüsünün bu yapıya nasıl bağlandığını ayrıntılandırır.</p>
+    html: `<p class="lead">Bir interrupt yüzeyde basit görünür — "donanım dikkat istiyor" — ama altında interrupt controller'dan IDT'ye, interrupt context'in katı kurallarından softirq/tasklet/workqueue erteleme mekanizmalarına uzanan bir mimari yatar. Bu bölüm bir donanım kesmesinin vektöre, vektörün bir fonksiyona, ağır işin de alt yarıya nasıl dönüştüğünü spec ve çekirdek kaynağı seviyesinde açar.</p>
 
-<h3>1. Hattan handler'a: IRQ nasıl bir fonksiyona dönüşür?</h3>
-<p>Bir aygıt dikkat istediğinde iki yoldan biriyle sinyal verir. Klasik yol bir fiziksel <strong>IRQ line</strong>'dır: aygıt bir hattı tetikler, hat bir <strong>interrupt controller</strong>'a (eski PIC, modern sistemlerde APIC / IO-APIC) gider, o da CPU'ya hangi kesmenin geldiğini bildirir. Modern PCIe aygıtları ise ayrı bir hat yerine <strong>MSI / MSI-X</strong> (Message Signaled Interrupt) kullanır: kesmeyi belleğe özel bir yazma işlemiyle, "mesaj" olarak gönderir — bu daha fazla kesme vektörü ve daha az hat çakışması demektir.</p>
-<p>CPU bir kesme aldığında, o an çalışan kodu durdurur ve <strong>IDT</strong> (Interrupt Descriptor Table) üzerinden ilgili <strong>interrupt vector</strong>'e karşılık gelen giriş noktasına atlar. Çekirdek buradan kayıtlı <strong>interrupt handler</strong>'ı (sürücünün <code>request_irq</code> ile verdiği fonksiyon) çağırır. Tüm bu süre boyunca çalışan kod <strong>interrupt context</strong>'tedir.</p>
+<h3>1. Çekirdeğe üç kapı: exception, interrupt ve syscall</h3>
+<p>CPU normal akışını üç farklı nedenle bırakıp çekirdeğe girer ve bunları karıştırmamak önemlidir. <strong>Exception</strong> (istisna) <em>senkron</em>dur: çalışan komutun kendisi üretir — sıfıra bölme (#DE), geçersiz opcode (#UD) veya bir sayfa hatası (#PF, bkz. [[linux-vm]]). <strong>Interrupt</strong> (donanım kesmesi, IRQ) <em>asenkron</em>dur: çalışan koddan bağımsız, dışarıdaki bir aygıttan gelir; o an hangi süreç çalışıyorsa onu keser. <strong>Syscall</strong> ise kullanıcının <em>kasıtlı</em> olarak çekirdeğe geçiş isteğidir (bkz. [[linux-syscalls]]); modern x86-64'te <code>syscall</code> komutuyla, eskiden <code>int 0x80</code> yazılım kesmesiyle yapılırdı.</p>
+<p>Üçünün ortak noktası: hepsi aynı donanım tablosundan, <strong>IDT</strong>'den geçer. Fark, hangi vektöre düştükleri ve senkron olup olmadıklarıdır. Bu modül asıl asenkron olanı — donanım kesmesini — izler; ama "kesme bağlamı" kuralları (uyuyamama) exception işleyicilerinin bir kısmı için de geçerlidir.</p>
 
-<h3>2. Interrupt context: uyuyamaz, bloklayamaz</h3>
-<p>Interrupt handler bir <strong>process context</strong>'te değil, <strong>interrupt context</strong>'te çalışır ve bu temel bir kısıttır. Interrupt context'in arkasında bir <code>task_struct</code> yoktur, yani uykuya geçirilip sonra uyandırılacak bir süreç yoktur. Bu yüzden handler içinde <strong>asla</strong> uyunamaz, bloklayan bir işlem (örneğin uzun bir kilit beklemesi veya kullanıcı belleğine erişim) yapılamaz. Ayrıca top half genellikle kesmeler kapalıyken çalışır: handler uzarsa diğer kesmeler ve tüm sistem gecikir. İşte işin ikiye bölünmesinin asıl nedeni budur.</p>
-
-<h3>3. Top half ve bottom half</h3>
-<p>Çözüm, işi ikiye ayırmaktır. <strong>Top half</strong> (hardirq) yalnızca ertelenemeyecek, en acil işi yapar: veriyi donanımdan al, denetleyiciyi onayla, geri kalanı için bir bottom half planla ve hızlıca çık. <strong>Bottom half</strong> ise ağır işi, kesmeler yeniden açıkken ve sistem daha rahatken yapar. Linux'ta bottom half için üç mekanizma vardır ve aralarındaki fark, nerede çalıştıkları ve uyuyup uyuyamadıklarıdır:</p>
-<div class="deflist">
-<div><dt>softirq</dt><dd>Çekirdeğin kendi, statik tanımlı, yüksek başarımlı bottom half'leri (ağ için NET_RX/NET_TX, blok, timer). Aynı softirq birden çok CPU'da paralel çalışabilir, bu yüzden kendi kilitlemesini kendi yapar. Interrupt context'tedir, uyuyamaz.</dd></div>
-<div><dt>tasklet</dt><dd>softirq üstüne kurulu, sürücüler için kolay arayüz. Aynı tasklet aynı anda yalnızca bir CPU'da çalışır (serileştirilmiştir), bu yüzden sürücü yazarı için daha basittir. Interrupt context'tedir, uyuyamaz.</dd></div>
-<div><dt>workqueue</dt><dd>Bir kernel thread'inde, yani <strong>process context</strong>'te çalışır — tek fark budur ama kritiktir: workqueue <strong>uyuyabilir</strong>, bloklayan işlem yapabilir, kilit bekleyebilir. Uyuması gereken ertelenmiş iş buraya gider.</dd></div>
+<h3>2. IDT ve interrupt vektörleri: 256 girişlik tablo</h3>
+<p>CPU bir kesme ya da istisna aldığında ne yapacağını <strong>IDT</strong>'den (Interrupt Descriptor Table) öğrenir: 256 girişlik bu tablonun her girişi bir <strong>vektöre</strong> (0–255) karşılık gelir ve çalıştırılacak giriş noktasının adresini, ayrıcalık seviyesini ve tipini (interrupt gate / trap gate) tutar. İşlemci IDT'nin yerini <code>IDTR</code> yazmacından bulur. Vektör uzayı sabit bir düzene göre bölünür:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">0–31</span><span class="nm">exception / trap</span></div>
+  <div class="bitcell"><span class="r">32–127</span><span class="nm">aygıt IRQ'ları</span></div>
+  <div class="bitcell warn"><span class="r">128 (0x80)</span><span class="nm">eski syscall</span></div>
+  <div class="bitcell"><span class="r">129–238</span><span class="nm">aygıt IRQ'ları (MSI)</span></div>
+  <div class="bitcell k"><span class="r">239–255</span><span class="nm">APIC/IPI (timer, resched, TLB)</span></div>
+  <span class="legend">İlk 32 vektör mimari tarafından istisnalar için ayrılmıştır; üst uç yerel APIC'in kendi kesmeleri (timer, inter-processor interrupt) içindir. Aradaki aralık aygıtlara dağıtılır.</span>
 </div>
-<p>Yük çok yükseldiğinde softirq'ler bir kesme işleyicisinin dönüşünde hemen işlenmek yerine <code>ksoftirqd</code> adlı, her CPU için bir tane olan çekirdek thread'ine devredilir; böylece softirq seli, normal süreçleri tamamen aç bırakmaz.</p>
+<p>Vektör 14 (#PF) sayfa hatasıdır, vektör 13 (#GP) genel koruma hatasıdır; donanım kesmeleri ise taban olarak vektör 32'den (<code>FIRST_EXTERNAL_VECTOR</code>) başlar. Yani "IRQ numarası" (Linux'un soyut numarası, ör. IRQ 1 = klavye) ile "vektör" (CPU'nun gördüğü 0–255 arası sayı) farklı şeylerdir; çekirdek bu ikisi arasındaki eşlemeyi kurar.</p>
+<div class="manpage src-spec"><div class="ref">Intel SDM Vol.3A · 6.10–6.11 — IDT &amp; External Interrupts</div><p>IDT en çok 256 8/16-baytlık descriptor tutar; vektör bu tabloya indekstir. 0–31 arası vektörler mimari istisnalar ve NMI için ayrılmıştır, 32–255 arası kullanıcı tanımlı dış kesmeler için kullanılabilir. İşlemci bir interrupt gate'e girerken <code>IF</code> bayrağını temizler (yerel kesmeler kapanır); trap gate'te temizlemez.</p></div>
 
-<h3>4. Shared IRQ, threaded IRQ ve affinity</h3>
-<p>Birden çok aygıt tek bir IRQ line'ı paylaşabilir (<strong>shared IRQ</strong>): kesme gelince çekirdek o hatta kayıtlı tüm handler'ları sırayla çağırır, her handler "bu benim mi?" diye bakıp değilse <code>IRQ_NONE</code> döner. Gerçek zamanlı ve karmaşık sürücüler için çekirdek <strong>threaded IRQ</strong> da sunar (<code>request_threaded_irq</code>): top half minimum işi yapar, asıl işleyici ayrı bir çekirdek thread'inde, process context'te çalışır — yani uyuyabilir.</p>
-<p>Çok çekirdekli sistemlerde her kesmenin hangi CPU'da işleneceği <strong>IRQ affinity</strong> ile ayarlanır: <code>/proc/irq/&lt;n&gt;/smp_affinity</code> bir CPU maskesi tutar. Ağ kartları gibi yoğun kesme üreten aygıtların yükünü CPU'lara dağıtmak (veya tek CPU'ya sabitlemek) performans ayarının önemli bir parçasıdır.</p>
+<h3>3. Hattan vektöre: PIC, APIC/IO-APIC ve MSI/MSI-X</h3>
+<p>Bir aygıt dikkat istediğinde iki yoldan biriyle sinyal verir. Klasik yol fiziksel bir <strong>IRQ line</strong>'dır: aygıt bir hattı tetikler, hat bir <strong>interrupt controller</strong>'a gider. Eski sistemlerde bu 8259 <strong>PIC</strong>'tir; modern çok çekirdekli sistemlerde her CPU'da bir <strong>Local APIC</strong> ve aygıt hatlarını toplayan bir ya da daha çok <strong>IO-APIC</strong> vardır. IO-APIC, gelen hattı yapılandırılmış bir vektöre ve hedef CPU'ya çevirip o CPU'nun Local APIC'ine iletir; Local APIC da CPU'yu kesip IDT'deki o vektöre atlatır.</p>
+<p>Modern PCIe aygıtları ayrı bir fiziksel hat yerine <strong>MSI / MSI-X</strong> (Message Signaled Interrupt) kullanır: kesmeyi, önceden kararlaştırılmış bir bellek adresine özel bir yazma işlemiyle, yani bir "mesaj" olarak gönderir. Avantajı büyüktür: paylaşılan hat sorunu yok olur (her mesaj kendi vektörü), MSI-X ile bir aygıt <em>yüzlerce</em> ayrı vektör alabilir — bu, bir ağ kartının her donanım kuyruğunu ayrı bir CPU'ya kesme attırmasını (multiqueue) mümkün kılar.</p>
 
-<h3>5. Character device: kesmeden kullanıcıya</h3>
-<p>Bottom half tuşu input alt sistemine ilettikten sonra, o veri sonunda bir aygıt dosyası üzerinden uygulamaya ulaşır. Bir <strong>character device</strong>, aygıtı /dev altında bir dosya gibi sunar; üzerindeki <code>open/read/write</code> çağrıları, sürücünün kaydettiği <strong>file_operations</strong> yapısındaki fonksiyonlara eşlenir. Aygıtı <strong>major number</strong> (hangi sürücü) ve <strong>minor number</strong> (o sürücünün hangi örneği) tanımlar; sürücü kendini çekirdeğe bir <code>cdev</code> olarak kaydeder.</p>
-<p>Bütün bu makineyi dışarıdan iki dosyayla gözlemleyebilirsin. <code>/proc/interrupts</code>, her kesme kaynağının her CPU'da kaç kez tetiklendiğini sayar:</p>
-<div class="manpage"><div class="ref">5 proc_interrupts · DESCRIPTION</div><p class="orig">This is used to record the number of interrupts per CPU per IO device.</p><p>Her satır bir kesme kaynağı, her sütun bir CPU'dur; hücredeki sayı o kaynağın o CPU'da kaç kez tetiklendiğidir. Bir aygıtın gerçekten çalışıp çalışmadığını veya kesme yükünün CPU'lara nasıl dağıldığını buradan anlarsın.</p></div>
-<p>Benzer şekilde <code>/proc/softirqs</code> bottom half işinin türe göre dağılımını (TIMER, NET_RX, RCU...) gösterir; ağ yoğun bir sistemde NET_RX'in neden tavan yaptığını buradan görürsün.</p>`
+<h3>4. irq_desc, irqaction ve paylaşılan IRQ</h3>
+<p>Vektör bir fonksiyona, çekirdeğin IRQ altyapısıyla dönüşür. Her Linux IRQ numarasının arkasında bir <code>irq_desc</code> yapısı vardır: o kesmenin durumunu, denetleyicisini (<code>irq_chip</code>), akış tipi işleyicisini (ör. <code>handle_edge_irq</code>) ve ona kayıtlı sürücü işleyicilerinin listesini tutar. Her kayıtlı işleyici bir <code>irqaction</code> düğümüdür: sürücünün <code>request_irq()</code> ile verdiği fonksiyonu, bayrakları ve <code>dev_id</code>'yi taşır.</p>
+<p>Birden çok aygıt tek bir IRQ hattını paylaşabilir (<strong>shared IRQ</strong>, <code>IRQF_SHARED</code>): o hatta birden çok <code>irqaction</code> bir zincir oluşturur. Kesme gelince çekirdek zincirdeki tüm işleyicileri sırayla çağırır; her işleyici kendi donanımına "bu kesme benden mi?" diye bakar, değilse <code>IRQ_NONE</code>, kendisininse <code>IRQ_HANDLED</code> döner. Hiçbiri sahiplenmezse (<em>spurious</em> interrupt) çekirdek sayar ve çok tekrarlarsa o hattı kapatabilir.</p>
+<div class="manpage src-code"><div class="ref">kernel/irq/manage.c — request_threaded_irq()</div><p>Sürücünün gördüğü <code>request_irq()</code>, aslında <code>request_threaded_irq(..., NULL, ...)</code>'a genişler. İşlev yeni bir <code>irqaction</code> kurar, <code>__setup_irq()</code> ile ilgili <code>irq_desc</code>'in işleyici zincirine ekler ve <code>IRQF_SHARED</code> uyumluluğunu denetler. Bayraklar uyuşmazsa (biri paylaşımlı, biri değil) kayıt <code>-EBUSY</code> ile reddedilir.</p></div>
+
+<h3>5. Interrupt context: neden uyuyamaz?</h3>
+<p>Üst yarı bir <strong>process context</strong>'te değil, <strong>interrupt context</strong>'te çalışır ve bu temel bir kısıttır. Interrupt context'in arkasında bir <code>task_struct</code> yoktur; yani uykuya geçirilip sonradan uyandırılacak bir süreç yoktur. Bu yüzden handler içinde <strong>asla</strong> uyunamaz, bloklayan bir işlem (uzun bir kilit beklemesi, kullanıcı belleğine kopyalama, <code>GFP_KERNEL</code> ayırma) yapılamaz. Bir işleyici içinde ayırma gerekiyorsa <code>GFP_ATOMIC</code> kullanılır — uyumayan ama başarısız olabilen bir yol.</p>
+<p>İkinci kısıt senkronizasyondur. Üst yarı kesmeler kapalıyken çalıştığından, bir sürücünün hem süreç bağlamındaki kodu hem de üst yarısı aynı veriye dokunuyorsa, süreç bağlamı tarafı kilidi alırken yerel kesmeleri de kapatmalıdır — yoksa kilidi tutarken gelen kesme aynı kilidi istemeye kalkar ve kendini kilitler (deadlock). İşte <code>spin_lock_irqsave()</code>'in var olma sebebi tam budur (ayrıntı: [[linux-sync]]). Handler uzarsa diğer kesmeler ve tüm sistem gecikir; işin ikiye bölünmesinin asıl nedeni de budur.</p>
+
+<h3>6. Üst yarı / alt yarı: softirq, tasklet, workqueue</h3>
+<p><strong>Top half</strong> (hardirq) yalnızca ertelenemeyecek en acil işi yapar: veriyi donanımdan al, denetleyiciyi onayla, geri kalanı için bir alt yarı planla, çık. <strong>Bottom half</strong> ağır işi kesmeler yeniden açıkken yapar. Üç mekanizma vardır; fark, nerede çalıştıkları ve uyuyup uyuyamadıklarıdır:</p>
+<div class="deflist">
+<div><dt>softirq</dt><dd>Çekirdeğin kendi, <strong>statik tanımlı</strong>, yüksek başarımlı alt yarıları. Aynı softirq birden çok CPU'da aynı anda paralel çalışabilir, bu yüzden kendi kilitlemesini kendi yapar. Interrupt context'tedir, uyuyamaz. Yeni bir softirq türü eklemek çekirdeği değiştirmeyi gerektirir; bu yüzden sayıları sabittir.</dd></div>
+<div><dt>tasklet</dt><dd>softirq üstüne kurulu (<code>TASKLET_SOFTIRQ</code>/<code>HI_SOFTIRQ</code>), sürücüler için kolay arayüz. Aynı tasklet aynı anda yalnızca <strong>tek bir CPU'da</strong> çalışır (serileştirilmiştir), bu yüzden sürücü yazarının kendi kilitlemesini düşünmesi gerekmez. Yine interrupt context'tedir, uyuyamaz.</dd></div>
+<div><dt>workqueue</dt><dd>Bir çekirdek thread'inde, yani <strong>process context</strong>'te çalışır — tek fark budur ama kritiktir: workqueue <strong>uyuyabilir</strong>, bloklayan işlem yapabilir, mutex bekleyebilir, kullanıcı belleğine erişebilir. Uyuması gereken ertelenmiş iş buraya gider.</dd></div>
+</div>
+<p>softirq türleri sabit bir önceliğe göre sıralıdır; sayıları küçük olan önce işlenir:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">0</span><span class="nm">HI</span></div>
+  <div class="bitcell"><span class="r">1</span><span class="nm">TIMER</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">NET_TX</span></div>
+  <div class="bitcell k"><span class="r">3</span><span class="nm">NET_RX</span></div>
+  <div class="bitcell"><span class="r">4</span><span class="nm">BLOCK</span></div>
+  <div class="bitcell"><span class="r">5</span><span class="nm">IRQ_POLL</span></div>
+  <div class="bitcell"><span class="r">6</span><span class="nm">TASKLET</span></div>
+  <div class="bitcell"><span class="r">7</span><span class="nm">SCHED</span></div>
+  <div class="bitcell"><span class="r">8</span><span class="nm">HRTIMER</span></div>
+  <div class="bitcell"><span class="r">9</span><span class="nm">RCU</span></div>
+  <span class="legend">interrupt.h'deki sıra; 0 en yüksek öncelik. TASKLET bu listede tek bir slot — tüm tasklet'ler onun üstünde çoğullanır. <code>/proc/softirqs</code> çıktısının sütunları da aynı türlerdir.</span>
+</div>
+<div class="manpage src-code"><div class="ref">include/linux/interrupt.h — enum (HI_SOFTIRQ…NR_SOFTIRQS)</div><p>softirq türleri bir enum ile numaralanır: <code>HI_SOFTIRQ</code>, <code>TIMER_SOFTIRQ</code>, <code>NET_TX_SOFTIRQ</code>, <code>NET_RX_SOFTIRQ</code>, <code>BLOCK_SOFTIRQ</code>, <code>IRQ_POLL_SOFTIRQ</code>, <code>TASKLET_SOFTIRQ</code>, <code>SCHED_SOFTIRQ</code>, <code>HRTIMER_SOFTIRQ</code>, <code>RCU_SOFTIRQ</code> ve toplam sayı olan <code>NR_SOFTIRQS</code>. Her tür <code>open_softirq()</code> ile bir işleyici fonksiyona bağlanır; bir türü uyandırmak <code>raise_softirq()</code> ile olur.</p></div>
+
+<h3>7. ksoftirqd ve softirq bütçesi</h3>
+<p>Bekleyen softirq'ler çoğunlukla üst yarının hemen ardından, bir kesmenin çekirdekten çıkışında (<code>irq_exit()</code>) işlenir. Ama bir softirq (ör. NET_RX) çalışırken yeni kesmeler yeni softirq'ler uyandırabilir; eğer bunları hep oracıkta işlemeye çalışsaydık, yoğun ağ trafiği altında normal süreçler hiç CPU alamaz, sistem kullanıcı alanını tamamen aç bırakırdı.</p>
+<p>Çözüm bir <strong>bütçe</strong>dir: <code>__do_softirq()</code> sınırlı sayıda tur (<code>MAX_SOFTIRQ_RESTART</code>) ya da sınırlı bir süre softirq işler; bütçe dolup hâlâ bekleyen iş varsa, geri kalanı her CPU için bir tane olan <code>ksoftirqd/N</code> çekirdek thread'ine devreder. ksoftirqd sıradan bir süreç önceliğiyle, process context'te çalışır — yani zamanlayıcı onu diğer süreçlerle adilce yarıştırır. Böylece bir softirq seli sistemi kilitlemez; <code>top</code>'ta yüksek <code>ksoftirqd</code> CPU'su genelde "bu makine ağ/kesme baskısı altında" demektir.</p>
+<div class="manpage src-code"><div class="ref">kernel/softirq.c — __do_softirq() / run_ksoftirqd()</div><p><code>__do_softirq()</code> bekleyen softirq bit maskesini okur, her set biti için ilgili işleyiciyi düşük numaradan yükseğe çağırır. Döngü sonunda hâlâ iş varsa ve bütçe (zaman/tur) dolmuşsa <code>wakeup_softirqd()</code> ile ksoftirqd'yi uyandırır; o thread de <code>run_ksoftirqd()</code> içinden aynı <code>__do_softirq()</code>'i çağırır. Böylece aynı kod iki bağlamdan (kesme çıkışı ve thread) çalışır.</p></div>
+
+<h3>8. Threaded IRQ ve zorunlu thread'leme</h3>
+<p>Karmaşık sürücüler ve gerçek-zamanlı sistemler için çekirdek <strong>threaded IRQ</strong> sunar: <code>request_threaded_irq(irq, handler, thread_fn, ...)</code>. Burada <code>handler</code> (üst yarı) sadece "bu benim kesmem mi?" kararını verip <code>IRQ_WAKE_THREAD</code> döner; asıl iş <code>thread_fn</code>'de, aygıt başına ayrılmış bir çekirdek thread'inde, <strong>process context</strong>'te çalışır — yani uyuyabilir, bloklayabilir. Bu, tasklet'ten daha güçlüdür çünkü gerçekten uyku gerektiren sürücü işini interrupt context'ten çıkarır.</p>
+<p>PREEMPT_RT (gerçek-zamanlı) çekirdekte bu bir kural hâline gelir: neredeyse <strong>tüm</strong> IRQ işleyicileri zorla thread'lenir (forced threading). Böylece kesme işleyicileri de zamanlanabilir/önceliklenebilir hâle gelir ve yüksek öncelikli bir gerçek-zamanlı görev, bir aygıt kesmesinin uzun işleyicisi yüzünden beklemek zorunda kalmaz — kesme gecikmesi (interrupt latency) öngörülebilir olur.</p>
+
+<h3>9. IRQ affinity, dengeleme ve MSI-X çok kuyruk</h3>
+<p>Çok çekirdekli sistemlerde her kesmenin hangi CPU'da işleneceği <strong>IRQ affinity</strong> ile belirlenir: <code>/proc/irq/&lt;n&gt;/smp_affinity</code> bir CPU bit maskesi tutar (hex), <code>smp_affinity_list</code> ise aynı şeyi CPU listesi olarak gösterir. Varsayılanda kullanıcı alanındaki <code>irqbalance</code> servisi bu yükü CPU'lara dağıtmaya çalışır; ama yüksek başarımlı ağda tam tersi istenir — her ağ kuyruğu belirli bir CPU'ya <em>sabitlenir</em> ki önbellek sıcak kalsın ve kuyruklar birbirini ezmesin.</p>
+<p>Bunu mümkün kılan MSI-X'tir: bir ağ kartı her donanım RX/TX kuyruğu için ayrı bir MSI-X vektörü alır, her vektör ayrı bir <code>irq_desc</code>'tir ve ayrı bir CPU'ya affinity'lenebilir. Böylece 16 kuyruklu bir kartta kesme yükü 16 CPU'ya yayılır; her CPU kendi kuyruğunun NET_RX softirq'ini işler. <code>/proc/interrupts</code> çıktısında aynı aygıtın (ör. <code>virtio9-input</code> yerine <code>eth0-rx-0</code>, <code>eth0-rx-1</code>…) birden çok satırı tam da bu yüzden görünür.</p>
+
+<h3>10. NAPI: kesmeden yoklamaya ve timer kesmesi</h3>
+<p>Çok hızlı ağda saniyede milyonlarca paket gelir; her pakete bir kesme almak CPU'yu kesme fırtınasında boğar (<em>interrupt storm</em>). Çözüm <strong>NAPI</strong>'dir (New API): ilk paket kesmesi gelince sürücü o aygıtın kesmesini <em>kapatır</em> ve NET_RX softirq'ini uyandırır; softirq işleyicisi (<code>net_rx_action</code>) artık aygıtı bir bütçe dahilinde <strong>yoklar</strong> (polling), eldeki tüm paketleri toplu işler, kuyruk boşalınca kesmeyi yeniden açar. Böylece yük arttıkça sistem kendiliğinden "kesme" modundan "yoklama" moduna kayar — düşük yükte düşük gecikme, yüksek yükte düşük ek yük.</p>
+<p>Bütün kesme makinesinin en düzenli müşterisi ise donanım zamanlayıcısıdır: yerel APIC timer'ı (ya da HPET) periyodik bir kesme üretir, bu kesme çekirdeğin zaman kavramını ve zamanlayıcı tick'ini sürer. Yani "sistem saati" ve preemption'ın kalbi de bir IRQ'dur — ayrıntısı [[linux-time]] ve [[linux-scheduler]] modüllerinde. <code>/proc/interrupts</code>'taki <code>LOC</code> (Local timer) satırının her CPU'da neden sürekli arttığını da bu açıklar.</p>`
   },
   underHood: {
-    html: '<p class="prose">Kesme bir süreç bağlamında (process context) değil, kesme bağlamında (interrupt context) çalışır: uyuyamaz, bloklayamaz. Çekirdek tarafındaki yol (adlar Elixir\'de kaynağa gider):</p>' +
+    html: '<p class="prose">Üst yarı bir süreç bağlamında (process context) değil, kesme bağlamında (interrupt context) çalışır: uyuyamaz, bloklayamaz. Bir aygıt MSI vektörü attığında çekirdeğin izlediği yol (x86-64; adlar Elixir\'de kaynağa gider):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">donanım IRQ</span><span class="where">APIC / denetleyici</span><p>Aygıt bir kesme hattını veya mesaj-sinyalli kesme (MSI) yollar; CPU çalışan işi durdurur.</p></div></li>' +
-      '<li class="boundary"><div>kesme girişi · süreç → kesme bağlamı</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/handle_irq_event" target="_blank" rel="noopener">handle_irq_event()</a><span class="where">kernel/irq/handle.c</span><p>Kayıtlı işleyiciyi (üst yarı) çağırır; sürücünün <code>request_irq</code> ile verdiği fonksiyon burada çalışır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/raise_softirq" target="_blank" rel="noopener">raise_softirq()</a><span class="where">kernel/softirq.c</span><p>Ağır işi alt yarı olarak işaretler; hemen ya da ksoftirqd içinde çalışır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">file_operations</span><span class="where">sürücü (driver)</span><p>Karakter aygıtı (character device): <code>open/read/write</code> çağrıları bu yapıdaki fonksiyonlara eşlenir; aygıt /dev altında bir dosya gibi görünür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">donanım IRQ → IDT</span><span class="where">APIC / IO-APIC / MSI</span><p>Aygıt bir hattı tetikler ya da bir MSI mesajı yazar; Local APIC CPU\'yu keser ve IDT\'deki ilgili vektörün giriş noktasına atlatır.</p></div></li>' +
+      '<li class="boundary"><div>kesme girişi · süreç bağlamı → kesme bağlamı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/common_interrupt" target="_blank" rel="noopener">common_interrupt()</a><span class="where">arch/x86/kernel/irq.c</span><p>Dış aygıt vektörlerinin ortak IDT giriş noktası; vektörü Linux IRQ numarasına çevirip çekirdeğin genel IRQ akışına verir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/handle_edge_irq" target="_blank" rel="noopener">handle_edge_irq() / generic_handle_irq</a><span class="where">kernel/irq/chip.c</span><p>IRQ numarasının <code>irq_desc</code>\'ini bulur; denetleyiciyi onaylar (ack/mask) ve akış tipine göre işleyici zincirini çağırmaya hazırlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/handle_irq_event" target="_blank" rel="noopener">handle_irq_event()</a><span class="where">kernel/irq/handle.c</span><p>Üst yarı: <code>irqaction</code> zincirini gezer, sürücünün <code>request_irq</code> ile verdiği <code>action-&gt;handler</code>\'ı çağırır. Shared IRQ\'da her işleyici IRQ_NONE/IRQ_HANDLED döner.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/irq_exit" target="_blank" rel="noopener">irq_exit() → __do_softirq()</a><span class="where">kernel/softirq.c</span><p>Kesmeden çıkışta bekleyen alt yarılar (softirq) bütçe dahilinde işlenir; bütçe dolarsa kalanı <code>ksoftirqd</code>\'ye devredilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/net_rx_action" target="_blank" rel="noopener">net_rx_action()</a><span class="where">net/core/dev.c</span><p>Örnek bir softirq işleyicisi (NET_RX): NAPI yoklamasıyla paketleri toplu işler ve girdi/protokol katmanına, oradan da onu bekleyen uygulamaya iletir.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Alt yarı üç biçimde olur: <strong>softirq</strong> (çekirdeğin kendi, statik tanımlı, yüksek başarımlı yolları — ağ, blok), <strong>tasklet</strong> (softirq üstüne kurulu, sürücüler için kolay), <strong>workqueue</strong> (süreç bağlamında çalışır, yani uyuyabilir). Uyuması gereken iş workqueue\'ya gider.</p>'
+      '<p class="prose" style="margin-top:14px">Alt yarı üç biçimde olur: <strong>softirq</strong> (çekirdeğin kendi, statik tanımlı, yüksek başarımlı yolları — ağ, blok, timer), <strong>tasklet</strong> (softirq üstüne kurulu, sürücüler için kolay, tek CPU\'da serileştirilmiş), <strong>workqueue</strong> (süreç bağlamında çalışır, yani uyuyabilir). Uyuması gereken iş workqueue\'ya veya threaded IRQ\'ya (<code>request_threaded_irq</code>) gider. Veri en sonunda bir karakter aygıtının <code>file_operations</code> yapısı üzerinden kullanıcıya ulaşır — aygıt /dev altında bir dosya gibi görünür.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Gerçek kesme sayaçlarına bak', p: 'Her kesme kaynağının, her CPU\'da kaç kez tetiklendiğini görebilirsin. Fareyi oynat, bir tuşa bas ve tekrar bak: ilgili satır artar.',
-        shells: [{ label: 'terminal', copy: 'cat /proc/interrupts', pre: '<span class="c">$</span> cat /proc/interrupts\n           CPU0       CPU1\n 26:          3          0  IO-APIC  4-edge      ttyS0\n 32:          0        574  PCI-MSIX ...         virtio0-stats\n 35:         58          0  PCI-MSIX ...         virtio9-input\n<span class="c"># "input" satırı giriş aygıtı kesmeleri</span>' }] },
-      { h3: '2. Alt yarıları (softirq) gör', p: 'Alt yarı işinin tür türe dağılımı burada. NET_RX (ağ alımı) ve TIMER genelde en yüksektir.',
-        shells: [{ label: 'terminal', copy: 'cat /proc/softirqs', pre: '<span class="c">$</span> cat /proc/softirqs\n                 CPU0       CPU1\n      TIMER:      75409      66161\n     NET_RX:     100863      97100\n    TASKLET:         91        467\n        RCU:       6480       6518' }] },
-      { h3: '3. Aygıt dosyalarını listele', p: 'Her karakter (c) veya blok (b) aygıtı, bir sürücüye bağlı bir dosyadır. Baştaki harf türü, sayılar (major, minor) hangi sürücü ve hangi aygıt olduğunu söyler.',
-        shells: [{ label: 'terminal', copy: 'ls -l /dev | head', pre: '<span class="c">$</span> ls -l /dev | head\ncrw-rw-rw- 1 root root  1,  7 ... full\ncrw------- 1 root root 10,183 ... hwrng\ncrw-r--r-- 1 root root  1, 11 ... kmsg\nbrw------- 1 root root  7,  0 ... loop0\n<span class="c"># c = karakter aygıtı, b = blok aygıtı</span>' }] }
+      { h3: '1. Gerçek kesme sayaçlarına bak', p: 'Her kesme kaynağının, her CPU\'da kaç kez tetiklendiğini görebilirsin. Soldaki sütun IRQ numarası, sağdaki alan denetleyici tipi (IO-APIC / PCI-MSI) ve aygıt adıdır. Fareyi oynat, bir tuşa bas ve tekrar bak: ilgili satır artar. Alttaki büyük harfli satırlar (LOC, RES, TLB) donanım değil, çekirdeğin kendi iç kesmeleridir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/interrupts', pre: '<span class="c">$</span> cat /proc/interrupts\n           CPU0       CPU1\n 26:          3          0  IO-APIC  4-edge      ttyS0\n 32:          0        574  PCI-MSI  ...         virtio0-stats\n 35:         58          0  PCI-MSI  ...         virtio9-input\n<span class="hi">LOC:</span>     128044     119377  Local timer interrupts\n<span class="hi">RES:</span>       4821       5903  Rescheduling interrupts\n<span class="hi">TLB:</span>        310        288  TLB shootdowns\n<span class="c"># LOC = yerel APIC timer kesmesi (tick); her CPU\'da sürekli artar</span>' }] },
+      { h3: '2. Alt yarıları (softirq) gör', p: 'Alt yarı işinin türe göre dağılımı burada; sütunlar deepDive\'daki sabit softirq türleridir. NET_RX (ağ alımı) ve TIMER genelde en yüksektir, RCU sürekli artar. Ağ yüklü bir sunucuda NET_RX\'in neden tavan yaptığını buradan görürsün.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/softirqs', pre: '<span class="c">$</span> cat /proc/softirqs\n                 CPU0       CPU1\n         HI:          0          2\n      TIMER:      75409      66161\n     NET_TX:        140        118\n     NET_RX:     100863      97100\n    TASKLET:         91        467\n        RCU:       6480       6518' }] },
+      { h3: '3. Bir kesmenin CPU affinity\'sini oku', p: 'Her IRQ hangi CPU(lar)da işlenebileceğini bir bit maskesinde tutar. default_smp_affinity yeni kesmelerin varsayılan maskesidir; smp_affinity_list ise belirli bir IRQ\'nun hangi CPU\'lara bağlı olduğunu okunur biçimde verir. (Değiştirmek root ister; okumak serbest.)',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/irq/default_smp_affinity; echo "---"; cat /proc/irq/*/smp_affinity_list 2>/dev/null | sort | uniq -c | head', pre: '<span class="c">$</span> cat /proc/irq/default_smp_affinity\nff                     <span class="c"># 8 CPU: hepsi uygun (0xff = 1111_1111)</span>\n<span class="c">$</span> cat /proc/irq/32/smp_affinity_list   <span class="c"># örnek IRQ</span>\n0-7\n<span class="c"># bazı IRQ\'lar tek CPU\'ya sabitlenmiş olabilir (ör. "1" → yalnız CPU1)</span>' }] },
+      { h3: '4. ksoftirqd thread\'lerini gör', p: 'softirq seli bir kesmenin dönüşünde bitmezse her CPU için bir tane olan ksoftirqd/N çekirdek thread\'ine devredilir. ps ile bunları saysan, çekirdeğin kaç mantıksal CPU gördüğünü de görürsün.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ps -eo pid,comm | grep ksoftirqd', pre: '<span class="c">$</span> ps -eo pid,comm | grep ksoftirqd\n     13 ksoftirqd/0\n     21 ksoftirqd/1\n<span class="c"># her mantıksal CPU için bir thread; top\'ta yüksek CPU = kesme baskısı</span>' }] },
+      { h3: '5. Aygıt dosyalarını listele', p: 'Her karakter (c) veya blok (b) aygıtı, bir sürücüye bağlı bir dosyadır. Baştaki harf türü, sayılar (major, minor) hangi sürücü ve hangi aygıt olduğunu söyler. Kesmenin taşıdığı veri en sonunda böyle bir dosya üzerinden uygulamaya ulaşır.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ls -l /dev | head', pre: '<span class="c">$</span> ls -l /dev | head\ncrw-rw-rw- 1 root root  1,  7 ... full\ncrw------- 1 root root 10,183 ... hwrng\ncrw-r--r-- 1 root root  1, 11 ... kmsg\nbrw------- 1 root root  7,  0 ... loop0\n<span class="c"># c = karakter aygıtı, b = blok aygıtı; sayılar (major, minor)</span>' }] }
     ]
   },
   quiz: {
@@ -162,7 +223,9 @@ var MODULE = {
       { q: 'Aşağıdakilerden hangisi süreç bağlamında çalıştığı için <em>uyuyabilir</em>?', opts: ['softirq', 'tasklet', 'workqueue'], answer: 'workqueue',
         ok: 'Doğru. workqueue bir çekirdek iş parçacığında, süreç bağlamında çalışır; bloklayabilir/uyuyabilir. softirq ve tasklet kesme bağlamındadır, uyuyamaz.', no: 'İpucu: hangisi bir çekirdek thread\'inde, süreç bağlamında çalışır?' },
       { q: '/dev/input... gibi bir karakter aygıtına yapılan <code>read()</code> çağrısı nereye gider?', opts: ['Doğrudan donanıma', 'Sürücünün file_operations fonksiyonuna', 'Disk üzerindeki bir dosyaya'], answer: 'Sürücünün file_operations fonksiyonuna',
-        ok: 'Doğru. VFS çağrıyı aygıtın sürücüsünün kaydettiği file_operations.read fonksiyonuna yönlendirir; aygıt bir dosya gibi görünür ama arkasında sürücü kodu vardır.', no: 'İpucu: aygıt bir dosya gibi görünür; open/read/write hangi yapıya eşlenir?' }
+        ok: 'Doğru. VFS çağrıyı aygıtın sürücüsünün kaydettiği file_operations.read fonksiyonuna yönlendirir; aygıt bir dosya gibi görünür ama arkasında sürücü kodu vardır.', no: 'İpucu: aygıt bir dosya gibi görünür; open/read/write hangi yapıya eşlenir?' },
+      { q: 'İki aygıt aynı IRQ hattını paylaşıyorsa (shared IRQ), kesme gelince ne olur?', opts: ['Çekirdek rastgele birini seçer', 'O hatta kayıtlı tüm işleyiciler sırayla çağrılır; her biri kesmenin kendisinden olup olmadığına bakar', 'Kesme düşürülür'], answer: 'O hatta kayıtlı tüm işleyiciler sırayla çağrılır; her biri kesmenin kendisinden olup olmadığına bakar',
+        ok: 'Doğru. irq_desc\'in irqaction zinciri gezilir; her işleyici kendi donanımına bakıp IRQ_NONE (benden değil) ya da IRQ_HANDLED döner.', no: 'İpucu: çekirdek hangi işleyicinin sahiplendiğini önceden bilmez; ne yapması gerekir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 13', title: 'Açılış süreci', desc: 'Firmware\'den systemd\'ye: makine açıldığında çekirdek nasıl yüklenir ve ilk süreç nasıl doğar?' },
@@ -170,7 +233,11 @@ var MODULE = {
     { href: 'https://man7.org/linux/man-pages/man5/proc_interrupts.5.html', text: 'man proc_interrupts', note: '/proc/interrupts biçimi' },
     { href: 'https://lwn.net/Kernel/LDD3/', text: 'Linux Device Drivers, 3. baskı', note: 'ücretsiz; Böl. 10 kesmeler' },
     { href: 'https://0xax.gitbooks.io/linux-insides/content/Interrupts/', text: 'linux-insides — Interrupts', note: 'çekirdek kaynak gezintisi' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/softirq.c', text: 'kernel/softirq.c', note: 'alt yarı, Elixir' }
+    { href: 'https://docs.kernel.org/core-api/genericirq.html', text: 'Kernel docs: generic IRQ', note: 'irq_desc / irq_chip / akış' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/softirq.c', text: 'kernel/softirq.c', note: 'softirq, ksoftirqd, Elixir' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/irq/manage.c', text: 'kernel/irq/manage.c', note: 'request_threaded_irq, affinity' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/include/linux/interrupt.h', text: 'include/linux/interrupt.h', note: 'softirq enum, bayraklar' },
+    { href: 'https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html', text: 'Intel SDM Vol. 3A', note: 'Böl. 6: Interrupts & IDT' }
   ],
   pageTitle: 'Kesmeler ve Sürücüler'
 };

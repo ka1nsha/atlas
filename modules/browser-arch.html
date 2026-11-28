@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Tarayıcı mimarisi ve süreç izolasyonu</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.procmap { display: grid; gap: 7px; margin-top: 4px; }
+.procmap .p { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 9px 12px; transition: border-color .15s, background .15s; }
+.procmap .p.hot { border-color: var(--track); background: var(--track-soft); }
+.procmap .p b { color: var(--track); font-family: var(--f-mono); font-size: 12.5px; }
+.procmap .p span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.procmap .p .tag { display: inline-block; font-size: 10.5px; font-family: var(--f-mono); border: 1px solid var(--line); border-radius: 5px; padding: 0 5px; margin-left: 6px; color: var(--muted); }
+.procmap .p .tag.sbx { color: var(--track); border-color: var(--track); }
+.ipcbar { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); border-top: 1px dashed var(--line); padding-top: 8px; }
+/* süreç rolleri / güven şeridi (linux-vm .bitstrip deseninden) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 200px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'browser',
+  crumbs: 'tarayıcı › mimari › modül 1',
+  eyebrow: 'Modül 1 · Tarayıcı güvenliği',
+  titleHTML: 'Tarayıcı mimarisi: çok süreçli tasarım ve site isolation',
+  lede: 'Modern bir tarayıcı tek bir program değil, birbirine güvenmeyen süreçlerin bir topluluğudur. Bu modül, bir sekmenin neden ayrı bir süreçte çalıştığını, renderer\'ın neden sandbox içine kapatıldığını ve site isolation\'ın bir web sitesini diğerinden donanım düzeyinde nasıl ayırdığını gösterir.',
+  meta: ['~30 dk', 'izlek başlangıcı', 'mimari: Chromium (çok süreçli)', 'derinlik: tasarım belgesi + süreç modeli + deney'],
+  intuition: {
+    paras: [
+      'Bir tarayıcı, dünyadaki en düşmanca girdiyi işler: rastgele web sitelerinden gelen, güvenilmeyen kod. Tek süreçli bir tasarımda bir sitedeki tek bir bellek hatası tüm tarayıcıyı — ve dolayısıyla açık diğer tüm sekmeleri, çerezleri, parolaları — ele geçirebilirdi. Çözüm, işi <b>ayrıcalık düzeyine</b> göre süreçlere bölmektir: güvenilen küçük bir çekirdek (browser process) ile, güvenilmeyen içeriği işleyen çok sayıda kısıtlı süreç (renderer).',
+      'İki fikir güvenliği taşır. <b>Renderer sandbox</b>: web içeriğini (HTML ayrıştırma, JS çalıştırma) işleyen süreç, işletim sistemine neredeyse hiç doğrudan erişemez — dosya açamaz, ağ soketi kuramaz, yalnızca browser process\'e mesaj (IPC) gönderir. <b>Site isolation</b>: farklı siteler (origin) ayrı renderer süreçlerine konur; böylece bir sitenin belleğindeki veri, başka bir sitenin ele geçirdiği renderer tarafından okunamaz. Bu ikisi birlikte, bir renderer tümüyle ele geçirilse bile saldırganı dar bir kutuda tutar.'
+    ],
+    ideas: [
+      { b: 'Güven sınırı = süreç sınırı', span: 'Browser process güvenilir ve ayrıcalıklıdır; renderer güvenilmez ve kısıtlıdır. İkisi arasındaki tek köprü denetlenen IPC kanalıdır.' },
+      { b: 'Sandbox = reddet-öntanımlı', span: 'Renderer\'ın syscall yüzeyi daraltılır (seccomp-bpf, job object, ayrı namespace); izin verilmeyen her şey reddedilir.' },
+      { b: 'Site isolation = origin başına süreç', span: 'a.com ve b.com farklı süreçlerde çalışır; Spectre gibi yan-kanal sızıntıları bile süreç sınırını aşamaz.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir sekme açıldığında süreçler',
+    intro: 'Kullanıcı <code>a.com</code>\'u açıp içinde <code>b.com</code>\'dan bir iframe gömülü bir sayfaya gider. Adımla: her aşamada hangi sürecin ne yaptığını ve güven sınırının nerede olduğunu izle.',
+    codeLabel: 'süreç olayları',
+    cmd: 'chrome://process-internals',
+    foot: 'Basitleştirilmiş model. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// kullanıcı adres çubuğuna a.com yazar</span>' },
+      { t: 'browser: a.com için navigation başlat' },
+      { t: 'browser: a.com\'a uygun renderer seç/oluştur' },
+      { t: 'renderer(a): HTML ayrıştır, JS çalıştır' },
+      { t: 'renderer(a): &lt;iframe src=b.com&gt; görüldü' },
+      { t: 'browser: b.com ayrı site → yeni renderer' },
+      { t: 'renderer(b): b.com içeriğini ayrı süreçte işle' },
+      { t: 'renderer(a): dosya açmak ister → IPC ile browser\'a sor' },
+      { t: 'browser: politika kontrol → izin/ret' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Browser process navigation başlatır', hot: ['browser'],
+        text: 'Ayrıcalıklı <b>browser process</b> adres çubuğunu, ağı, diski ve kullanıcı arayüzünü yönetir. Navigation kararını o verir; güvenilen taraf burasıdır.',
+        term: ['browser: güvenilir çekirdek', 'ağ + disk + UI burada'] },
+      { pc: [3], title: 'a.com için renderer', hot: ['rA'],
+        text: 'a.com\'un içeriğini işlemek için bir <b>renderer</b> süreci seçilir. Bu süreç sandbox içindedir: diske, ağa, diğer süreçlere doğrudan erişemez.',
+        term: ['renderer(a) kuruldu', 'sandbox: aktif'] },
+      { pc: [4], title: 'Güvenilmeyen kod renderer\'da çalışır', hot: ['rA'],
+        text: 'HTML ayrıştırma ve JS yürütme — yani saldırı yüzeyinin büyük kısmı — burada olur. Bir bellek hatası bu süreci ele geçirse bile sandbox dışarı çıkışı engeller.',
+        term: ['renderer(a): JS + DOM', 'bellek hatası → kutuda kalır'] },
+      { pc: [5,6,7], title: 'b.com ayrı sürece: site isolation', hot: ['rA','rB'],
+        text: 'Gömülü <code>b.com</code> iframe\'i <b>ayrı bir renderer</b> sürecine konur. a.com\'u ele geçiren bir saldırgan, b.com\'un belleğindeki verilere (örn. oturum verisi) erişemez — çünkü o veri başka bir sürecin adres alanındadır.',
+        term: ['renderer(b) ayrı süreç', 'a → b belleği: erişilemez'] },
+      { pc: [8,9], title: 'Ayrıcalıklı iş için IPC', hot: ['rA','browser'],
+        text: 'Renderer bir dosya açmak gibi ayrıcalıklı bir iş isterse bunu kendisi yapamaz; browser process\'e <b>IPC</b> ile sorar. Browser isteği politikaya göre denetler ve izin verir ya da reddeder. Bu denetlenen köprü, sandbox\'ın kalbidir.',
+        term: ['renderer → IPC → browser', 'browser: politika denetimi'] }
+    ],
+    render: function (s, el, u) {
+      var procs = [
+        { id: 'browser', b: 'browser process', s: 'ağ · disk · UI · navigation', sbx: false, label: 'güvenilir' },
+        { id: 'rA', b: 'renderer · a.com', s: 'HTML + JS + DOM (a.com)', sbx: true },
+        { id: 'rB', b: 'renderer · b.com', s: 'HTML + JS + DOM (b.com)', sbx: true }
+      ];
+      var hot = s.hot || [];
+      var html = procs.map(function (p) {
+        if (p.id === 'rB' && hot.indexOf('rB') < 0 && !(s.pc && s.pc.indexOf(6) >= 0)) {
+          // show b only once created
+        }
+        var tag = p.sbx ? '<span class="tag sbx">sandbox</span>' : '<span class="tag">güvenilir</span>';
+        return '<div class="p' + (hot.indexOf(p.id) >= 0 ? ' hot' : '') + '"><b>' + p.b + tag + '</b><span>' + u.esc(p.s) + '</span></div>';
+      }).join('');
+      el.innerHTML = '<div class="procmap">' + html + '</div>' +
+        '<div class="ipcbar">güven sınırı: renderer ⟷ browser arasındaki IPC kanalı — tek geçiş noktası</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: süreç modeli, sandbox ve güven sınırı',
+    html: `<p class="lead">Çok süreçli tasarımın iskeleti basit: güvenilir bir browser process, güvenilmez renderer süreçleri. Asıl ayrıntı, bu süreçlerin tam olarak hangi rolleri üstlendiğinde, "site" kelimesinin ne anlama geldiğinde, sandbox'ın her işletim sisteminde hangi çekirdek mekanizmasına dayandığında ve iki süreç arasındaki Mojo mesajının güven sınırında nasıl doğrulandığında saklı. Bu bölüm o katmanı Chromium tasarım belgeleri seviyesinde açar; açıklamalar Türkçe özetlenmiştir, kaynak metin birebir aktarılmamıştır.</p>
+
+<h3>1. Üç kazanç: dayanıklılık, güvenlik, paralellik</h3>
+<p>Süreçlere bölmenin üç ayrı getirisi vardır. <b>Dayanıklılık</b>: bir sekmenin (renderer) çökmesi tüm tarayıcıyı düşürmez, yalnızca o sekme "Aw, Snap" verir. <b>Paralellik</b>: çok çekirdekli CPU'larda sekmeler gerçekten paralel ayrıştırılır ve çalışır. <b>Güvenlik</b>: güvenilmeyen web kodu, ayrıcalıklı çekirdekten uzakta, kısıtlı bir süreçte izole edilir. Güvenlik açısından belirleyici olan üçüncüsüdür: saldırı yüzeyinin büyük kısmını (HTML ayrıştırıcı, CSS, JS motoru, görüntü/font çözücüler) küçük ve güvenilir bir çekirdekten söküp ayrı bir kutuya kapatmak.</p>
+<p>Temel ilke tek cümleyle şudur: <b>renderer düşmüş kabul edilir</b>. Tasarım, "renderer ele geçirilmez" varsayımına değil, "renderer ele geçirildiğinde saldırganın eline ne geçer" sorusuna göre kurulur. Browser process ile güvenilmez içerik arasındaki görünür ayraç çoğu zaman "ölüm çizgisi" (line of death) olarak anılır: bu çizginin güvenilmez tarafından gelen hiçbir şeye browser güvenmez.</p>
+
+<h3>2. Süreç modeli ve Servicification: kim neyi yapar</h3>
+<p>Modern Chromium tek bir browser + çok sayıda renderer'dan ibaret değildir; işlevler ayrı <b>servislere</b> bölünmüştür (Chromium bu uzun soluklu yeniden yapılanmaya <i>Servicification</i> der). Her servis kendi sürecinde, kendi ayrıcalık düzeyinde koşabilir ve diğerleriyle yalnızca Mojo IPC üzerinden konuşur.</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">ayrıcalıklı · güvenilir</span><span class="nm">browser process (çekirdek)</span></div>
+  <div class="bitcell"><span class="r">utility</span><span class="nm">network service</span></div>
+  <div class="bitcell"><span class="r">utility</span><span class="nm">storage · audio · data decoder</span></div>
+  <div class="bitcell"><span class="r">kısmi sandbox</span><span class="nm">gpu process</span></div>
+  <div class="bitcell sec wide"><span class="r">güvenilmez · sandbox</span><span class="nm">renderer · site A (Blink + V8)</span></div>
+  <div class="bitcell sec wide"><span class="r">güvenilmez · sandbox</span><span class="nm">renderer · site B (OOPIF)</span></div>
+  <span class="legend">Mavi = ayrıcalıklı/güvenilir, kırmızı = güvenilmez/kutulanmış. Renderer sayısı site sayısıyla artar; servisler tek süreçte toplanabilir.</span>
+</div>
+<div class="deflist">
+<div><dt>browser process</dt><dd>Tek ve ayrıcalıklı çekirdek: adres çubuğu, sekmeler, navigation kararları, çerez/parola deposu, disk ve kullanıcı girdisi burada. Tüm güven burada toplanır; amaç bu süreci olabildiğince küçük ve denetlenebilir tutmaktır.</dd></div>
+<div><dt>renderer process</dt><dd>Web içeriğini işleyen süreç: Blink (HTML/CSS/DOM, layout) ve V8 (JavaScript). Saldırı yüzeyinin çoğu burada; bu yüzden en sıkı sandbox buna uygulanır. JS motorunun kendisi başlı başına bir zafiyet kaynağıdır (bkz. [[browser-v8]]).</dd></div>
+<div><dt>GPU process</dt><dd>Compositing, raster ve WebGL komutlarını yürütür. Doğrudan GPU sürücüsüne eriştiği için renderer kadar sıkı kutulanamaz; yine de ayrı bir süreçtir, böylece sürücü çökmesi tarayıcıyı düşürmez.</dd></div>
+<div><dt>network service</dt><dd>Tüm ağ trafiğini (HTTP, TLS, DNS, soketler) yürüten bir utility servisi. Ağı renderer'dan da browser'ın geri kalanından da ayırır; kendi ayrı süreci olarak çalışabilir (out-of-process) ya da düşük bellekli cihazlarda browser içine alınabilir (in-process).</dd></div>
+<div><dt>utility processes</dt><dd>Kısa ömürlü, dar görevli, çoğu zaman sıkıca kutulanmış süreçler: ses (audio service), depolama, veri çözme (image/JSON decode), CDM gibi. İlke hep aynı: güvenilmez veya kırılgan bir işi ayrı ve kısıtlı bir süreçte yap.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">Chromium · Multi-process Architecture</div><p>Tasarım dünyayı iki role ayırır: tek bir browser süreci kalıcı kaynaklara (disk, ağ, kullanıcı girdisi) erişir; çok sayıda renderer süreci yalnızca web içeriğini işler ve kaynağa erişmek için her zaman browser'dan geçmek zorundadır. Servicification ile ağ, depolama, ses gibi alt sistemler de ayrı servislere taşınmış, her biri kendi ayrıcalık sınırına oturtulmuştur.</p></div>
+
+<h3>3. Site isolation: "site" tam olarak nedir?</h3>
+<p>Site isolation'ın birimi tek bir URL ya da tam origin değil, <b>site</b>'tır ve site = <code>scheme + eTLD+1</code> (kayıtlanabilir alan adı) olarak tanımlanır. Yani <code>https://a.example.com</code> ile <code>https://b.example.com</code> aynı sitedir (ikisi de <code>example.com</code>), ama <code>https://example.com</code> ile <code>https://example.org</code> ayrı sitelerdir. Bu, origin'den biraz daha kaba bir sınırdır; sebebi uyumluluktur, çünkü aynı sitenin alt alan adları <code>document.domain</code> ile birbirine script yazabilir.</p>
+<p>Chromium bunu <b>process-per-site-instance</b> modeliyle uygular. İki kavram işin merkezinde: <b>SiteInstance</b>, birbirine script yazabilen aynı siteye ait çerçevelerin kümesidir ve bir sürece eşlenir; <b>BrowsingInstance</b> ise birbirine erişebilen (ör. <code>window.open</code> ile açılmış) ilişkili sekme/çerçeve grubudur. Aynı site farklı BrowsingInstance'larda ayrı süreçlere düşebilir. Varsayılan "site" tanımının yetmediği yerde daha sıkı <b>origin</b>-anahtarlı izolasyon da vardır (ör. <code>Origin-Agent-Cluster</code> başlığıyla açılan).</p>
+
+<h3>4. Spectre neden site isolation'ı zorunlu kıldı</h3>
+<p>Site isolation uzun süre isteğe bağlı bir sağlamlaştırmaydı; onu <b>varsayılan</b> yapan şey 2018'deki <b>Spectre</b> oldu. Spectre, spekülatif yürütmenin (speculative execution) bıraktığı mikro-mimari izleri bir zamanlama yan-kanalıyla okuyarak, bir sürecin <i>kendi adres alanındaki</i> belleği — süreç içi dil/bellek sınırlarını delip — sızdırabilir. Spekülatif yürütmenin donanım tarafı ve neden yazılımla tam kapatılamadığı [[linux-vm]] modülünde işleniyor.</p>
+<p>Can alıcı nokta şudur: Spectre süreç <i>içi</i> bir okuma kanalıdır. Eğer <code>a.com</code> ve <code>b.com</code> aynı renderer sürecinde olsaydı, <code>a.com</code>'un kötü JS'i aynı adres alanındaki <code>b.com</code> verisini (oturum belirteci, parola yöneticisi dolgusu, cross-origin yanıt gövdeleri) sızdırabilirdi. Her siteyi ayrı sürece koymak, bir saldırganın spekülatif olarak okuyabileceğini "zaten aynı sitenin verisi" ile sınırlar — süreç sınırı, yazılımla kapatılamayan bir kanalın önünde donanımsal bir duvar haline gelir. Site isolation masaüstünde varsayılan açıldı; bellek kısıtlı Android'de ise başlangıçta yalnızca kullanıcıların parola girdiği siteler için seçici uygulandı.</p>
+<div class="manpage src-docs"><div class="ref">Chromium · Site Isolation</div><p>İlke: bir web sitesinin içerik ve verileri, başka bir sitenin içeriğinden ayrı bir işletim sistemi sürecinde tutulur. Cross-origin veriye erişim, renderer içindeki bir yazılım kontrolü olmaktan çıkıp süreç sınırında — işletim sisteminin bellek koruması tarafından — zorlanan bir güvenceye dönüşür. Böylece bir renderer'daki bellek güvenliği hatası ya da Spectre türü bir yan-kanal bile başka bir sitenin verisini kendiliğinden ifşa etmez.</p></div>
+
+<h3>5. OOPIF: çerçeve ağacını süreçlere dağıtmak</h3>
+<p>Bir sayfa kendi sitesinden farklı bir siteyi <code>&lt;iframe&gt;</code> ile gömdüğünde, o çerçeve <b>ayrı bir renderer sürecinde</b> render edilir: buna <b>out-of-process iframe (OOPIF)</b> denir. Tek bir sekmenin çerçeve ağacı (frame tree) artık tek bir sürece ait değildir; her düğüm kendi sitesinin sürecine düşebilir. Ana çerçevenin sürecinde, cross-site çerçevenin yerine içeriği olmayan bir <i>proxy</i> (vekil) durur; gerçek içerik öteki süreçtedir ve nihai görüntü GPU process'te birleştirilir (composite).</p>
+<p>Güvenlik sonucu nettir: <code>a.com</code>'u ele geçiren bir renderer, aynı sekmede gömülü <code>b.com</code> çerçevesinin DOM'una ya da belleğine erişemez, çünkü o içerik başka bir sürecin adres alanındadır. Bu modeli mümkün kılan şey, sayfanın render motorunun (Blink) çerçeveleri ayrı süreçlere dağıtacak biçimde yeniden kurulmasıdır; render hattının kendisi [[browser-engine]] modülünde ele alınır.</p>
+
+<h3>6. Renderer sandbox: OS düzeyinde hapsetme</h3>
+<p>Sandbox bir yazılım kontrolü değil, <b>işletim sistemi çekirdeğinin zorladığı</b> bir hapistir. Hedef her platformda aynıdır: renderer'ın çekirdeğe açılan yüzeyini (syscall, dosya, soket, sürücü) olabildiğince daraltmak, böylece renderer tümüyle ele geçirilse bile doğrudan yapabileceği neredeyse hiçbir şey kalmasın. Mekanizmalar platforma göre değişir:</p>
+<div class="deflist">
+<div><dt>Linux</dt><dd>İki katman. <b>Katman 1</b>: kullanıcı/PID/ağ namespace'leriyle süreç kendi daraltılmış dünyasına kapatılır (ayrıcalıksız user namespace üzerinden; eski kurulumlarda SUID yardımcı) — namespace'lerin mekaniği [[linux-namespaces]]. <b>Katman 2</b>: seccomp-bpf ile izin verilen syscall kümesi bir BPF filtresine indirgenir; filtre dışı her çağrı reddedilir. Çekirdeğin zorladığı bu tür politika katmanlarının genel çerçevesi [[linux-lsm]].</dd></div>
+<div><dt>Windows</dt><dd>Renderer; çok kısıtlı bir token, düşük/"untrusted" bütünlük seviyesi (integrity level) ve bir job object içinde çalışır; ayrı pencere istasyonu/masaüstü ile UI'dan koparılır; <code>win32k</code> syscall kilidi (lockdown) grafiksel çekirdek yüzeyini kapatır. Daha yeni kurulumlar ek bir katman olarak <b>AppContainer</b> (yetenek temelli izolasyon) kullanır.</dd></div>
+<div><dt>macOS</dt><dd>Seatbelt sandbox: bir profil (<code>.sb</code> kuralları) ile dosya, ağ, Mach ve IPC erişimi reddet-öntanımlı kurallara bağlanır. Aynı çekirdek mekanizması ve profillerin dili [[macos-sandbox]] modülünde.</dd></div>
+</div>
+<p>Linux'ta süreçler çoğu zaman sıfırdan başlatılmaz; önceden kurulmuş bir <b>zygote</b> sürecinden fork edilir. Zygote, pahalı başlatmayı bir kez yapar ve yeni renderer'ları hızla çatallar; sandbox'ın bir kısmı da burada kurulur. Bu, Android'in uygulama başlatma modeliyle aynı fikirdir.</p>
+<div class="manpage src-docs"><div class="ref">Chromium · Sandbox</div><p>Sandbox iki role dayanır: ayrıcalıklı <i>broker</i> (browser) ve kısıtlanmış <i>target</i> (renderer). Target, işletim sistemi kaynaklarına doğrudan erişemez; politikaya tabi her işlem broker'a devredilir. Tasarım hedefi, hedef sürecin çekirdekle ve sistemle temas yüzeyini mümkün olan en aza indirmektir.</p></div>
+
+<h3>7. Mojo ve IPC: güven sınırında mesaj doğrulama</h3>
+<p>Süreçler arasındaki tek köprü IPC'dir ve modern Chromium bunu <b>Mojo</b> ile yapar (eski <i>legacy IPC</i> kademeli olarak Mojo'ya taşınmaktadır). Arayüzler <code>.mojom</code> IDL dosyalarında tanımlanır; iki süreç bir <i>message pipe</i> üzerinden bu arayüzlerin metodlarını çağırır. Güvenlik açısından kritik nokta şudur: <b>browser, renderer'dan gelen hiçbir mesaja güvenmez</b>. Mojo, tiplerin temel biçimsel doğrulamasını üretir; ama anlamsal doğrulama (bu origin bu kaynağı isteyebilir mi, bu indis sınırda mı) elle yazılır ve her zaman <i>ayrıcalıklı tarafta</i> yapılmak zorundadır.</p>
+<p>Geçersiz ya da kuralları zorlayan bir mesaj geldiğinde browser, yalnızca o isteği reddetmez: gönderen renderer'ı <b>kötü mesaj (bad message)</b> olarak işaretleyip öldürür — çünkü böyle bir mesaj büyük olasılıkla ele geçirilmiş bir renderer demektir. Bu yaklaşımı özetleyen Chromium kuralı "<b>Rule of 2</b>"dir: güvenilmez girdi işleme, bellek-güvensiz bir dil (C/C++) ve sandbox'sız çalışma — bu üçünden en fazla ikisi aynı anda bir araya gelebilir. Üçü birden olursa iş sandbox'lı bir sürece taşınır.</p>
+<div class="manpage src-docs"><div class="ref">Chromium · Mojo &amp; IPC güvenliği</div><p>Daha az ayrıcalıklı bir süreçten gelen tüm girdi güvenilmez kabul edilir ve ayrıcalıklı tarafta doğrulanır. Mojo arayüzleri üzerinden gelen mesajlar tip ve biçim için denetlenir; semantik kurallar ihlal edildiğinde bağlantı sonlandırılır ve gönderen süreç kapatılır. Güven sınırı her zaman süreç sınırıdır.</p></div>
+
+<h3>8. Broker deseni ve saldırgan gözüyle sandbox escape</h3>
+<p>Renderer'ın hiçbir ayrıcalıklı işi kendi yapamaması, pratikte <b>broker deseni</b> demektir: dosya açma, çerez okuma, ağ isteği gibi her işlem için renderer, browser'a (broker) bir Mojo isteği gönderir; broker politikayı uygular ve işi kendi adına yapar. Güven sınırındaki tüm denetim bu tek kapıda toplanır.</p>
+<p>Saldırgan açısından bunun anlamı şudur: bir renderer'ı ele geçirmek (örn. bir V8/Blink bellek hatasıyla) yalnızca ilk adımdır — saldırgan hâlâ kutunun içindedir ve doğrudan dosya okuyamaz, kalıcılık kuramaz, diğer siteleri göremez. Gerçek etki için ikinci bir zafiyete, bir <b>sandbox escape</b>'e ihtiyaç vardır: tipik olarak Mojo/IPC yüzeyindeki veya browser process'teki bir hatayı kullanıp ayrıcalıklı tarafa geçmek. Bu yüzden ciddi tarayıcı exploit'leri neredeyse her zaman bir <i>zincir</i>dir (renderer bug + escape, çoğu kez bir de GPU/çekirdek halkası). Savunmanın amacı zinciri her halkada kırmaktır; çok süreçli tasarımın bütün varlık sebebi budur. Bu zincirlerin kutudan çıkış tarafı [[offensive-sandbox]] modülünde kavramsal ve savunma amaçlı ele alınır.</p>
+
+<h3>9. Süreç tahsisi sınırları ve bellek maliyeti</h3>
+<p>Her siteye ayrı süreç vermek bedava değildir: her süreç kendi V8 yığını, Blink ayırmaları ve altyapısıyla onlarca MB taban bellek tüketir. Bu yüzden izolasyonun ölçülebilir bir bellek maliyeti vardır (Google'ın bildirdiğine göre masaüstünde yaklaşık %10–13 ek bellek). Bunu dengelemek için Chromium bir <b>süreç sınırı</b> uygular: belirli bir eşiğin üzerinde yeni siteler, aynı siteye ait mevcut süreçlerle paylaştırılır (process reuse) — güvenlik sınırını bozmadan, çünkü yalnızca aynı site aynı süreçte toplanır.</p>
+<p>Denge noktası cihaza göre değişir: masaüstünde süreç sınırı yüksektir ve neredeyse her site kendi sürecine düşer; bellek kısıtlı mobilde ise süreç paylaşımı çok daha agresiftir ve izolasyon seçici uygulanır. Yani "bir site = bir süreç" ideali, pratikte her zaman bellek bütçesiyle pazarlık eden bir politikadır.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Renderer hiçbir ayrıcalıklı işi kendi yapamaz; her birini Mojo IPC ile browser process\'e devreder. Güvenilmez bir renderer bir kaynağa (dosya, çerez, ağ) erişmek istediğinde mesajın güven sınırını geçerken izlediği yol:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Blink / V8</span><span class="where">renderer · sandbox içi</span><p>Web kodu bir kaynak isteyen bir API çağırır (ör. bir <code>&lt;input type=file&gt;</code> ile dosya, ya da bir <code>fetch</code>). Renderer bunu kendi yapamaz; sandbox syscall\'ı reddeder.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Mojo message pipe</span><span class="where">renderer → arayüz çağrısı</span><p>İstek bir <code>.mojom</code> arayüzünün metod çağrısına serileştirilir ve message pipe üzerinden browser\'da barınan uca gönderilir.</p></div></li>' +
+      '<li class="boundary"><div>süreç sınırı · renderer (güvenilmez) → browser (güvenilir)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Mojo doğrulama</span><span class="where">browser · ayrıcalıklı uç</span><p>Mesaj çözülür ve tip/biçim için denetlenir. Biçimsel olarak geçersiz ya da kuralları zorlayan bir mesaj → <b>bad message</b>: bağlantı kapatılır ve gönderen renderer öldürülür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ChildProcessSecurityPolicy</span><span class="where">content/browser</span><p>Anlamsal denetim: bu renderer\'a atanmış origin bu kaynağa erişebilir mi? Site isolation kurallarını zorlayan yer burasıdır; yetkisiz istek reddedilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">broker işlemi yürütür</span><span class="where">browser / network service</span><p>Browser işi kendi ayrıcalığıyla yapar (dosyayı açar, isteği network service\'e devreder) ve sonucu Mojo ile renderer\'a geri döndürür. Renderer ham kaynağı değil, yalnızca izin verilen sonucu görür.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Süreç haritasını aç', p: 'Chrome\'un iç araçlarıyla hangi çerçevenin hangi süreçte olduğunu gör. process-internals çerçeve ağacını süreçlere eşler; görev yöneticisi (Shift+Esc) her süreci bellek kullanımıyla listeler. Bu iki sayfa, deneyin geri kalanında sayacağımız süreçlerin kaynağıdır.',
+        shells: [
+          { label: 'tarayıcı · adres çubuğu', copy: 'chrome://process-internals', pre: 'chrome://process-internals  →  "Frames" sekmesi\nher SiteInstance ayrı bir Process ID altında listelenir;\ncross-site iframe\'ler ayrı süreçte (OOPIF) görünür' },
+          { label: 'tarayıcı · görev yöneticisi', copy: 'chrome://flags/#site-isolation-trial-opt-out', pre: 'Shift+Esc (menü › Diğer araçlar › Görev Yöneticisi)\nher sekme / "Subframe" kendi süreç + bellek satırıyla;\nsite isolation varsayılan açık (yukarıdaki flag ile doğrulanır)' }
+        ] },
+      { h3: '2. Süreç türlerini say', p: 'Chrome açıkken bir Linux kabuğunda süreçleri --type bayrağına göre grupla. browser (type\'sız) dışında her alt süreç bir rol taşır: renderer, gpu-process, utility, zygote, broker. Bu, deepDive\'daki süreç modelinin makinendeki karşılığıdır.',
+        shells: [
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: "ps -eo args | grep -oE -- '--type=[a-z-]+' | sort | uniq -c",
+            pre: '<span class="c">$</span> ps -eo args | grep -oE -- \'--type=[a-z-]+\' | sort | uniq -c\n      1 --type=broker\n      1 --type=gpu-process\n      <span class="g">7 --type=renderer</span>\n      3 --type=utility\n      1 --type=zygote\n<span class="c"># browser süreci --type taşımaz; o yüzden listede yok</span>' }
+        ] },
+      { h3: '3. Bir site = bir renderer', p: 'Önce renderer sayısını not al, sonra farklı sitelerden iframe içeren bir sayfa aç (ör. birkaç cross-site gömme) ve tekrar say. Her cross-site çerçeve ayrı bir renderer (OOPIF) açtığı için sayı artar.',
+        shells: [
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: "ps -eo args | grep -c -- '--type=renderer'",
+            pre: '<span class="c">$</span> ps -eo args | grep -c -- \'--type=renderer\'\n7\n<span class="c"># cross-site iframe\'li bir sayfa açınca bu sayı artar:</span>\n<span class="c">$</span> ps -eo args | grep -c -- \'--type=renderer\'\n9' }
+        ] },
+      { h3: '4. Sandbox durumunu doğrula', p: 'Renderer\'ların gerçekten kutulandığını tarayıcının kendi teşhis sayfalarından doğrula. Linux\'ta chrome://sandbox iki katmanlı sandbox durumunu gösterir; chrome://gpu her platformda GPU sürecinin sandbox durumunu verir.',
+        shells: [
+          { label: 'tarayıcı · Linux', copy: 'chrome://sandbox', pre: 'chrome://sandbox   (Linux)\n"You are adequately sandboxed."\nLayer 1 Sandbox: Namespace  (ya da SUID)\nLayer 2 Sandbox: seccomp-bpf (enabled)' },
+          { label: 'tarayıcı · her platform', copy: 'chrome://gpu', pre: 'chrome://gpu  →  "Sandboxed: true"\nrenderer/gpu süreçlerinin sandbox durumu burada da raporlanır' }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Renderer süreci neden doğrudan dosya açamaz?', opts: ['Yavaş olduğu için', 'Sandbox içinde olduğu için; ayrıcalıklı işleri IPC ile browser\'dan ister', 'Dosya sistemi desteklemediği için'], answer: 'Sandbox içinde olduğu için; ayrıcalıklı işleri IPC ile browser\'dan ister',
+        ok: 'Doğru. Renderer güvenilmez kabul edilir; OS erişimi yalnızca denetlenen IPC üzerinden olur.', no: 'İpucu: güvenilmeyen kod kısıtlı bir kutuda tutulur.' },
+      { q: 'Site isolation temel olarak neyi garanti eder?', opts: ['Sayfaların daha hızlı yüklenmesini', 'Farklı sitelerin ayrı süreçlerde olmasını; birinin belleği diğerinden OS düzeyinde ayrı olur', 'Çerezlerin şifrelenmesini'], answer: 'Farklı sitelerin ayrı süreçlerde olmasını; birinin belleği diğerinden OS düzeyinde ayrı olur',
+        ok: 'Doğru. Spectre gibi yan-kanallar bile süreç sınırını aşamaz.', no: 'İpucu: origin başına süreç.' },
+      { q: 'Ciddi bir tarayıcı exploit\'i neden çoğu zaman bir "zincir"dir?', opts: ['Çünkü tek bug yavaştır', 'Renderer\'ı ele geçirmek sandbox içinde kalır; dışarı çıkmak için ikinci bir sandbox escape gerekir', 'Çünkü çerez gerekir'], answer: 'Renderer\'ı ele geçirmek sandbox içinde kalır; dışarı çıkmak için ikinci bir sandbox escape gerekir',
+        ok: 'Doğru. Çok süreçli tasarım tam da bu zinciri zorlaştırmak içindir.', no: 'İpucu: renderer bug + escape.' },
+      { q: 'Browser process, bir renderer\'dan gelen geçersiz (kuralları zorlayan) bir Mojo mesajını alınca ne yapar?', opts: ['Mesajı sessizce yok sayar', 'Mesajı doğrular ama yine de işler', 'Mesajı "bad message" sayıp gönderen renderer\'ı öldürür'], answer: 'Mesajı "bad message" sayıp gönderen renderer\'ı öldürür',
+        ok: 'Doğru. Geçersiz mesaj büyük olasılıkla ele geçirilmiş bir renderer demektir; browser güven sınırında asla renderer\'a güvenmez.', no: 'İpucu: güven sınırı = süreç sınırı; browser renderer\'a güvenmez.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tarayıcı Modül 2', title: 'Web güven modeli: SOP, CORS, CSP', desc: 'Same-origin policy neyi ayırır, CORS onu nasıl gevşetir, CSP hangi saldırıları kısar.' },
+  sources: [
+    { href: 'https://www.chromium.org/developers/design-documents/multi-process-architecture/', text: 'Chromium — Multi-process Architecture', note: 'süreç rolleri (birincil)' },
+    { href: 'https://www.chromium.org/Home/chromium-security/site-isolation/', text: 'Chromium — Site Isolation', note: 'site başına süreç, OOPIF' },
+    { href: 'https://chromium.googlesource.com/chromium/src/+/HEAD/docs/design/sandbox.md', text: 'Chromium — Sandbox', note: 'broker/target, platform mekanizmaları' },
+    { href: 'https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/mojo.md', text: 'Chromium — Mojo & güvenli IPC', note: 'mesaj doğrulama, güven sınırı' },
+    { href: 'https://chromium.googlesource.com/chromium/src/+/HEAD/docs/security/rule-of-2.md', text: 'Chromium — The Rule Of 2', note: 'güvenilmez girdi + bellek-güvensiz dil + sandbox' },
+    { href: 'https://security.googleblog.com/2021/07/protecting-more-with-site-isolation.html', text: 'Google Security Blog — Site Isolation', note: 'Spectre sonrası dağıtım, maliyet' }
+  ],
+  pageTitle: 'Tarayıcı mimarisi ve süreç izolasyonu'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

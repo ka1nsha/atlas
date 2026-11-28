@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>macOS kod enjeksiyonu ve dylib hijacking</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.vec { display: grid; gap: 7px; margin-top: 4px; }
+.vec .v { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.vec .v.hot { border-color: var(--track); background: var(--track-soft); }
+.vec .v b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.vec .v span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.vec .v .def { display: block; font-size: 11px; font-family: var(--f-mono); color: var(--track); margin-top: 4px; }
+.blk2 { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--muted); }
+.blk2 b { color: var(--track); }
+/* derinlemesine: dylib referansları ve csflags şeritleri (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'macos',
+  crumbs: 'macos › enjeksiyon › modül 31',
+  eyebrow: 'Modül 31 · macOS/iOS içsel',
+  titleHTML: 'macOS kod enjeksiyonu ve dylib hijacking (kavramsal)',
+  lede: 'Bir saldırganın güvenilen bir sürecin içine kendi kodunu sokabilmesi — kod enjeksiyonu — klasik bir macOS saldırı yüzeyidir. Bu modül başlıca enjeksiyon vektörlerini (ortam değişkeni, dylib hijack, görev portu) kavramsal olarak tanıtır ve her birini kesen modern savunmaları — hardened runtime, library validation, AMFI, SIP — kaynak seviyesinde gösterir. Odak savunmadadır: vektörleri anlamanın amacı, onları kapatan katmanları anlamaktır.',
+  meta: ['~26 dk', 'ön koşul: dyld, Mach-O, kod imzalama', 'kaynak: Apple + Levin OS Internals III + dyld kaynağı', 'derinlik: kavramsal + savunma + deney (macOS)'],
+  ethic: 'Bu sayfa enjeksiyon tekniklerini yalnızca kavramsal olarak, savunmayı ve tespiti anlamak için anlatır. Çalışır kod, hazır yük (payload) ya da hedefe yönelik tarif vermez. Enjeksiyon yalnızca kendi laboratuvarında, sahibi olduğun ya da test izni aldığın süreçler üzerinde denenmelidir. Amaç saldırıyı anlayıp daha iyi savunmaktır.',
+  intuition: {
+    paras: [
+      'Kod enjeksiyonu, bir saldırganın <i>kendi</i> kodunu, <i>başka</i> bir sürecin ayrıcalıkları ve bağlamıyla çalıştırmasıdır. macOS\'ta bunun çekici olmasının nedeni, hedef sürecin genellikle saldırganın doğrudan sahip olmadığı haklara (dosya erişimi, TCC izinleri, kod imzası, entitlement\'lar) sahip olmasıdır. Enjeksiyon başarılı olursa saldırgan "o sürecin kılığına" girer. Bu yüzden Apple, güvenilen süreçlere kod sokmayı giderek daha zor hâle getiren üst üste katmanlar ekledi.',
+      'Vektörler birkaç mekanizmadan doğar ama hepsi aynı hedefe hizmet eder: hedef sürecin adres alanına yabancı kod sokmak. <b>dyld ortam değişkenleri</b> (<code>DYLD_INSERT_LIBRARIES</code>) dinamik yükleyiciye fazladan bir kütüphane yükletir. <b>Dylib hijacking</b>, bir uygulamanın aradığı ama bulamadığı (ya da zayıf/@rpath referansla aradığı) bir kütüphanenin yerine saldırganınkini koyar. <b>Görev portu</b> (<code>task_for_pid</code> + Mach) ile başka bir sürecin belleğine doğrudan yazmak mümkündür. Savunma her vektörü ayrı keser: imzalı süreçlerde tehlikeli dyld değişkenleri yok sayılır, <b>library validation</b> yalnızca aynı ekip tarafından imzalı kütüphanelerin yüklenmesine izin verir, <b>SIP</b> ve <b>hardened runtime</b> ise görev portu erişimini ve enjeksiyonu kısar.'
+    ],
+    ideas: [
+      { b: 'Enjeksiyon = başkasının kılığı', span: 'Saldırgan kendi kodunu hedefin ayrıcalıkları/imzası/TCC izinleriyle çalıştırır. Değer, hedefin sahip olduğu haklardır.' },
+      { b: 'Çok vektör, tek hedef', span: 'dyld env, dylib hijack, görev portu — hepsi hedefin adres alanına yabancı kod sokmayı amaçlar.' },
+      { b: 'Katmanlı savunma', span: 'Library validation, hardened runtime, AMFI ve SIP her vektörü ayrı ayrı kapatır; biri aşılsa diğeri durur.' }
+    ]
+  },
+  lab: {
+    heading: 'Vektörü seç, savunmayı gör',
+    intro: 'Bir saldırgan güvenilen bir uygulamaya kod sokmayı deniyor. Her vektörü adımla: nasıl çalıştığını ve hangi savunmanın onu kestiğini izle. (Hiçbir çalışır teknik yok.)',
+    codeLabel: 'enjeksiyon vektörü → savunma',
+    cmd: 'hedef: imzalı, hardened uygulama',
+    foot: 'Kavramsal eşleme. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// vektör 1: dyld ortam değişkeni</span>' },
+      { t: 'DYLD_INSERT_LIBRARIES=evil.dylib ./app' },
+      { t: '<span class="c">// vektör 2: dylib hijacking</span>' },
+      { t: 'app → zayıf/eksik @rpath dylib arar' },
+      { t: '<span class="c">// vektör 3: görev portu (Mach)</span>' },
+      { t: 'task_for_pid(hedef) → belleğe yaz' },
+      { t: '→ her vektör hangi savunmaya çarpar?' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Vektör 1 · DYLD_INSERT_LIBRARIES', hot: ['env'], def: 'hardened runtime + imza zorlaması',
+        text: '<code>DYLD_INSERT_LIBRARIES</code>, dinamik yükleyiciye (dyld) program başlarken fazladan bir kütüphane yükletir — tıpkı Linux\'taki <code>LD_PRELOAD</code> gibi. İmzasız ya da kendi yazdığın programlarda işe yarar. <b>Savunma</b>: imzalı ve <b>hardened runtime</b>\'lı bir uygulamada dyld bu tehlikeli ortam değişkenlerini <i>yok sayar</i>; enjeksiyon daha başlamadan reddedilir.',
+        term: ['dyld env = LD_PRELOAD benzeri', 'hardened runtime → tehlikeli env yok sayılır'] },
+      { pc: [3,4], title: 'Vektör 2 · Dylib hijacking', hot: ['hijack'], def: 'library validation',
+        text: 'Bazı uygulamalar bir kütüphaneyi <b>zayıf referansla</b> (weak) ya da birden çok <code>@rpath</code> yolunda arar. Eğer saldırgan, aramanın önce baktığı bir yere kendi kötü kütüphanesini koyabilirse, uygulama onu meşru sanıp yükler. <b>Savunma</b>: <b>library validation</b> bayrağı, yalnızca <i>aynı Team ID</i> ile (ya da Apple tarafından) imzalanmış kütüphanelerin yüklenmesine izin verir. Saldırganın farklı imzalı dylib\'i reddedilir.',
+        term: ['hijack: aranan dylib yerine saldırganınki', 'library validation → yalnız aynı Team ID imzası'] },
+      { pc: [5,6], title: 'Vektör 3 · Görev portu (Mach)', hot: ['task'], def: 'SIP + imza + yetkilendirme',
+        text: 'macOS\'ta bir sürecin <b>görev portu</b> (task port) elde edilirse, o sürecin belleğine doğrudan okuma/yazma ve thread oluşturma mümkündür — çok güçlü bir enjeksiyon yolu. Ama <code>task_for_pid</code> başka bir sürecin portunu almak artık güçlü biçimde kısıtlıdır: <b>SIP</b> korumalı ve imzalı süreçlerin portu, uygun yetkilendirme (entitlement) ve kullanıcı izni olmadan alınamaz. Hedef hardened/SIP korumalıysa bu vektör de kapanır.',
+        term: ['task port → doğrudan bellek yazma', 'SIP + entitlement → port erişimi kısıtlı'] },
+      { pc: [7], title: 'Katmanların birleşimi', hot: ['env','hijack','task'], final: true,
+        text: 'Modern, imzalı, hardened runtime\'lı ve SIP korumalı bir uygulamada üç vektör de ayrı savunmalara çarpar: dyld env yok sayılır, farklı imzalı dylib reddedilir, görev portu alınamaz. Saldırganın enjeksiyon için ya imzasız/korunmasız bir hedef bulması ya da bu katmanlardan birini aşan ayrı bir zafiyet (ör. bir çekirdek hatası) kullanması gerekir. Savunmanın felsefesi tanıdık: her vektöre ayrı bir engel, böylece tek bir kusur tüm kapıyı açmaz.',
+        term: ['env: yok sayıldı · dylib: reddedildi · port: engellendi', '→ enjeksiyon için ayrı zafiyet gerekir'] }
+    ],
+    render: function (s, el, u) {
+      var hot = s.hot || [];
+      var vs = [
+        { id: 'env', b: 'DYLD_INSERT_LIBRARIES', s: 'dyld\'e fazladan dylib yükletir (LD_PRELOAD benzeri)', def: 'savunma: hardened runtime → yok sayılır' },
+        { id: 'hijack', b: 'dylib hijacking', s: 'zayıf/eksik @rpath aramasını ele geçirir', def: 'savunma: library validation (aynı Team ID)' },
+        { id: 'task', b: 'görev portu (task_for_pid)', s: 'hedefin belleğine doğrudan yazar', def: 'savunma: SIP + entitlement + kullanıcı izni' }
+      ];
+      var html = vs.map(function (v) {
+        var on = hot.indexOf(v.id) >= 0;
+        return '<div class="v' + (on ? ' hot' : '') + '"><b>' + v.b + '</b><span>' + u.esc(v.s) + (on ? '<span class="def">' + u.esc(v.def) + '</span>' : '') + '</span></div>';
+      }).join('');
+      var line = s.final
+        ? '<b>hepsi kapalı:</b> imzalı+hardened+SIP hedefte üç vektör de ayrı savunmaya çarpar.'
+        : 'her vektör farklı bir katmanı hedefler — ve farklı bir savunmayla karşılaşır.';
+      el.innerHTML = '<div class="vec">' + html + '</div><div class="blk2">' + line + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: vektörler ve onları kapatan katmanlar',
+    html: `<p class="lead">Lab üç vektörü ve karşılarındaki savunmayı eşledi; asıl ayrıntı o savunmaların <i>nerede</i> ve <i>hangi bit</i> ile zorlandığında saklı. Bu bölüm her vektörü kaynak seviyesinde açar, sonra savunmayı kod imzasının <code>csflags</code> alanına kadar iner. Açıklamalar Apple\'ın hardened runtime / code signing belgelerine, Levin\'in <i>OS Internals Vol. III (Security)</i> yapısına ve dyld ile XNU kaynağına (<code>dyld</code> · <code>bsd/vm/vm_unix.c</code> · <code>osfmk/.../cs_blobs.h</code>) dayanır; kitap özetleri kavramsaldır, hiçbir çalışır teknik içermez.</p>
+
+<h3>1. Neden enjeksiyon bu kadar değerli bir hedef?</h3>
+<p>macOS\'ta pek çok yetenek <i>sürece</i> bağlıdır, kullanıcıya değil: TCC izinleri (kamera, mikrofon, tam disk erişimi), kod imzası ve entitlement\'lar süreç kimliğine iliştirilir. Saldırgan zaten izinli ve imzalı bir sürecin içine kod sokabilirse, o sürecin tüm bu haklarını miras alır — kendi başına asla alamayacağı erişimleri elde eder. Bu yüzden enjeksiyon, bir sandbox\'tan ya da sınırlı bir bağlamdan çıkmanın klasik yoludur ([[offensive-sandbox]]) ve Apple\'ın savunmalarının önemli bir kısmı doğrudan bunu hedefler. Bir uygulamanın TCC ile aldığı "kamera" izni, o uygulamanın <i>cdhash</i>\'ine güvenir; enjekte edilen kod o cdhash\'in arkasına saklanırsa izni de bedavaya kullanır.</p>
+
+<div class="manpage src-book"><div class="ref">Mac Hacker\'s Handbook · Exploit Payloads (inject_bundle)</div>
+<p>Kaynak, macOS exploit yüklerinin sıkça bir "bundle enjeksiyonu" deseni izlediğini anlatır: hedef sürece bir kütüphane/bundle yükletmek ve onun başlatma (constructor) kodunu çalıştırarak kontrolü ele almak. Vurgulanan nokta, enjeksiyonun exploit\'in <i>son</i> aşaması olduğudur — önce bir yürütme ilkeli (primitive) elde edilir, sonra o ilkel kalıcı ve kullanışlı bir yetenek (hedefin bağlamında tam bir kütüphane) hâline getirilir. Savunma perspektifinden bu, neden "kod çalıştırma"yı engellemenin yanında "yabancı kütüphane yükleme"yi de engellemenin (library validation) gerektiğini gösterir. — Bu özet kavramsaldır; kaynak metin birebir aktarılmamıştır.</p></div>
+
+<h3>2. Vektör 1 — DYLD_INSERT_LIBRARIES: LD_PRELOAD\'ın macOS karşılığı</h3>
+<p>Dinamik yükleyici dyld, bir süreci çalışmaya hazırlarken ([[macos-dyld]]) bir dizi <code>DYLD_*</code> ortam değişkenine bakar. En tehlikelisi <code>DYLD_INSERT_LIBRARIES</code>\'dir: virgülle ayrılmış dylib yolları, hedef programın kendi bağımlılıklarından <i>önce</i> yüklenir. Linux\'taki <code>LD_PRELOAD</code> ile birebir aynı fikir — ve aynı güç. Yüklenen dylib\'in constructor\'ı (<code>__attribute__((constructor))</code> ya da <code>+load</code>) program <code>main</code>\'e varmadan çalışır; ayrıca <b>interposing</b> (<code>DYLD_INTERPOSE</code>) ile meşru sembolleri (ör. <code>open</code>, <code>SSL_read</code>) kendi fonksiyonlarıyla değiştirebilir. Bu yüzden klasik bir hook/instrumentation yoludur.</p>
+<p><b>Savunmanın mekaniği:</b> dyld başlarken, sürecin kod imzasında <b>hardened runtime</b> (<code>CS_RUNTIME</code>) ya da library-validation gibi kısıtlayıcı bayraklar varsa, tehlikeli ortam değişkenlerini <i>ayıklar</i> — dyld kaynağındaki <code>pruneEnvironmentVariables</code> mantığı <code>DYLD_INSERT_LIBRARIES</code>\'i daha okunmadan atar. setuid/setgid ikililerde ve platform binary\'lerde de aynı ayıklama olur. Sonuç: imzalı, hardened bir uygulamaya bu değişkeni geçirmek sessizce etkisizdir.</p>
+<div class="manpage src-apple"><div class="ref">dyld · DYLD_INSERT_LIBRARIES</div><p class="orig">This is a colon separated list of dynamic libraries to load before the ones specified in the program.</p><p>Program kendi bağımlılıklarını yüklemeden önce bu listedeki dylib\'ler yüklenir — meşru kullanımı hata ayıklama/profil araçlarıdır. Hardened runtime, kısıtlanmış (restricted) sayılan süreçlerde bu değişkeni yok sayarak aynı mekanizmayı saldırı yüzeyi olmaktan çıkarır. (Paraphrase.)</p></div>
+
+<h3>3. Vektör 2 — dylib hijacking ve proxying</h3>
+<p>Her Mach-O, bağımlı kütüphanelerini yükleme komutlarıyla (load command) listeler. Burada iki ayrıntı hijack yüzeyi açar: referansın <b>mutlak mı yoksa @-önekli</b> olduğu, ve <b>zayıf (weak)</b> mı olduğu.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">LC_LOAD_DYLIB</span><span class="nm">/usr/lib/… (mutlak)</span></div>
+  <div class="bitcell sec"><span class="r">LC_LOAD_WEAK_DYLIB</span><span class="nm">zayıf: eksikse hata yok</span></div>
+  <div class="bitcell sec wide"><span class="r">@rpath/Foo.dylib</span><span class="nm">LC_RPATH listesinde sırayla aranır</span></div>
+  <div class="bitcell"><span class="r">@executable_path</span><span class="nm">.app ikili dizini</span></div>
+  <div class="bitcell"><span class="r">@loader_path</span><span class="nm">yükleyen modülün dizini</span></div>
+  <div class="bitcell"><span class="r">LC_RPATH</span><span class="nm">arama yolları (birden çok)</span></div>
+  <span class="legend">Kırmızı hücreler hijack yüzeyidir: zayıf bir @rpath bağımlılığı, LC_RPATH listesinde saldırganın yazabildiği bir dizin önce gelirse, planlanmış bir dylib ile karşılanabilir.</span>
+</div>
+<p><b>Dylib hijacking</b> (Patrick Wardle\'ın belgelediği desen) tam bu boşluğu kullanır: bir uygulama <code>@rpath/Foo.dylib</code>\'i birden çok <code>LC_RPATH</code> yolunda arıyorsa ve bu yollardan biri boşsa (dosya orada <i>yok</i>), saldırgan oraya aynı isimde bir dylib koyar. Yükleyici onu meşru sanıp yükler — özellikle referans <b>weak</b> ise, çünkü o zaman "yoksa hata verme, atla" yerine "ilk bulduğunu al" davranışı sömürülür. <b>Dylib proxying</b> ise bir adım incelik katar: planlanan kötü dylib, gerçek dylib\'in dışa aktardığı tüm sembolleri <code>LC_REEXPORT_DYLIB</code> ile gerçek kütüphaneye <i>yeniden yönlendirir</i>; böylece uygulama çökmeden normal çalışmaya devam eder, ama saldırganın constructor\'ı da bir kez çalışmıştır. Kullanıcı hiçbir bozulma görmez.</p>
+<p><b>Savunma — library validation:</b> hedef süreç <code>CS_REQUIRE_LV</code> bayrağıyla imzalıysa, AMFI yüklenen her dylib\'in imzasını kontrol eder ve yalnızca <i>ana ikiliyle aynı Team ID</i>\'ye sahip ya da Apple platform imzalı dylib\'lere izin verir ([[macos-codesign]]). Saldırganın dylib\'i başka (ya da hiç) bir Team ID taşıdığından reddedilir — hijack yolu dursa bile yükleme reddedilir. Bu yüzden library validation, dylib hijacking\'in tek en etkili panzehiridir.</p>
+
+<h3>4. Vektör 3 — task_for_pid ve Mach task port enjeksiyonu</h3>
+<p>Önceki iki vektör <i>program başlarken</i> araya girer. Mach yolu ise <b>çalışan</b> bir sürece saldırır. XNU\'da bir sürecin <b>task port</b>\'una send hakkı tutmak, o süreci kontrol etmek demektir ([[macos-mach-ports]]): <code>task_for_pid(mach_task_self(), pid, &task)</code> başarılı olursa, saldırgan <code>mach_vm_allocate</code> + <code>mach_vm_write</code> ile hedefin belleğine kod/dylib yolu yazar, <code>mach_vm_protect</code> ile çalıştırılabilir yapar ve <code>thread_create_running</code> / <code>thread_set_state</code> ile orada yeni bir thread başlatır. Bu, Windows\'taki <code>VirtualAllocEx → WriteProcessMemory → CreateRemoteThread</code> dizisinin birebir Mach karşılığıdır ([[win-injection]]).</p>
+<p><b>Savunmanın mekaniği — task_for_pid artık kolay değil:</b> çağrının başarılı olması için birden çok koşulun aynı anda sağlanması gerekir. Hangi sürecin portunu kimin alabileceği bir kapı dizisidir:</p>
+<ul>
+<li><b>root + entitlement:</b> çağıran ya root olmalı ya da <code>com.apple.system-task-ports</code> gibi özel bir entitlement taşımalı; keyfi bir kullanıcı süreci başkasının portunu alamaz.</li>
+<li><b>Hedefin "izin" vermesi:</b> hedef, imzasında <code>get-task-allow</code> (<code>com.apple.security.get-task-allow</code>) entitlement\'ı taşımıyorsa — ki üretim/App Store imzalı uygulamalar taşımaz — task port\'u verilmez. Bu entitlement tipik olarak yalnızca geliştirme/hata ayıklama derlemelerinde bulunur.</li>
+<li><b>SIP / platform binary koruması:</b> Apple\'ın kendi imzaladığı sistem süreçleri ve SIP korumalı süreçler, root olsan bile port vermez ([[macos-sip]]).</li>
+</ul>
+<p>Yani "root isem her sürecin portunu alırım" artık doğru değil: hedef hardened/Apple/SIP ise kapı kapalıdır. Bir debugger\'ın (lldb) çalışabilmesinin nedeni, hedefin genellikle <code>get-task-allow</code> ile derlenmiş olması ya da kullanıcının açık onay vermesidir. İşte bu yüzden iOS exploit zincirlerinin klasik hedefi, <i>kernel_task</i> portunu sızdırmak ya da sahte bir task port üretmektir — tek meşru yol kapandığında ([[offensive-ios-chains]]).</p>
+<div class="manpage src-code"><div class="ref">XNU · bsd/vm/vm_unix.c — task_for_pid()</div><p>Çağrı, hedef pid\'in task port\'una send hakkı döndürmeden önce bir dizi kontrolden geçer: çağıranın ayrıcalığı, hedefin kod imzası ve entitlement\'ları, MAC (sandbox/AMFI) politikası. Kontroller <code>task_for_pid</code> MAC hook\'una (<code>mac_proc_check_get_task</code>) dallanır; başarısızsa <code>KERN_FAILURE</code> döner. kernel_task (pid 0) hiçbir koşulda verilmez. (Kavramsal özet.)</p></div>
+
+<h3>5. Vektör 4 — eklenti ve XPC yüzeyi</h3>
+<p>Her enjeksiyon düşük seviyeli olmak zorunda değil. Bazı uygulamalar <b>eklenti (plugin) bundle</b>\'ları yükler: belirli bir dizine konan bir <code>.bundle</code>/<code>.plugin</code>, host süreç tarafından otomatik <code>dlopen</code> edilir. Eğer bu dizin saldırganca yazılabilirse, eklenti mekanizması bir enjeksiyon kanalına döner. Benzer biçimde, zayıf tasarlanmış bir <b>XPC servisi</b> ([[macos-xpc]]) ayrıcalıklı bir süreçte keyfi iş yaptırmaya açık olabilir — doğrudan dylib yüklemese de "başkasının bağlamında kod çalıştırma" sonucunu verir. <b>Savunma:</b> yine library validation (host hardened ise yabancı imzalı bundle reddedilir), XPC tarafında <code>peer audit token</code> ile çağıranın kimlik/entitlement doğrulaması, ve eklenti dizinlerinin SIP/izinlerle korunması. Ders aynı: her yükleme noktasında "kim imzaladı?" sorusu sorulmalı.</p>
+
+<h3>6. Savunmanın kalbi: csflags anatomisi</h3>
+<p>Buraya kadar "hardened runtime", "library validation" dedik; bunlar soyut özellikler değil, kod imzasının çekirdekteki <b>csflags</b> alanında somut bitlerdir. Çekirdek <code>exec</code> sırasında imzayı doğrularken bu bayrakları sürecin yapısına yazar ve çalışma boyunca zorlar (<code>osfmk/.../cs_blobs.h</code>):</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">0x0004</span><span class="nm">CS_GET_TASK_ALLOW</span></div>
+  <div class="bitcell"><span class="r">0x0100</span><span class="nm">CS_HARD</span></div>
+  <div class="bitcell"><span class="r">0x0200</span><span class="nm">CS_KILL</span></div>
+  <div class="bitcell"><span class="r">0x0800</span><span class="nm">CS_RESTRICT</span></div>
+  <div class="bitcell"><span class="r">0x1000</span><span class="nm">CS_ENFORCEMENT</span></div>
+  <div class="bitcell ok"><span class="r">0x2000</span><span class="nm">CS_REQUIRE_LV</span></div>
+  <div class="bitcell ok wide"><span class="r">0x10000</span><span class="nm">CS_RUNTIME (hardened runtime)</span></div>
+  <span class="legend">Yeşil bitler enjeksiyonu kesen ikisidir: CS_RUNTIME hardened runtime\'ı (DYLD_* yok say, imzasız yürütülebilir bellek yok), CS_REQUIRE_LV library validation\'ı açar. CS_KILL bir sayfa imza kontrolünü geçemezse süreci öldürür.</span>
+</div>
+<div class="deflist">
+<div><dt>CS_RUNTIME (0x10000) — Hardened Runtime</dt><dd>Bir imzalı uygulamanın tercih ettiği (opt-in) sertleştirme. Açıldığında: tehlikeli <code>DYLD_*</code> ortam değişkenleri yok sayılır, imzasız yürütülebilir bellek (unsigned executable memory) ve bazı JIT yolları varsayılan kapalı, task port erişimi sıkılaştırılır. Vektör 1\'i doğrudan kapatır.</dd></div>
+<div><dt>CS_REQUIRE_LV (0x2000) — Library Validation</dt><dd>Sürece yalnızca aynı Team ID ile ya da Apple platform imzasıyla imzalanmış kütüphanelerin yüklenmesine izin verir. Dylib hijacking, proxying ve yabancı dylib enjeksiyonunu (vektör 2) doğrudan keser. Hardened runtime\'ın parçası olarak gelir ama ayrıca da ayarlanabilir.</dd></div>
+<div><dt>CS_GET_TASK_ALLOW (0x0004)</dt><dd><code>get-task-allow</code> entitlement\'ının izidir: set ise süreç task port\'unu debugger\'a verebilir. Üretim imzalarında kapalıdır — vektör 3\'ü zorlaştıran asıl bit budur.</dd></div>
+<div><dt>CS_KILL / CS_HARD (0x0200 / 0x0100)</dt><dd>Zorlama sertliği: CS_HARD geçersiz sayfayı yürütmeyi reddeder, CS_KILL ihlalde süreci anında öldürür. Enjekte edilmiş imzasız kodun çalışmasını imza-sayfa düzeyinde engeller.</dd></div>
+</div>
+
+<h3>7. AMFI, SIP ve notarization: zorlamayı kim uygular?</h3>
+<p>csflags <i>neyin</i> zorlanacağını söyler; zorlamayı uygulayan katmanlar ayrıdır:</p>
+<div class="deflist">
+<div><dt>AMFI (AppleMobileFileIntegrity)</dt><dd>Çalışma anında imza ve entitlement zorlamasının merkezi. Bir sayfa belleğe alınırken imzasını doğrular, dylib yüklemede library validation kararını verir, hangi entitlement\'ların geçerli sayılacağını belirler. Enjekte edilen imzasız kodun çalışmasını engelleyen son kapıdır — ayrıntı: [[macos-amfi]].</dd></div>
+<div><dt>SIP (System Integrity Protection)</dt><dd>root olsa bile sistem dosyalarını ve korumalı süreçleri değiştirmeyi/enjekte etmeyi engeller; <code>task_for_pid</code> ile korumalı süreç portu almayı kısıtlar, korumalı dizinlere (eklenti yolları dâhil) yazmayı yasaklar — [[macos-sip]].</dd></div>
+<div><dt>Notarization + Gatekeeper</dt><dd>İnternet\'ten gelen bir uygulama ilk çalıştırmada Apple\'ın önceden taramış (notarized) olmasını ister. Enjeksiyon açısından önemi: kötü amaçlı bir yardımcı dylib\'i meşru görünümlü bir pakete gizleyip dağıtmayı zorlaştırır; indirilen imzasız/notarize edilmemiş yük karantinaya (<code>com.apple.quarantine</code>) takılır.</dd></div>
+</div>
+
+<div class="manpage src-book"><div class="ref">Levin · OS Internals III — kod enjeksiyonu ve savunmalar</div>
+<p>Çalışma, Apple\'ın enjeksiyon savunmalarının zaman içinde bir "yüzey daraltma" hikâyesi olduğunu gösterir: eskiden rutin olan teknikler (serbest <code>DYLD_INSERT_LIBRARIES</code>, kolay <code>task_for_pid</code>, imzasız dylib yükleme) her sürümde bir entitlement, bir imza kontrolü ya da bir kullanıcı onayı arkasına alınmıştır. Sonuç, enjeksiyonun artık "varsayılan mümkün"den "özel izin/zafiyet gerektiren"e kaymasıdır. Savunan taraf için pratik ders: uygulamaları hardened runtime + library validation ile dağıtmak, zayıf <code>@rpath</code> bağımlılıklarından kaçınmak ve enjeksiyon belirtilerini (beklenmeyen yüklü kütüphaneler, imza uyumsuzlukları) izlemektir — ki bu, EndpointSecurity ile tespit edilebilir. — Bu özet kavramsaldır.</p></div>
+
+<h3>8. Platformlar arası karşılaştırma</h3>
+<p>Üç dünyada da fikir aynı — başka bir sürecin adres alanına kod koymak — ama kapılar farklıdır:</p>
+<div class="deflist">
+<div><dt>Linux</dt><dd><code>LD_PRELOAD</code> (dyld env\'in atası) ve <code>ptrace(PTRACE_POKETEXT)</code> + <code>PTRACE_SETREGS</code> ile canlı sürece yazma. Savunma daha çok <code>ptrace_scope</code> (Yama LSM), setuid env ayıklama ve SELinux/AppArmor politikalarıdır; macOS\'un library-validation benzeri bir imza zorlaması çekirdekte varsayılan değildir.</dd></div>
+<div><dt>Windows</dt><dd><code>VirtualAllocEx → WriteProcessMemory → CreateRemoteThread</code>, APC injection, process hollowing. Savunma büyük ölçüde <i>tespit</i> odaklı (EDR: kernel callback, ETW, modülsüz thread taraması) — [[win-injection]]. macOS\'un aksine imza-tabanlı <i>önleme</i> daha zayıf, davranışsal <i>görünürlük</i> daha baskındır.</dd></div>
+<div><dt>macOS</dt><dd>Mach task port = Windows\'un remote-thread dizisinin eşdeğeri; dyld env = LD_PRELOAD. Fark: Apple\'ın imza zorlaması (AMFI + library validation + hardened runtime) birçok vektörü <i>önleyici</i> olarak kapatır, böylece iş tespitten önce engellemeye kayar. iOS\'ta task_for_pid pratikte tamamen kapalıdır.</dd></div>
+</div>
+<p>Kalıp nettir: Windows "gör ve yakala", macOS "imzala ve reddet" felsefesine yaslanır — ama ikisi de sonunda tespit katmanına ihtiyaç duyar, çünkü hiçbir önleme bir çekirdek zafiyetine karşı tam değildir.</p>
+
+<h3>9. Tespit: EndpointSecurity ile</h3>
+<p>Önleme kadar <b>tespit</b> de önemlidir. macOS\'un <b>EndpointSecurity</b> çerçevesi ([[macos-endpointsecurity]]), süreç oluşturma, kütüphane yükleme (<code>ES_EVENT_TYPE_NOTIFY_MMAP</code> / dylib load) ve görev portu edinme (<code>ES_EVENT_TYPE_NOTIFY_GET_TASK</code>) gibi olayları bir güvenlik aracına bildirir. Bir savunma aracı, imzasız ya da beklenmeyen bir dylib\'in güvenilen bir sürece yüklendiğini ya da bir sürecin başka bir sürecin portunu edindiğini bu olaylardan yakalayabilir. Böylece saldırgan tüm önleyici katmanları bir zafiyetle aşsa bile davranış izinde iz bırakır. Önleme + tespit, bu izleğin tekrarlayan savunma felsefesidir. Bir sonraki ve son macOS modülünde, enjekte edilen ya da ele geçirilen kodu <i>anlamanın</i> aracına — Objective-C/Swift runtime\'ı tersine çevirmeye — geçiyoruz ([[macos-objc-re]]).</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir dylib yüklenirken savunma nerede devreye girer?',
+    html: '<p class="prose">Bir süreç başlarken (ve çalışırken) enjeksiyon savunmaları tek bir yerde değil, exec\'ten dyld\'in her dylib yüklemesine kadar bir zincir boyunca uygulanır. Hardened, imzalı bir uygulama için yol (kavramsal):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">posix_spawn / execve</span><span class="where">XNU · bsd/kern/kern_exec.c</span><p>Çekirdek Mach-O\'yu eşler, kod imzasını doğrular ve <code>csflags</code>\'ı (CS_RUNTIME, CS_REQUIRE_LV, CS_GET_TASK_ALLOW…) sürecin yapısına yazar. Savunma kararlarının temeli burada kurulur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AMFI politikası</span><span class="where">AppleMobileFileIntegrity (MAC kext)</span><p>İmzanın geçerliliğine ve entitlement\'lara karar verir; sürecin "restricted" (DYLD_* ayıklanacak) sayılıp sayılmayacağını ve library validation\'ın zorlanıp zorlanmayacağını belirler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">pruneEnvironmentVariables()</span><span class="where">dyld</span><p>dyld başlar; süreç restricted ise <code>DYLD_INSERT_LIBRARIES</code> dâhil tehlikeli ortam değişkenlerini ayıklar. <b>Vektör 1 burada ölür</b> — enjekte edilecek dylib daha okunmadan listeden düşer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">@rpath çözümü + dylib load</span><span class="where">dyld · LC_RPATH / LC_LOAD_DYLIB</span><p>Her bağımlılık çözülür; @rpath girişleri LC_RPATH listesinde sırayla aranır. Planlanmış bir dylib tam burada araya girmeye çalışır (<b>vektör 2</b>).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">library validation kontrolü</span><span class="where">AMFI · CS_REQUIRE_LV</span><p>Yüklenecek her dylib\'in Team ID\'si ana ikiliyle (ya da Apple platform imzasıyla) eşleşmeli. Eşleşmezse yükleme reddedilir — <b>vektör 2 burada kesilir</b>, hijack yolu açık olsa bile.</p></div></li>' +
+      '<li class="boundary"><div>çalışma anı · ayrı süreçten gelen saldırı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">task_for_pid()</span><span class="where">XNU · bsd/vm/vm_unix.c → mac_proc_check_get_task</span><p>Başka bir süreç task port\'u istediğinde: çağıranın ayrıcalığı + hedefin <code>get-task-allow</code>\'u + SIP/platform koruması denetlenir. Hedef hardened/Apple ise <code>KERN_FAILURE</code> — <b>vektör 3 burada durur</b>.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (macOS)',
+    items: [
+      { h3: '1. Bir uygulamanın hardening durumu', p: 'Bir ikilinin imza bayraklarını (hardened runtime = runtime, library validation) kontrol et. Yeşil bitlerin (CS_RUNTIME/CS_REQUIRE_LV) karşılığını burada görürsün.',
+        shells: [{ label: 'terminal · temsilî çıktı', copy: 'codesign -dvvv /System/Applications/Calculator.app 2>&1 | grep -iE "flags|runtime|library"', pre: '<span class="c">$</span> codesign -dvvv <app> | grep flags\n<span class="c"># çıktı (temsilî):</span>\nflags=0x10000(<span class="y">runtime</span>)         <span class="c"># CS_RUNTIME → hardened runtime açık</span>\n<span class="c"># 0x2000 görünürse → CS_REQUIRE_LV (library validation)</span>' }] },
+      { h3: '2. Entitlement\'ları ve get-task-allow\'u oku', p: 'Bir ikilinin gömülü entitlement\'larını dök. get-task-allow VARSA (genelde sadece debug derlemelerinde), süreç task port\'unu debugger\'a verebilir — vektör 3\'ün kapısı.',
+        shells: [{ label: 'terminal · temsilî çıktı', copy: 'codesign -d --entitlements - /path/to/app 2>/dev/null', pre: '<span class="c">$</span> codesign -d --entitlements - <app>\n<span class="c"># çıktı (temsilî): üretim imzasında get-task-allow YOKTUR</span>\n&lt;key&gt;com.apple.security.app-sandbox&lt;/key&gt;&lt;true/&gt;\n<span class="c"># &lt;key&gt;com.apple.security.get-task-allow&lt;/key&gt;  ← yoksa task port verilmez</span>' }] },
+      { h3: '3. Dylib bağımlılıkları ve @rpath yüzeyi', p: 'Zayıf/@rpath bağımlılıklarını ve LC_RPATH arama yollarını gözle — hijack yüzeyi analizi (savunmacı bakış: hangi referanslar sertleştirilmeli).',
+        shells: [{ label: 'terminal · temsilî çıktı', copy: 'otool -L /path/to/app; otool -l /path/to/app | grep -A2 LC_RPATH', pre: '<span class="c">$</span> otool -L <app>\n    /usr/lib/libSystem.B.dylib        <span class="c"># mutlak → güvenli</span>\n    <span class="hi">@rpath/Helper.dylib</span>               <span class="c"># @rpath → yüzeye bak</span>\n<span class="c">$</span> otool -l <app> | grep -A2 LC_RPATH\n          cmd <span class="y">LC_RPATH</span>\n         path <span class="hi">@loader_path/../Frameworks</span>   <span class="c"># bu dizin yazılabilir mi?</span>' }] },
+      { h3: '4. DYLD_INSERT_LIBRARIES hardened hedefte yok sayılır', p: 'Aynı değişken imzasız kendi programında etkiliyken, hardened/sistem ikilisinde SESSİZCE yok sayılır. Savunmanın kanıtı: enjeksiyon daha başlamadan düşer.',
+        shells: [{ label: 'terminal · temsilî davranış', copy: 'DYLD_INSERT_LIBRARIES=./mine.dylib /bin/ls', pre: '<span class="c">$</span> DYLD_INSERT_LIBRARIES=./mine.dylib ./kendi_programim\n[mine.dylib constructor çalıştı]        <span class="c"># imzasız/restricted değil → etkili</span>\n<span class="c">$</span> DYLD_INSERT_LIBRARIES=./mine.dylib /bin/ls\n<span class="c"># constructor ÇALIŞMAZ → platform binary, dyld env ayıkladı</span>\n<app>  Applications  ...' }] },
+      { h3: '5. SIP durumu', p: 'Sistem bütünlük korumasının etkin olduğunu doğrula — korumalı süreç portlarının ve sistem dizinlerinin kilidinin temeli.',
+        shells: [{ label: 'terminal · temsilî çıktı', copy: 'csrutil status', pre: '<span class="c">$</span> csrutil status\nSystem Integrity Protection status: <span class="g">enabled</span>.' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Kod enjeksiyonu bir saldırgan için neden değerlidir?', opts: ['Kodu hızlandırır', 'Saldırgan kendi kodunu hedef sürecin ayrıcalıkları, imzası ve TCC izinleriyle çalıştırır — kendi alamayacağı haklar', 'Diski temizler'], answer: 'Saldırgan kendi kodunu hedef sürecin ayrıcalıkları, imzası ve TCC izinleriyle çalıştırır — kendi alamayacağı haklar',
+        ok: 'Doğru. Enjeksiyon "başkasının kılığına girmek"tir; haklar kullanıcıya değil sürece bağlıdır.', no: 'İpucu: haklar kullanıcıya değil sürece bağlı.' },
+      { q: 'Hardened runtime (CS_RUNTIME) DYLD_INSERT_LIBRARIES vektörünü nasıl kapatır?', opts: ['Dylib\'i şifreler', 'dyld, restricted sayılan süreçte tehlikeli DYLD_* ortam değişkenlerini ayıklar (pruneEnvironmentVariables) — enjekte edilecek dylib listeden düşer', 'Ağı keser'], answer: 'dyld, restricted sayılan süreçte tehlikeli DYLD_* ortam değişkenlerini ayıklar (pruneEnvironmentVariables) — enjekte edilecek dylib listeden düşer',
+        ok: 'Doğru. Değişken daha okunmadan ayıklanır; enjeksiyon sessizce etkisizdir.', no: 'İpucu: değişken yok sayılır — nerede, hangi aşamada?' },
+      { q: 'Library validation (CS_REQUIRE_LV) dylib hijacking\'i nasıl keser?', opts: ['Dosyaları şifreler', 'Sürece yalnızca aynı Team ID ile (ya da Apple platform) imzalı kütüphanelerin yüklenmesine izin verir; yabancı imzalı dylib reddedilir', 'Ağı keser'], answer: 'Sürece yalnızca aynı Team ID ile (ya da Apple platform) imzalı kütüphanelerin yüklenmesine izin verir; yabancı imzalı dylib reddedilir',
+        ok: 'Doğru. Hijack yolu açık olsa bile farklı Team ID\'li dylib AMFI tarafından reddedilir.', no: 'İpucu: imza kimliği (Team ID) kontrolü.' },
+      { q: 'Neden artık root bile keyfi bir sürecin task port\'unu task_for_pid ile alamaz?', opts: ['task_for_pid kaldırıldı', 'Hedefin get-task-allow entitlement\'ı yoksa ve/veya SIP/platform korumalıysa, root olsan bile port verilmez', 'Yalnızca Pazar günleri çalışır'], answer: 'Hedefin get-task-allow entitlement\'ı yoksa ve/veya SIP/platform korumalıysa, root olsan bile port verilmez',
+        ok: 'Doğru. Üretim imzaları get-task-allow taşımaz; SIP/Apple süreçleri root\'a da kapalıdır. Vektör 3 böyle daralır.', no: 'İpucu: portu almak için hedefin de "izin vermiş" olması gerekir — hangi entitlement?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · macOS Modül 32', title: 'Objective-C/Swift runtime ve uygulama RE', desc: 'objc_msgSend dağıtımı, class-dump, method swizzling ve hooking çerçeveleri — kavramsal.' },
+  sources: [
+    { href: 'https://developer.apple.com/documentation/security/hardened_runtime', text: 'Apple — Hardened Runtime', note: 'DYLD_* / library validation savunması' },
+    { href: 'https://developer.apple.com/documentation/bundleresources/entitlements', text: 'Apple — Entitlements', note: 'get-task-allow, system-task-ports' },
+    { href: 'https://developer.apple.com/documentation/endpointsecurity', text: 'Apple — Endpoint Security', note: 'enjeksiyon/port tespiti' },
+    { href: 'https://github.com/apple-oss-distributions/dyld', text: 'Apple OSS — dyld kaynağı', note: 'env ayıklama, @rpath çözümü' },
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'Apple OSS — XNU kaynağı', note: 'cs_blobs.h csflags, task_for_pid' },
+    { href: 'https://newosxbook.com/', text: 'Levin — *OS Internals Vol. III (Security)', note: 'enjeksiyon + yüzey daraltma (paraphrase)' },
+    { href: 'https://www.wiley.com/en-us/The+Mac+Hacker%27s+Handbook-p-9780470395363', text: 'The Mac Hacker\'s Handbook', note: 'exploit payload / bundle enjeksiyonu (paraphrase)' }
+  ],
+  pageTitle: 'macOS kod enjeksiyonu ve dylib hijacking'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

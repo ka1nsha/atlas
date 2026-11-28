@@ -8,7 +8,19 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: chunk başlığı bit şeridi (linux-vm'den uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -17,7 +29,7 @@ var MODULE = {
   eyebrow: 'Modül 5 · Linux · Bellek ayırma',
   titleHTML: '<code>malloc</code> belleği nereden bulur: brk ve mmap',
   lede: 'malloc() bir sistem çağrısı (system call) değildir; bir kütüphane fonksiyonudur. Belleği çekirdekten iki yolla ister: küçük istekler için öbeği (heap) brk ile büyütür, büyük istekler için mmap ile ayrı bir bölge eşler. Bu modülde bir malloc/free dizisini adım adım izleyip gerçek brk/mmap çağrılarını kendi makinende göreceksin.',
-  meta: ['~18 dk', 'ön koşul: işaretçiler, heap kavramı', 'bağlam: Linux glibc'],
+  meta: ['~30 dk', 'ön koşul: işaretçiler, heap kavramı', 'bağlam: Linux glibc (ptmalloc2)', 'derinlik: man + glibc kaynağı + deney'],
   intuition: {
     paras: [
       'Bir programın sanal belleğinde öbek (heap) denen, büyüyüp küçülebilen bir bölge vardır. Çekirdek bu bölgenin yalnızca üst sınırını bilir: <strong>program break</strong>. <code>brk</code>/<code>sbrk</code> sistem çağrıları bu sınırı yukarı iter, yani öbeği büyütür.',
@@ -90,63 +102,120 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: malloc belleği nasıl yönetir?",
-    html: `<p class="lead">malloc() tek satırlık bir çağrı gibi görünür ama altında küçük bir bellek yönetim sistemi çalışır: çekirdekten toptan alınan belleği parçalara böler, geri gelenleri listeler, yeniden kullanır. Bu bölüm bu sistemin iç yapısını ve glibc'nin tasarım kararlarını man sayfalarına dayanarak açar.</p>
+    html: `<p class="lead">malloc() tek satırlık bir çağrı gibi görünür ama altında küçük bir bellek yönetim sistemi çalışır: çekirdekten <em>toptan</em> alınan sayfaları parçalara böler, serbest bırakılanları sınıflara ayırıp listeler, yeniden kullanır. Bu, bir <strong>kullanıcı-alanı (user-space) tahsis edicisidir</strong> — glibc'deki adı <strong>ptmalloc2</strong>, Doug Lea'nın dlmalloc'una thread desteği eklenmiş halidir. Çekirdek bu yapının içini bilmez; yalnızca iki kaba kaynak sunar: program break ve mmap. Bu bölüm o katmanı man sayfaları ve <code>malloc/malloc.c</code> kaynağı seviyesinde açar.</p>
 
-<h3>1. İki bellek kaynağı: brk ve mmap</h3>
-<p>Çekirdeğin bir process'in heap'i hakkında bildiği tek şey onun üst sınırıdır: <strong>program break</strong>. brk ve sbrk bu sınırı hareket ettirir.</p>
-<div class="manpage"><div class="ref">2 brk · DESCRIPTION</div><p class="orig">brk() and sbrk() change the location of the program break, which defines the end of the process's data segment. Increasing the program break has the effect of allocating memory to the process; decreasing the break deallocates memory.</p><p>Yani heap "büyütmek" demek, program break'i yukarı itmek demektir. glibc küçük istekleri karşılamak için bunu kullanır: bir kez büyük bir blok alır, sonra o bloğu kendi içinde dağıtır. Çekirdeğe her malloc'ta gitmek yavaş olurdu.</p></div>
-<p>Büyük istekler farklı ele alınır. Belirli bir eşiği aşan tahsisler heap'e sığdırılmaya çalışılmaz; doğrudan çekirdekten ayrı bir bölge istenir.</p>
-<div class="manpage"><div class="ref">3 malloc · NOTES</div><p class="orig">When allocating blocks of memory larger than MMAP_THRESHOLD bytes, the glibc malloc() implementation allocates the memory as a private anonymous mapping using mmap(2). MMAP_THRESHOLD is 128 kB by default, but is adjustable using mallopt(3).</p><p>Bu yüzden lab'daki 200 KB'lık istek <code>0x7f…</code> aralığına (mmap bölgesi) düştü, heap'teki (<code>0x55…</code>) küçük yongaların yanına değil. mmap ile alınan bir blok free edildiğinde doğrudan işletim sistemine geri verilir; heap gibi elde tutulmaz. Eşik sabit değildir: glibc, serbest bırakılan büyük blokların boyutuna göre eşiği dinamik ayarlar (free olan 200 KB'lık bir blok görürse eşiği ona yaklaştırır).</p></div>
+<h3>1. İki bellek kaynağı: brk/sbrk ve mmap</h3>
+<p>Çekirdeğin bir sürecin heap'i hakkında bildiği tek şey onun üst sınırıdır: <strong>program break</strong>. <code>brk</code> ve <code>sbrk</code> bu sınırı hareket ettirir — ve bunların altında, az önceki modülde gördüğün sayfa tabloları ve demand paging mekanizması çalışır (bkz. [[linux-vm]]). malloc belleği doğrudan bu iki ham syscall üzerine kurulu bir soyutlamadır:</p>
+<div class="manpage src-posix"><div class="ref">man 2 brk · DESCRIPTION</div><p class="orig">brk() and sbrk() change the location of the program break, which defines the end of the process's data segment. Increasing the program break has the effect of allocating memory to the process; decreasing the break deallocates memory.</p><p>Heap "büyütmek" demek, program break'i yukarı itmek demektir. glibc küçük istekleri karşılamak için bunu kullanır: bir kez büyük bir blok alır, sonra o bloğu kendi içinde chunk'lara dağıtır. Her malloc'ta çekirdeğe gitmek — bir mode switch maliyeti — çok yavaş olurdu; işte malloc'un var olma nedeni budur: syscall'ları seyrekleştiren bir tampon.</p></div>
+<p>Büyük istekler farklı ele alınır. Belirli bir eşiği aşan tahsisler heap'e sığdırılmaya çalışılmaz; doğrudan <code>mmap</code> ile çekirdekten ayrı, anonim bir bölge istenir (8. bölüme bakın). İki kaynağın da verdiği şey ham sanal sayfalardır; onları chunk'lara bölmek tamamen kullanıcı alanında olur.</p>
 
-<h3>2. Bir chunk neye benzer?</h3>
-<p>malloc'un dağıttığı her parçaya <strong>chunk</strong> denir. Döndürülen işaretçinin hemen öncesinde, malloc'un kendi muhasebesi için kullandığı bir başlık (header) vardır. İstediğin 40 bayt bu yüzden bellekte 48 bayt yer kaplar: header + hizalama (alignment, 64-bit'te 16 bayt katı).</p>
-<div class="deflist">
-<div><dt>size</dt><dd>Chunk'ın toplam boyutu. Boyut her zaman 16'nın katı olduğu için alttaki 3 bit boşta kalır ve bayrak (flag) olarak kullanılır.</dd></div>
-<div><dt>PREV_INUSE</dt><dd>En düşük bit. Bir önceki (fiziksel olarak bitişik) chunk kullanımdaysa 1. Komşu free chunk'ları birleştirmek (coalescing) için okunur.</dd></div>
-<div><dt>IS_MMAPPED</dt><dd>Bu chunk brk heap'inden değil, ayrı bir mmap bölgesinden geldiyse 1. free() buna bakıp munmap çağırır.</dd></div>
-<div><dt>NON_MAIN_ARENA</dt><dd>Chunk main arena dışında, bir thread arena'sında ayrıldıysa 1.</dd></div>
-<div><dt>prev_size / fd / bk</dt><dd>Chunk free olduğunda gövdesi boştur; glibc burayı listeleme için kullanır: fd/bk komşu free chunk'lara işaret eder. Yani kullanıcı verisiyle metadata aynı baytları farklı zamanlarda paylaşır — bu, heap exploit'lerinin kavramsal olarak hedef aldığı yerdir.</dd></div>
+<h3>2. ptmalloc chunk yerleşimi: başlık ve bayrak bitleri</h3>
+<p>malloc'un dağıttığı her parçaya <strong>chunk</strong> denir. glibc'de bu <code>struct malloc_chunk</code> ile temsil edilir. Döndürülen işaretçinin (<code>mem</code>) hemen öncesinde malloc'un kendi muhasebesi için kullandığı iki alan vardır: <code>prev_size</code> ve <code>size</code>. İstediğin 40 bayt bu yüzden bellekte 48 bayt yer kaplar: her chunk <code>MALLOC_ALIGNMENT</code> (64-bit'te 16 bayt) katına yuvarlanır ve başlık buna dahildir. Minimum chunk boyutu 64-bit'te <code>MINSIZE</code> = 32 bayttır.</p>
+<p>Can alıcı ayrıntı: boyut daima 8'in (<code>SIZE_SZ</code>) katı, aslında 16'nın katı olduğu için <strong>size alanının en alt 3 biti her zaman boştur</strong> — glibc onları bayrak olarak kullanır. İşte 64-bitlik <code>size</code> alanının anatomisi:</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">63:3</span><span class="nm">chunk boyutu (16'nın katı)</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">N · NON_MAIN_ARENA</span></div>
+  <div class="bitcell"><span class="r">1</span><span class="nm">M · IS_MMAPPED</span></div>
+  <div class="bitcell sec"><span class="r">0</span><span class="nm">P · PREV_INUSE</span></div>
+  <span class="legend">0x1 = PREV_INUSE, 0x2 = IS_MMAPPED, 0x4 = NON_MAIN_ARENA; maske SIZE_BITS = 0x7. Gerçek boyut = size &amp; ~0x7.</span>
 </div>
+<div class="deflist">
+<div><dt>size (bit 63:3)</dt><dd>Chunk'ın <em>toplam</em> boyutu (başlık dahil, ardışık komşuya olan mesafe). <code>chunksize(p)</code> = <code>size &amp; ~(SIZE_BITS)</code> ile okunur.</dd></div>
+<div><dt>PREV_INUSE (P) · bit 0</dt><dd>Fiziksel olarak hemen <em>önceki</em> chunk kullanımdaysa 1. 0 ise, o zaman <code>prev_size</code> alanı geçerlidir ve önceki free chunk'ın boyutunu tutar — coalescing (birleştirme) bunu okuyarak geriye doğru komşuyu bulur.</dd></div>
+<div><dt>IS_MMAPPED (M) · bit 1</dt><dd>Chunk brk heap'inden değil, kendine ait bir mmap bölgesinden geldiyse 1. <code>free()</code> buna bakıp chunk'ı bir bin'e koymak yerine doğrudan <code>munmap</code> çağırır.</dd></div>
+<div><dt>NON_MAIN_ARENA (N) · bit 2</dt><dd>Chunk main arena dışında, bir thread arena'sında ayrıldıysa 1 (bkz. bölüm 6). <code>free()</code> doğru arena'nın kilidini almak için bunu okur.</dd></div>
+<div><dt>prev_size / fd / bk</dt><dd>Chunk <strong>kullanımdayken</strong> <code>mem</code>'den sonrası tamamen kullanıcı verisidir — hatta bir sonraki chunk'ın <code>prev_size</code> alanı bile bu chunk'ın verisi için ödünç kullanılır. Chunk <strong>free olunca</strong> gövdesi boşalır ve glibc oraya liste işaretçilerini yazar: <code>fd</code> (forward) ve <code>bk</code> (back) komşu free chunk'lara işaret eder; large bin'lerde ayrıca <code>fd_nextsize</code>/<code>bk_nextsize</code>. Yani <strong>kullanıcı verisi ile allocator metadata'sı aynı baytları farklı zamanlarda paylaşır</strong> — bu örtüşme, heap bug sınıflarının kavramsal olarak hedef aldığı yerdir (bölüm 10).</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">malloc/malloc.c — struct malloc_chunk</div><p>Kaynakta chunk; <code>mchunkptr</code> ile adreslenir. <code>PREV_INUSE (0x1)</code>, <code>IS_MMAPPED (0x2)</code>, <code>NON_MAIN_ARENA (0x4)</code> makroları ve <code>SIZE_BITS</code> maskesi burada tanımlıdır. <code>chunk2mem()</code>/<code>mem2chunk()</code> yardımcıları kullanıcı işaretçisi ile chunk başlığı arasında gidip gelir; <code>prev_inuse(p)</code>, <code>chunksize(p)</code> gibi makrolar bitleri sınar.</p></div>
 
 <h3>3. free olan chunk nereye gider? (bin'ler)</h3>
-<p>free() belleği hemen OS'a vermez; chunk'ı boyutuna ve durumuna göre bir listeye (bin) koyar. Bir sonraki malloc önce bu listelere bakar, uygun olanı bulursa çekirdeğe hiç gitmez. glibc'de birkaç bin türü vardır:</p>
+<p>free() belleği hemen OS'a vermez; chunk'ı boyutuna ve durumuna göre bir listeye (<strong>bin</strong>) koyar. Bir sonraki malloc önce bu listelere bakar, uygun olanı bulursa çekirdeğe hiç gitmez. glibc'de dört ailede bin vardır, her biri farklı bir denge için:</p>
 <div class="deflist">
-<div><dt>tcache</dt><dd>Her thread'e özel (per-thread) hızlı önbellek. Küçük boyutlar için ilk bakılan yerdir; kilit (lock) gerektirmez, bu yüzden en hızlısıdır. Lab'da c == a olmasının sebebi budur.</dd></div>
-<div><dt>fast bin</dt><dd>Küçük chunk'lar için tekli bağlı liste. Hız için coalescing yapılmaz; LIFO çalışır.</dd></div>
-<div><dt>unsorted bin</dt><dd>free edilen chunk'ların geçici olarak düştüğü tek liste. Sonraki malloc burayı tarayıp chunk'ları small/large bin'lere dağıtır.</dd></div>
-<div><dt>small / large bin</dt><dd>Sabit boyutlu (small) ve boyut aralıklı, sıralı (large) listeler. Büyük, uzun ömürlü bloklar buraya oturur; coalescing burada yapılır.</dd></div>
+<div><dt>tcache (per-thread cache)</dt><dd>Her thread'e özel, kilitsiz hızlı önbellek. Küçük boyutlar için <em>ilk</em> ve <em>son</em> bakılan yerdir (bölüm 4). Lab'da <code>c == a</code> olmasının sebebi budur.</dd></div>
+<div><dt>fast bin</dt><dd>Küçük chunk'lar için tekli bağlı liste (singly-linked), LIFO. Hız için komşularla <em>coalescing yapılmaz</em>: free edilen fast chunk "kullanımda" gibi işaretli kalır, böylece hemen yeniden verilebilir. Varsayılan üst sınır <code>M_MXFAST</code> ile ayarlanır.</dd></div>
+<div><dt>unsorted bin</dt><dd>tcache/fast bin'e girmeyen free chunk'ların geçici olarak düştüğü tek, çift-bağlı liste. Sonraki malloc burayı tarar; tam uyan chunk'ı verir, uymayanları small/large bin'lere dağıtır. Bir tür "henüz sınıflanmamış" kutusudur.</dd></div>
+<div><dt>small / large bin</dt><dd>62 small bin sabit boyutludur (64-bit'te 16 baytlık adımlarla, 32–1008 bayt); large bin'ler boyut aralığı tutar ve içleri azalan boyuta göre sıralıdır (<code>fd_nextsize</code> zinciriyle). Uzun ömürlü, büyük bloklar buraya oturur; <strong>coalescing bu düzeyde yapılır</strong>.</dd></div>
 </div>
-<p>Bu katmanlı yapı bir denge kurar: tcache/fast bin hızı, small/large bin ise <strong>fragmentation</strong>'ı (bellek parçalanmasını) azaltmayı hedefler. Kötü senaryo: çok sayıda farklı boyutta tahsis/serbest bırakma, aralarda kullanılamayan küçük boşluklar bırakır ve heap kullanılmayan belleğe rağmen büyümek zorunda kalır.</p>
+<div class="manpage src-posix"><div class="ref">man 3 mallopt · M_MXFAST</div><p class="orig">Set the upper limit for memory allocation requests that are satisfied using fast bins. ... The default value for this parameter is 64*sizeof(size_t)/4 (i.e., 128 on 64-bit architectures).</p><p>Yani 64-bit'te fast bin varsayılan eşiği 128 bayt istektir. Bu katmanlı yapı bir denge kurar: tcache/fast bin <em>hızı</em>, unsorted/small/large bin ise coalescing ile <strong>fragmentation</strong>'ı (parçalanmayı) azaltmayı hedefler.</p></div>
 
-<h3>4. Arena'lar ve çok-thread'li programlar</h3>
-<p>Tek bir heap'i birden çok thread aynı anda kullanırsa, her malloc/free bir kilit (lock) için yarışır ve bu bir darboğaz olur. glibc bunu <strong>arena</strong>'larla çözer: main arena'ya ek olarak, iş yükü arttıkça thread'ler için ayrı arena'lar açılır (her biri kendi bin'leri ve kilidiyle). Böylece farklı thread'ler çoğu zaman farklı arena'larda, birbirini beklemeden çalışır. Arena sayısı <code>MALLOC_ARENA_MAX</code> ortam değişkeniyle sınırlanabilir (çekirdek sayısının katı kadar varsayılan üst sınır vardır).</p>
+<h3>4. tcache: neden ve nasıl</h3>
+<p><strong>tcache (thread-local caching)</strong> glibc 2.26'da (2017) <em>performans</em> için eklendi. Önceki tasarımda en küçük free bile arena kilidini almayı gerektiriyordu; çok sayıda küçük malloc/free yapan çok-thread'li programlarda bu kilit bir darboğazdı. tcache, her thread'e kendi küçük önbelleğini vererek sık yolu (fast path) <em>tamamen kilitsiz</em> hale getirir.</p>
+<div class="deflist">
+<div><dt>Per-thread</dt><dd>Her thread'in kendi <code>tcache_perthread_struct</code>'ı vardır; başka thread'le paylaşılmaz, bu yüzden erişim lock gerektirmez.</dd></div>
+<div><dt>LIFO, tekli bağlı</dt><dd>Her kutu tekli bağlı bir yığındır (stack): free edilen chunk başa eklenir (<code>tcache_put</code>), malloc baştan alır (<code>tcache_get</code>). Son free edilen, ilk geri verilir — bu yüzden <code>c</code>, en son free edilen <code>a</code> ile aynı adrestir.</dd></div>
+<div><dt>Boyut kapsamı</dt><dd>64 kutu (<code>TCACHE_MAX_BINS</code>), 64-bit'te yaklaşık 1032 bayta kadar olan chunk'ları kapsar. Daha büyükler doğrudan fast/small/large bin yoluna gider.</dd></div>
+<div><dt>Kutu başına sınır</dt><dd>Her kutu varsayılan olarak en çok 7 chunk tutar (<code>tcache_count</code> / <code>TCACHE_FILL_COUNT</code>). Kutu dolunca fazlası normal bin'lere taşar. Bu sayı <code>glibc.malloc.tcache_count</code> tunable'ı ile ayarlanabilir.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">malloc/malloc.c — tcache_get / tcache_put</div><p>tcache, <code>__libc_malloc</code> içinde fast path olarak <em>en başta</em> kontrol edilir: istenen boyutun kutusu doluysa chunk doğrudan oradan döner, <code>_int_malloc</code>'a hiç inilmez. <code>_int_free</code> de küçük bir chunk'ı önce tcache'e koymayı dener. Sonraki glibc sürümleri tcache\'i sertleştirdi: 2.29 double-free sezmek için bir <code>key</code> alanı ekledi, 2.32 ise <code>next</code> işaretçisini bir sırla maskeleyen "safe-linking" getirdi — ikisi de liste bozma ve double-free hatalarını zorlaştıran savunmalardır.</p></div>
 
-<h3>5. Kolay unutulan davranışlar</h3>
-<div class="manpage"><div class="ref">3 malloc · DESCRIPTION</div><p class="orig">The memory is not initialized. ... If size is 0, then malloc() returns a unique pointer value that can later be successfully passed to free().</p><p>İki ince nokta: (1) malloc dönen bellek <strong>sıfırlanmaz</strong> — eski veriyi (çöp) içerir. Sıfır gerekiyorsa <code>calloc</code> kullan. (2) <code>malloc(0)</code> NULL dönmek zorunda değildir; free edilebilir geçerli bir işaretçi dönebilir. "malloc NULL döndürdü mü?" kontrolünü boyut 0 için yazarken bu tuzağa dikkat.</p></div>
-<div class="manpage"><div class="ref">3 free · DESCRIPTION</div><p class="orig">If p is NULL, no operation is performed.</p><p><code>free(NULL)</code> güvenlidir, hiçbir şey yapmaz — bu yüzden hata yollarında NULL kontrolü yapmadan free çağırmak yaygın ve doğru bir kalıptır. Buna karşılık aynı işaretçiyi iki kez free etmek (double-free) tanımsız davranıştır ve bin listelerini bozar.</p></div>
+<h3>5. Coalescing: komşu free chunk'ları birleştirmek</h3>
+<p>Fragmentation'ı dengede tutan temel mekanizma <strong>coalescing</strong> (birleştirme): bir chunk free edildiğinde glibc, onun fiziksel komşularının da boş olup olmadığına bakar ve boşsa onları tek büyük chunk'ta eritir.</p>
+<ul>
+<li><strong>İleri komşu:</strong> Mevcut chunk'ın hemen ardındaki chunk'ın boyutu zaten <code>size</code> alanından bellidir; o chunk'ın <code>size</code>'ındaki PREV_INUSE biti okunur. Boşsa, o da listeden çıkarılır (<code>unlink</code>) ve birleştirilir.</li>
+<li><strong>Geri komşu:</strong> Mevcut chunk'ın <code>size</code>'ındaki PREV_INUSE biti 0 ise, önceki chunk boştur; <code>prev_size</code> alanı geriye doğru onun başlangıcını verir ve iki chunk birleştirilir.</li>
+</ul>
+<p>Birleşen büyük chunk unsorted bin'e konur. Fast bin'ler bu kuralın <em>dışındadır</em>: hız için orada coalescing ertelenir; <code>malloc_consolidate()</code> fonksiyonu bir large istek gelince (ya da belirli eşiklerde) birikmiş fast chunk'ları toplu birleştirir. Birleştirme olmasaydı heap, kullanılabilir toplam bellek yetse bile peş peşe küçük boşluklara bölünür ve büyük bir istek karşılanamazdı.</p>
 
-<h3>6. Güvenlik tarafı (kavramsal)</h3>
-<p>Dikkat ettiysen chunk header'ı ve free chunk'ların fd/bk işaretçileri, kullanıcı verisiyle aynı bellekte, hemen bitişik durur. Bir heap taşması (overflow) bir sonraki chunk'ın header'ına taşarsa, ya da bir use-after-free bir free chunk'ın fd işaretçisini değiştirirse, saldırgan allocator'ın muhasebesini yanıltabilir. Bu modül mekanizmayı anlatır; sömürü tekniklerinin kendisi Ofansif izlekte, kavramsal düzeyde ele alınır.</p>`
+<h3>6. Arena'lar ve çok-thread'li programlar</h3>
+<p>Tek bir heap'i birden çok thread aynı anda kullanırsa, her malloc/free arena kilidi için yarışır ve bu bir darboğaz olur. glibc bunu <strong>arena</strong>'larla çözer. Bir arena; kendi bin'leri, kendi kilidi (<code>mutex</code>) ve kendi "top chunk"ı olan bağımsız bir heap örneğidir (bkz. [[linux-threads]]):</p>
+<div class="deflist">
+<div><dt>main arena</dt><dd>İlk, ana arena. Belleğini klasik <strong>brk</strong> ile büyüyen program heap'inden alır (lab'daki <code>[heap]</code> bölgesi, <code>0x55…</code>).</dd></div>
+<div><dt>thread arena</dt><dd>İş yükü arttıkça thread'ler için ayrılan ek arena'lar. Bunlar program break'i itemez (o main arena'nın); bunun yerine belleklerini <strong>mmap</strong> ile alınan ayrı "heap" bloklarından (<code>heap_info</code>) alır ve gerektikçe mmap ile büyütür. Bu yüzden çok-thread'li bir programda birden çok kopuk heap bölgesi görürsün.</dd></div>
+<div><dt>üst sınır</dt><dd>Arena sayısı sonsuz artmaz; varsayılan üst sınır 64-bit'te çekirdek sayısının 8 katıdır. <code>mallopt(M_ARENA_MAX, n)</code> veya <code>MALLOC_ARENA_MAX</code> ortam değişkeni ile sınırlanabilir. Sınıra ulaşılınca thread'ler mevcut arena'ları paylaşmaya (ve kilit için yeniden yarışmaya) döner.</dd></div>
+</div>
+<div class="manpage src-posix"><div class="ref">man 3 mallopt · M_ARENA_MAX</div><p class="orig">If this parameter has a nonzero value, it defines a hard limit on the maximum number of arenas that can be created. ... the system-dependent default is used.</p><p>Çok-thread'li sunucu süreçlerinde <code>MALLOC_ARENA_MAX</code>'i düşürmek, RSS (yerleşik bellek) şişmesini azaltmak için yaygın bir ayardır — her arena ayrı chunk'lar elde tuttuğu için çok sayıda arena, çok sayıda yarı-dolu heap demektir.</p></div>
+
+<h3>7. Fragmentation: parçalanmanın iki yüzü</h3>
+<p>Tüm bu bin/coalescing makinesinin varlık nedeni <strong>fragmentation</strong>'ı yönetmektir. İki türü vardır:</p>
+<ul>
+<li><strong>Dış parçalanma (external):</strong> Boş bellek vardır ama küçük, dağınık boşluklar halindedir; hiçbiri büyük bir isteği karşılayamaz. Coalescing ve bin sınıflandırması tam olarak buna karşı çalışır.</li>
+<li><strong>İç parçalanma (internal):</strong> Her istek 16'nın katına yuvarlandığı ve bir başlık eklendiği için tahsis edilen chunk, istenenden büyüktür. 40 bayt istediğinde 48 bayt harcanması buna örnektir — kullanılmayan ama "tahsis edilmiş sayılan" bayt.</li>
+</ul>
+<p>Kötü senaryo nettir: uzun süre çalışan, çok farklı boyutta tahsis/serbest bırakma yapan bir servis, zamanla heap'i delik deşik eder. Toplam boş bayt bol olsa bile süreç, büyük bir istek için çekirdekten <em>yeni</em> bellek almak zorunda kalır ve RSS sürekli büyür. Bu, "bellek sızıntısı yok ama bellek kullanımı artıyor" bilmecesinin tipik sebebidir.</p>
+
+<h3>8. Büyük tahsisler: MMAP_THRESHOLD</h3>
+<p>Belirli bir eşiği aşan istekler heap'e sığdırılmaya çalışılmaz; doğrudan <code>mmap</code> ile kendi anonim bölgelerine eşlenir.</p>
+<div class="manpage src-posix"><div class="ref">man 3 malloc · NOTES</div><p class="orig">Normally, malloc() allocates memory from the heap... When allocating blocks of memory larger than MMAP_THRESHOLD bytes, the glibc malloc() implementation allocates the memory as a private anonymous mapping using mmap(2). MMAP_THRESHOLD is 128 kB by default, but is adjustable using mallopt(3).</p><p>Bu yüzden lab'daki 200 KB'lık istek <code>0x7f…</code> aralığına (mmap bölgesi) düştü, heap'teki küçük yongaların (<code>0x55…</code>) yanına değil. Avantajı: böyle bir blok <code>free</code> edilince (IS_MMAPPED biti sayesinde) doğrudan <code>munmap</code> ile <strong>anında işletim sistemine geri verilir</strong>; heap gibi elde tutulmaz. Dezavantajı: her biri ayrı bir syscall ve ayrı bir VMA'dır; çok sayıda orta-boy tahsis için pahalı olur.</p></div>
+<p>Eşik sabit değildir. <code>mallopt(M_MMAP_THRESHOLD, n)</code> ile elle ayarlanabilir; ayarlanmadıysa glibc onu <strong>dinamik</strong> yönetir: free edilen büyük bir mmap bloğu gördüğünde eşiği o bloğun boyutuna doğru yükseltir (64-bit'te üst sınırı 32 MB'a kadar). Mantık şu: "bu boyutta bloklar geri dönüp duruyorsa, onları mmap/munmap ile sürekli kurup yıkmak yerine heap'te tutup yeniden kullanmak daha ucuz." Benzer şekilde <code>M_MMAP_MAX</code> aynı anda kaç mmap bloğunun açık olabileceğini sınırlar.</p>
+
+<h3>9. Serbest bırakılan bellek genelde OS'a dönmez</h3>
+<p>Önemli ve çok şaşırtan bir gerçek: bir brk chunk'ını <code>free</code> etmek belleği neredeyse hiçbir zaman işletim sistemine iade etmez. Chunk sadece bir bin'e konur; program break aşağı inmez, süreç RSS'i düşmez. Bellek, bir sonraki malloc'a yeniden verilmek üzere <em>sürecin elinde</em> tutulur.</p>
+<p>glibc bunu yalnızca dar bir koşulda yapar: heap'in en tepesindeki <strong>top chunk</strong> (wilderness) yeterince büyürse — <code>M_TRIM_THRESHOLD</code> (varsayılan 128 KB) eşiğini aşan bitişik bir boş alan tepede birikirse — glibc <code>brk</code>'i aşağı çekerek (ya da <code>madvise(MADV_DONTNEED)</code> ile) o kısmı geri verir. Ama heap'in <em>ortasındaki</em> boş bir chunk asla tek başına OS'a dönemez; altında ve üstünde kullanımda chunk'lar olduğu için program break'i aşağı itmek onları da yok ederdi. Uygulama isterse <code>malloc_trim(0)</code> ile bu kırpmayı elle tetikleyebilir.</p>
+<p>Bunun pratik sonucu: bir süreç bir anlığına çok bellek kullanıp hepsini free etse bile, RSS'i yüksek kalabilir. Bu bir sızıntı (leak) değildir — allocator belleği bilerek, performans için elde tutar.</p>
+
+<h3>10. Güvenlik tarafı: neden mekanizma önemli (kavramsal)</h3>
+<p>Bu bölümde gördüğün iki yapısal gerçek, heap bug sınıflarının <em>neden</em> tehlikeli olduğunu açıklar; burada savunma gözüyle, somut bir istismar primitifi vermeden:</p>
+<ul>
+<li><strong>Metadata ile veri iç içedir.</strong> Chunk başlığı ve free chunk'ların <code>fd</code>/<code>bk</code> işaretçileri, kullanıcı verisiyle aynı bellekte, hemen bitişik durur. Bir <em>heap taşması (overflow)</em> bir sonraki chunk'ın <code>size</code> başlığına taşarsa, ya da bir <em>use-after-free</em> zaten free edilmiş bir chunk'ın gövdesindeki liste işaretçisini değiştirirse, saldırgan allocator'ın muhasebesini yanıltabilir.</li>
+<li><strong>Tahsis deterministiktir.</strong> tcache/fast bin'in LIFO davranışı (lab'da gördüğün <code>c == a</code>) güçlü bir garantidir: son free edilen chunk bir sonraki aynı-boyut malloc'a geri döner. Güvenilir bir use-after-free veya heap overflow istismarının önce heap'i <em>bilinen, tekrarlanabilir bir duruma</em> sokması (heap grooming) tam da bu determinizmden beslenir. Yani savunma açısından ders şudur: allocator'ı öngörülemez kılan her şey (ASLR, pointer gizleme/safe-linking, rastgeleleştirilmiş tcache) saldırganın işini zorlaştırır.</li>
+</ul>
+<p>Bu modül <strong>mekanizmayı</strong> anlatır. Bug sınıflarının (use-after-free, double-free, heap overflow) nasıl bir istismara dönüştüğü ve bunlara karşı savunmalar Ofansif izlekte, kavramsal düzeyde ele alınır: [[offensive-uaf]].</p>`
   },
   underHood: {
-    html: '<p class="prose">malloc kullanıcı alanında (user space) çalışır; çekirdeğe yalnızca alan yetmeyince iner. O zaman ya program break\'i iten <code>brk</code>, ya da yeni bölge eşleyen <code>mmap</code> sistem çağrısına gider.</p>' +
+    html: '<p class="prose">malloc tamamen kullanıcı alanında (user space) çalışır; çekirdeğe yalnızca eldeki bin\'ler ve top chunk yetmeyince iner. İşte <code>malloc()</code> çağrısının glibc içindeki gerçek yolu (<code>malloc/malloc.c</code>), hızlı yoldan syscall\'a kadar:</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man3/malloc.3.html" target="_blank" rel="noopener">malloc()</a><span class="where">glibc</span><p>İsteği boyutuna göre sınıflandırır; uygun yongayı arena\'da arar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://sourceware.org/glibc/wiki/MallocInternals" target="_blank" rel="noopener">_int_malloc / tcache</a><span class="where">glibc malloc</span><p>Önce tcache, sonra fast/small/large bin\'lere bakar. Hepsi boşsa sysmalloc\'a geçer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man3/malloc.3.html" target="_blank" rel="noopener">malloc() → __libc_malloc()</a><span class="where">malloc/malloc.c</span><p>Genel giriş noktası (<code>malloc</code>, <code>__libc_malloc</code>\'un bir alias\'ıdır). İstenen boyutu chunk boyutuna çevirir ve <strong>önce tcache</strong>\'e bakar: uygun kutu doluysa chunk doğrudan <code>tcache_get()</code> ile döner, aşağıya hiç inilmez.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">_int_malloc()</span><span class="where">malloc/malloc.c</span><p>Asıl tahsis motoru. Sırayla: fast bin → small bin → unsorted bin taraması (buradan small/large bin\'lere dağıtım ve coalescing) → large bin → son çare olarak <strong>top chunk</strong>\'tan kesme. Hepsi yetmezse <code>sysmalloc</code>\'a geçer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sysmalloc()</span><span class="where">malloc/malloc.c</span><p>Arena\'nın ham belleği bittiğinde çağrılır — tek yer burasıdır. İsteğin boyutuna göre iki yoldan birini seçer: <code>MMAP_THRESHOLD</code>\'u aşıyorsa mmap, aşmıyorsa main arena için <code>MORECORE</code> (yani <code>sbrk</code>/<code>brk</code>) ile heap\'i büyütür. Thread arena ise mmap\'li heap bloğunu büyütür.</p></div></li>' +
       '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/brk.2.html" target="_blank" rel="noopener">brk / sbrk</a><span class="where">çekirdek</span><p>Küçük istekler: program break\'i yukarı iter, öbeği büyütür.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/mmap.2.html" target="_blank" rel="noopener">mmap</a><span class="where">çekirdek</span><p>Büyük istekler: ayrı, anonim bir bölge eşler; free\'de doğrudan geri alınır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/brk" target="_blank" rel="noopener">brk / sbrk</a><span class="where">çekirdek · sys_brk</span><p>Küçük istekler (main arena): program break\'i yukarı iter, <code>[heap]</code> bölgesini büyütür. Çekirdek tarafında VMA\'yı genişleten <code>do_brk_flags()</code>\'tır — gerçek fiziksel sayfalar yine demand paging ile ilk dokunuşta gelir (bkz. [[linux-vm]]).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/mmap" target="_blank" rel="noopener">mmap</a><span class="where">çekirdek · sys_mmap</span><p>Büyük istekler ve thread arena\'lar: <code>MAP_PRIVATE|MAP_ANONYMOUS</code> ile ayrı, anonim bir bölge eşler; <code>free</code>\'de <code>munmap</code> ile doğrudan geri alınır.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Eşiği <code>mallopt(M_MMAP_THRESHOLD, ...)</code> ile değiştirebilir, davranışı <code>MALLOC_ARENA_MAX</code> gibi ortam değişkenleriyle gözleyebilirsin.</p>'
+      '<p class="prose" style="margin-top:14px">Eşiği <code>mallopt(M_MMAP_THRESHOLD, ...)</code> ile değiştirebilir, arena davranışını <code>MALLOC_ARENA_MAX</code> gibi ortam değişkenleriyle gözleyebilir, allocator\'ın anlık durumunu <code>malloc_stats()</code> / <code>mallinfo2()</code> ile dökebilirsin.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. brk ve mmap çağrılarını gör', p: 'Programı strace ile çalıştır; küçük malloc\'lar için brk\'in, büyük istek için mmap\'in çağrıldığını kendi gözünle doğrula.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'strace -e trace=brk,mmap ./mallocdemo', pre: '<span class="c">$</span> strace -e trace=brk,mmap ./mallocdemo\n<span class="c"># ... yükleyici mmap\'leri ...</span>\nbrk(NULL)                 = 0x5622adccb000\n<span class="y">brk(0x5622adcec000)        = 0x5622adcec000</span>   <span class="c"># öbek büyüdü (küçük malloc\'lar)</span>\n<span class="hi">mmap(NULL, 208896, PROT_READ|PROT_WRITE, ...MAP_ANONYMOUS...) = 0x7f3d1b358000</span>  <span class="c"># big (200 KB)</span>' }] },
-      { h3: '2. tcache isabetini doğrula', p: 'free edilen yonganın bir sonraki aynı boyutlu malloc\'ta geri geldiğini gör (c == a). Use-after-free\'in temelini oluşturan mekanizma budur.',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'gcc -w -o mallocdemo mallocdemo.c && ./mallocdemo', pre: '<span class="c">$</span> ./mallocdemo\na=0x55e92ef9f2a0 b=0x55e92ef9f2d0\nc=0x55e92ef9f2a0 <span class="g">(a ile ayni mi? evet)</span>\nbig=0x7f3d1b358010' }] },
-      { h3: '3. Bellek haritasını oku', p: 'Çalışan bir sürecin öbeğini ve mmap bölgelerini /proc üzerinden gör: [heap] etiketli satır brk bölgesidir.',
-        shells: [{ label: 'terminal', copy: 'cat /proc/self/maps | grep -E "heap|stack"', pre: '<span class="c">$</span> cat /proc/self/maps | grep heap\n5622adccb000-5622adcec000 rw-p ... <span class="y">[heap]</span>' }] }
+      { h3: '1. Büyüdükçe brk\'i, sonra mmap\'i gör', p: 'Programı strace ile çalıştır; küçük malloc\'lar için önce brk(NULL) ile mevcut break okunur, sonra brk(addr) ile öbek büyütülür; büyük istek geldiğinde ise mmap(MAP_ANONYMOUS) çağrılır. Allocator\'ın iki kaynağını tek çıktıda görürsün.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'strace -e trace=brk,mmap,munmap ./mallocdemo', pre: '<span class="c">$</span> strace -e trace=brk,mmap,munmap ./mallocdemo\n<span class="c"># ... dinamik yükleyici (ld.so) mmap\'leri ...</span>\nbrk(NULL)                 = 0x55dd1d3f2000   <span class="c"># mevcut program break</span>\n<span class="y">brk(0x55dd1d413000)        = 0x55dd1d413000</span>   <span class="c"># öbek 0x21000=132 KB büyüdü (küçük malloc\'lar buradan)</span>\n<span class="hi">mmap(NULL, 208896, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS, -1, 0) = 0x7f59e5002000</span>  <span class="c"># big (200 KB) > 128 KB eşiği → ayrı bölge</span>' }] },
+      { h3: '2. tcache isabetini doğrula (c == a)', p: 'free edilen yonganın bir sonraki aynı boyutlu malloc\'ta geri geldiğini gör: c, a ile aynı adrestir. Allocator\'ın bu determinizmi hem hızın hem de heap bug sınıflarının güvenilirliğinin temelidir — kavramsal tarafı: [[offensive-uaf]].',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc -w -o mallocdemo mallocdemo.c && ./mallocdemo', pre: '<span class="c">$</span> ./mallocdemo\na=0x55e92ef9f2a0 b=0x55e92ef9f2d0\nc=0x55e92ef9f2a0 <span class="g">(a ile ayni mi? evet)</span>\nbig=0x7f3d1b358010' }] },
+      { h3: '3. Öbeğin büyümesini /proc üzerinden izle', p: 'Çalışan bir sürecin sanal bellek haritasında [heap] etiketli satır brk bölgesidir; aralığının üst sınırı program break\'tir. Çok malloc eden bir süreçte bu aralığın büyüdüğünü, 0x7f… aralığında da büyük mmap bloklarının belirdiğini görürsün.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/self/maps | grep -E "heap|stack"', pre: '<span class="c">$</span> grep -E "heap|stack" /proc/self/maps\n5622adccb000-5622adcec000 rw-p 00000000 00:00 0   <span class="y">[heap]</span>\n7ffd1c2a0000-7ffd1c2c1000 rw-p 00000000 00:00 0   <span class="g">[stack]</span>\n<span class="c"># [heap] aralığının üst ucu (…cec000) = program break; büyüdükçe yukarı kayar</span>' }] },
+      { h3: '4. Allocator\'ın iç durumunu dök', p: 'Kodun içinden malloc_stats() veya mallinfo2() ile arena/bin istatistiklerini; ya da dışarıdan MALLOC_TRACE + mtrace ile her malloc/free kaydını görebilirsin. İlki için programına <code>#include &lt;malloc.h&gt;</code> ekleyip çıkıştan önce <code>malloc_stats();</code> çağır.',
+        shells: [
+          { label: 'terminal · malloc_stats() (stderr) · beklenen çıktı (makineye göre değişir)', copy: './mallocdemo', pre: '<span class="c">$</span> ./mallocdemo\nArena 0:\nsystem bytes     =     135168\nin use bytes     =        208\nTotal (incl. mmap):\nsystem bytes     =     344064\nin use bytes     =     209120\nmax mmap regions =          1\nmax mmap bytes   =     208896   <span class="c"># big (200 KB) burada görünür</span>' },
+          { label: 'terminal · MALLOC_TRACE + mtrace · beklenen çıktı (makineye göre değişir)', copy: 'MALLOC_TRACE=./trace.log ./mallocdemo && mtrace ./mallocdemo ./trace.log', pre: '<span class="c"># programda bir kez mtrace(); çağrılmış olmalı (#include &lt;mcheck.h&gt;)</span>\n<span class="c">$</span> MALLOC_TRACE=./trace.log ./mallocdemo\n<span class="c">$</span> mtrace ./mallocdemo ./trace.log\n<span class="g">No memory leaks.</span>   <span class="c"># free edilmeyen chunk varsa burada adresiyle listelenir</span>' }
+        ] }
     ]
   },
   quiz: {
@@ -156,16 +225,20 @@ var MODULE = {
       { q: 'free(a)\'dan sonra belleğe ne olur?', opts: ['Hemen işletim sistemine döner', 'tcache\'e eklenir, öbek küçülmez', 'Sıfırlanır'], answer: 'tcache\'e eklenir, öbek küçülmez',
         ok: 'Doğru. Küçük yongalar OS\'a verilmez; tcache\'e konur ve sonraki aynı boyutlu malloc\'a geri verilir.', no: 'Tekrar dene. Bir sonraki adımda c, a ile aynı adresi aldı — bellek nereye gitmişti?' },
       { q: 'malloc(200*1024) neden 0x7f… aralığında bir adres döndürdü?', opts: ['Rastgele', 'Büyük istek mmap ile ayrı bölgeye eşlendi', 'Öbek taştı'], answer: 'Büyük istek mmap ile ayrı bölgeye eşlendi',
-        ok: 'Doğru. Eşiği aşan istekler brk ile büyüyen öbek (0x55…) yerine mmap ile ayrı anonim bölgeye (0x7f…) düşer.', no: 'İpucu: büyük istekler öbeği büyütmek yerine hangi çağrıyı kullanır?' }
+        ok: 'Doğru. MMAP_THRESHOLD\'u (varsayılan 128 KB) aşan istekler brk ile büyüyen öbek (0x55…) yerine mmap ile ayrı anonim bölgeye (0x7f…) düşer ve free\'de doğrudan OS\'a döner.', no: 'İpucu: büyük istekler öbeği büyütmek yerine hangi çağrıyı kullanır?' },
+      { q: 'Chunk size alanının en alt 3 biti neden bayrak olarak kullanılabiliyor?', opts: ['Boyut daima 16\'nın katı olduğu için o bitler zaten 0\'dır', 'CPU onları donanımda ayırır', 'Çekirdek o bitleri rezerve eder'], answer: 'Boyut daima 16\'nın katı olduğu için o bitler zaten 0\'dır',
+        ok: 'Doğru. 64-bit\'te hizalama 16 bayt olduğundan chunk boyutu hep 16\'nın katıdır; alt 3 bit asla kullanılmaz ve PREV_INUSE / IS_MMAPPED / NON_MAIN_ARENA için ödünç alınır.', no: 'İpucu: chunk boyutu hangi sayının katına yuvarlanıyordu? O katın ikili tabandaki alt bitleri ne olur?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 6', title: 'Zamanlayıcı (EEVDF)', desc: 'CPU\'yu hangi süreç, ne kadar süre alır? Modern Linux zamanlayıcısı kararları nasıl verir?' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man3/malloc.3.html', text: 'man 3 malloc' },
-    { href: 'https://man7.org/linux/man-pages/man2/brk.2.html', text: 'man 2 brk / sbrk' },
-    { href: 'https://man7.org/linux/man-pages/man2/mmap.2.html', text: 'man 2 mmap' },
-    { href: 'https://sourceware.org/glibc/wiki/MallocInternals', text: 'glibc MallocInternals', note: 'arena, bin, tcache' },
-    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/vm-freespace.pdf', text: 'OSTEP: Free-Space Management', note: 'ücretsiz' }
+    { href: 'https://man7.org/linux/man-pages/man3/malloc.3.html', text: 'man 3 malloc', note: 'MMAP_THRESHOLD, davranış' },
+    { href: 'https://man7.org/linux/man-pages/man3/mallopt.3.html', text: 'man 3 mallopt', note: 'M_MXFAST, M_MMAP_THRESHOLD, M_ARENA_MAX' },
+    { href: 'https://man7.org/linux/man-pages/man2/brk.2.html', text: 'man 2 brk / sbrk', note: 'program break' },
+    { href: 'https://man7.org/linux/man-pages/man2/mmap.2.html', text: 'man 2 mmap', note: 'anonim eşleme' },
+    { href: 'https://elixir.bootlin.com/glibc/latest/source/malloc/malloc.c', text: 'glibc malloc/malloc.c', note: 'chunk, _int_malloc, sysmalloc, tcache (birincil kaynak)' },
+    { href: 'https://sourceware.org/glibc/wiki/MallocInternals', text: 'glibc MallocInternals', note: 'arena, bin, tcache (parafraz edildi)' },
+    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/vm-freespace.pdf', text: 'OSTEP: Free-Space Management', note: 'ücretsiz ders kitabı' }
   ],
   pageTitle: 'brk, mmap ve malloc'
 };

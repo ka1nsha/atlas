@@ -27,8 +27,19 @@
 .screen.lit { border-color: var(--ok); color: var(--ok); }
 .screen .vsync { position: absolute; top: 6px; right: 10px; font-size: 10px; letter-spacing: .08em; }
 .screen .vsync.on { color: var(--ok); }
+/* nesne/durum şeritleri (linux-vm / binder deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.acc { border-color: var(--accent); background: var(--accent-soft); } .bitcell.acc .nm { color: var(--accent); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -37,7 +48,7 @@ var MODULE = {
   eyebrow: 'Modül 21 · Android · Grafik ve giriş',
   titleHTML: 'Bir dokunuş ekrana nasıl döner?',
   lede: 'Parmağın cama değdiği an ile ekranın güncellendiği an arasında iki boru hattı (pipeline) çalışır: olayı uygulamaya taşıyan giriş hattı ve çizimi ekrana basan grafik hattı. Bu modül ikisini uçtan uca, VSYNC ritmiyle birlikte izler.',
-  meta: ['~15 dk', 'ön koşul: uygulama anatomisi', 'bağlam: AOSP'],
+  meta: ['~30 dk', 'ön koşul: HAL, Binder, sanal bellek', 'bağlam: AOSP', 'derinlik: AOSP + docs + deney (adb)'],
   intuition: {
     paras: [
       'Dokunma bir donanım olayıdır: ekran denetleyicisi çekirdeğe bir kesme gönderir, çekirdek bunu bir <strong>evdev</strong> olayı olarak <code>/dev/input/*</code>\'a yazar. Oradan kullanıcı alanında <strong>EventHub → InputReader → InputDispatcher</strong> zinciri olayı ham veriden anlamlı bir harekete (MotionEvent) çevirip doğru pencereye (uygulamaya) gönderir (giriş göndericisi / InputDispatcher).',
@@ -115,78 +126,156 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: dokunmadan piksele",
-    html: `<p class="lead">Ekrana dokunup bir tepki görene kadar iki ayrı pipeline çalışır: giriş olayını içeri taşıyan <strong>input pipeline</strong> ve kareyi ekrana basan <strong>graphics pipeline</strong>. İkisini VSYNC aynı ritme sokar. Bu bölüm her iki hattın bileşenlerini ve aralarındaki BufferQueue mekanizmasını ayrıntılandırır.</p>
+    heading: "Derinlemesine: bir piksel uygulamadan ekrana nasıl gider?",
+    html: `<p class="lead">Dokunmadan ekrana giden iki hattın girişi (input) tarafını laboratuvar ve sezgi bölümü anlatıyor; bu derin referans, kareyi üreten ve ekrana basan <strong>grafik hattını (graphics pipeline)</strong> kaynak seviyesinde açar. Çekirdek fikir basit ama her yere sinmiş: her şey bir <strong>üretici-tüketici (producer-consumer)</strong> ilişkisidir. Uygulama grafik tamponu üretir, SurfaceFlinger tüketir; aradaki tutkal <strong>BufferQueue</strong>, tamponların fiziksel belleği <strong>gralloc</strong>, senkronizasyon <strong>fence</strong>, nihai birleştirme kararı <strong>Hardware Composer</strong>, ritim ise <strong>VSYNC</strong>'tir. Bu tamponlar süreçler arası paylaşılan belleğe oturur; o yüzden hikâye aynı zamanda bir Binder (fd taşıma) ve sanal bellek hikâyesidir.</p>
 
-<h3>1. Input pipeline: dokunmanın yolu</h3>
-<p>Bir dokunma önce kernel'de bir input event olur: dokunmatik denetleyici kesme üretir, driver olayı <code>/dev/input/*</code> üzerinden evdev protokolüyle sunar. Native katmanda <strong>EventHub</strong> tüm input device'ları <code>epoll</code> ile dinler, ham olayları <strong>InputReader</strong>'a verir; InputReader bunları işler (koordinat dönüşümü, gesture) ve <strong>InputDispatcher</strong>'a aktarır. InputDispatcher doğru pencereyi (focused window) bulup olayı o uygulamanın main thread'indeki input channel'ına (bir socket çifti) yollar. Uygulama olayı event loop'unda (Looper) alır.</p>
-<div class="deflist">
-<div><dt>evdev</dt><dd>Kernel input subsystem; dokunma donanımını <code>/dev/input/*</code> olaylarına çevirir.</dd></div>
-<div><dt>EventHub</dt><dd>Tüm input device'ları açar ve epoll ile dinler; ham olay akışının native giriş noktası.</dd></div>
-<div><dt>InputReader</dt><dd>Ham olayları işler: koordinat eşleme, pointer/gesture durumu, batching.</dd></div>
-<div><dt>InputDispatcher</dt><dd>Olayı focused window'a bir input channel üzerinden iletir; ANR için dispatch zaman aşımını izler.</dd></div>
+<h3>1. BufferQueue: üretici-tüketici modelinin anatomisi</h3>
+<p>Grafik yığınının kalbi <strong>BufferQueue</strong>'dur: bir <em>buffer havuzu</em> ile bir <em>kuyruğu</em> birleştiren veri yapısı. Bir tarafta <strong>üretici (producer)</strong> — kendi penceresine çizen uygulama (Canvas, OpenGL ES ya da Vulkan ile) — vardır; diğer tarafta <strong>tüketici (consumer)</strong>, yani sistem birleştiricisi SurfaceFlinger. İkisi ayrı süreçtedir ve BufferQueue onları gevşek bağlar: farklı hızlarda koşabilirler. Tampon hiçbir zaman kopyalanmaz; yalnızca <strong>sahiplik (ownership)</strong> taraflar arasında el değiştirir.</p>
+<p>Bir tampon kuyruğun içinde dört durum arasında döner; dört işlem bu geçişleri yapar:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">durum</span><span class="nm">FREE</span></div>
+  <div class="bitcell acc"><span class="r">producer</span><span class="nm">dequeueBuffer →</span></div>
+  <div class="bitcell acc"><span class="r">DEQUEUED</span><span class="nm">çiz (GPU/CPU)</span></div>
+  <div class="bitcell k"><span class="r">producer</span><span class="nm">queueBuffer →</span></div>
+  <div class="bitcell k"><span class="r">QUEUED</span><span class="nm">kuyrukta</span></div>
+  <div class="bitcell ok"><span class="r">consumer</span><span class="nm">acquireBuffer →</span></div>
+  <div class="bitcell ok"><span class="r">ACQUIRED</span><span class="nm">birleştir</span></div>
+  <div class="bitcell"><span class="r">consumer</span><span class="nm">releaseBuffer → FREE</span></div>
+  <span class="legend">Üretici: dequeue → çiz → queue. Tüketici: acquire → kullan → release. Tampon havuza geri döner; döngü sürer. Tampon sayısı (çift/üçlü) kaç tamponun aynı anda "uçuşta" olabileceğini belirler.</span>
 </div>
-<p>Olaylar tek tek değil, VSYNC ile hizalı biçimde <strong>batch</strong> edilir: InputReader olayları biriktirir, Choreographer frame başına bir kez teslim eder. Bu, dokunma örnekleme hızı (ör. 120&nbsp;Hz) ile ekran yenileme hızını uyumlar ve gereksiz uyandırmayı önler.</p>
-
-<h3>2. BufferQueue: tüm grafiğin tutkalı</h3>
-<p>Graphics pipeline'ın merkezinde <strong>BufferQueue</strong> vardır: bir producer'ın ürettiği grafik buffer'larını bir consumer'a aktaran, buffer havuzu + kuyruk yapısı. Uygulama (producer) çizer, SurfaceFlinger (consumer) ekranda birleştirir. Buffer'lar kopyalanmaz; sahiplik (ownership) taraflar arasında devreder — producer <code>dequeue</code> → çiz → <code>queue</code>, consumer <code>acquire</code> → kullan → <code>release</code>.</p>
+<p>İki uç ayrı süreçte olduğundan BufferQueue'nun kendisi Binder arayüzleriyle tanımlanır: üretici tarafı <code>IGraphicBufferProducer</code> (IGBP), tüketici tarafı <code>IGraphicBufferConsumer</code> (IGBC). Yani bir uygulama tampon "queue" ettiğinde bu aslında SurfaceFlinger sürecindeki kuyruğa yapılan bir Binder çağrısıdır; büyük piksel verisi değil, yalnızca tampon <em>referansı</em> (handle) geçer (bkz. [[android-binder]]).</p>
 <div class="manpage src-aosp"><div class="ref">graphics · bufferqueue</div><p class="orig">BufferQueue is a data structure that combines a buffer pool with a queue. BufferQueues provide the glue between the Android graphics components.</p><p>BufferQueue, buffer havuzu ile bir kuyruğu birleştiren veri yapısıdır ve Android grafik bileşenleri arasındaki tutkaldır. Üretici ile tüketiciyi gevşek bağlar: ikisi farklı hızlarda çalışabilir.</p></div>
 <div class="manpage src-aosp"><div class="ref">graphics · producer / consumer</div><p class="orig">BufferQueue connects something that generates buffers of graphical data (the producer) ... something that accepts the data for display or further processing (the consumer).</p><p>Producer grafik buffer üretir (uygulamanın çizimi), consumer onu tüketir (genellikle SurfaceFlinger). Bir surface bir buffer queue üretir; bu kuyruk çoğunlukla SurfaceFlinger tarafından tüketilir.</p></div>
 
-<h3>3. Surface ve Gralloc</h3>
-<p>Bir <strong>Surface</strong>, ekrana composite edilecek bir bellek bloğunu temsil eder; platformdaki her pencere bir surface ile desteklenir. Surface'in buffer'ları için fiziksel bellek <strong>Gralloc</strong> (graphics memory allocator) tarafından ayrılır — bu bellek çoğu zaman GPU ve display controller'ın birlikte erişebileceği özel bir bölgeden gelir (ör. DMA-BUF), böylece kopyasız (zero-copy) paylaşım mümkün olur.</p>
+<h3>2. Surface: üretici tarafının yüzü</h3>
+<p>Uygulamanın gördüğü üretici ucu bir <strong>Surface</strong>'tir: ekrana birleştirilecek bir bellek bloğunu temsil eden, altında bir <code>IGraphicBufferProducer</code> saran nesne. Native katmanda karşılığı <code>ANativeWindow</code>'dur — EGL ve Vulkan bu arayüz üzerinden tamponu kuyruktan alıp geri verir. Uygulama bu yüzeye üç yoldan çizebilir:</p>
+<div class="deflist">
+<div><dt>Canvas (yazılım)</dt><dd><code>Surface.lockCanvas()</code> bir tamponu CPU ile çizmek için kilitler; <code>unlockCanvasAndPost()</code> onu queue eder. 2B, GPU'suz yol.</dd></div>
+<div><dt>OpenGL ES / EGL</dt><dd><code>eglCreateWindowSurface(ANativeWindow)</code> ile bir EGL yüzeyi kurulur; <code>eglSwapBuffers()</code> çizilen tamponu kuyruğa koyar. UI toolkit'in donanım hızlandırmalı çizimi (hwui) bunu kullanır.</dd></div>
+<div><dt>Vulkan</dt><dd><code>VK_KHR_android_surface</code> + swapchain: uygulama bir swapchain imajına çizer, <code>vkQueuePresentKHR()</code> onu sunar. Modern oyun ve motorların yolu.</dd></div>
+</div>
+<p>Pencere türü, Surface'in SurfaceFlinger'a <em>nasıl</em> bağlandığını değiştirir. <strong>SurfaceView</strong> kendi ayrı Surface'ine sahiptir ve SurfaceFlinger tarafından doğrudan bir katman olarak birleştirilir (video/oyun için düşük gecikme). <strong>TextureView</strong> ise view hiyerarşisinin içine bir GL dokusu (texture) olarak çizilir; esnektir ama bir ekstra kopya/senkron adımı taşır. Sıradan pencerelerin tamamı ise uygulamanın tek bir Surface'ine hwui tarafından çizilir.</p>
 <div class="manpage src-aosp"><div class="ref">graphics · surface &amp; gralloc</div><p class="orig">A surface represents a block of memory that gets composited to the screen. The graphics memory allocator (Gralloc) is needed to allocate memory requested by image producers.</p><p>Surface, ekrana composite edilen bir bellek bloğudur; her pencere bir surface ile desteklenir. Gralloc, image producer'ların istediği grafik belleğini ayırır — paylaşımlı ve donanıma uygun biçimde.</p></div>
 
-<h3>4. SurfaceFlinger ve Hardware Composer</h3>
-<p>Ekranın içeriğini değiştirebilen tek servis <strong>SurfaceFlinger</strong>'dır. Birden çok kaynaktan (uygulama pencereleri, status bar, navigation bar) gelen buffer'ları alır, <strong>compositing</strong> ile tek bir kareye birleştirir ve display'e gönderir. Bu birleştirmeyi GPU ile yapabilir; ama daha verimli yol <strong>Hardware Composer (HWC)</strong> HAL'idir: display donanımı bazı katmanları <strong>overlay</strong> olarak doğrudan birleştirebiliyorsa, SurfaceFlinger işi HWC'ye devreder ve GPU boşa harcanmaz (daha az güç, daha az ısı).</p>
-<div class="manpage src-aosp"><div class="ref">graphics · surfaceflinger</div><p class="orig">SurfaceFlinger accepts buffers of data from multiple sources, composites them, and sends them to the display.</p><p>SurfaceFlinger birden çok kaynaktan buffer alır, bunları composite eder ve display'e yollar. Uygulama kendi penceresini çizer; pencereleri tek karede birleştiren SurfaceFlinger'dır.</p></div>
-<div class="manpage src-aosp"><div class="ref">graphics · hardware composer</div><p class="orig">The Hardware Composer HAL (HWC) determines the most efficient way to composite buffers with the available hardware.</p><p>HWC, mevcut donanımla buffer'ları birleştirmenin en verimli yolunu belirler. Katmanları donanım overlay olarak birleştirebiliyorsa GPU devreye hiç girmez.</p></div>
-
-<h3>5. VSYNC, Choreographer ve buffering</h3>
-<p>Display sabit bir hızda yenilenir (60/90/120&nbsp;Hz). <strong>VSYNC</strong> sinyali bu yenileme anını işaretler; <strong>Choreographer</strong> uygulamanın çizimini, input teslimini ve SurfaceFlinger'ın compositing'ini bu sinyale hizalar. Böylece yarım çizilmiş kare ekrana düşmez (tearing önlenir). <strong>Double buffering</strong>: biri gösterilirken diğerine çizilir. <strong>Triple buffering</strong>: GPU bir kareyi geç bitirirse boşa kalan frame'i doldurmak için üçüncü bir buffer devreye girer — jank azalır ama bir frame'lik latency ekler.</p>
-<div class="deflist">
-<div><dt>VSYNC</dt><dd>Display'in yenileme anını işaretleyen sinyal; tüm grafik ritmi buna bağlanır.</dd></div>
-<div><dt>Choreographer</dt><dd>Frame callback'lerini VSYNC'e hizalar (input, animasyon, çizim aynı frame'de).</dd></div>
-<div><dt>double buffering</dt><dd>İki buffer: biri gösterimde, diğeri çizimde; tearing'i önler.</dd></div>
-<div><dt>triple buffering</dt><dd>Üçüncü buffer GPU gecikmesini tolere eder; jank düşer, latency artar.</dd></div>
+<h3>3. gralloc, dma-buf ve fd'lerin Binder'dan geçişi</h3>
+<p>Tamponların fiziksel belleği sıradan <code>malloc</code> değildir: GPU, display controller ve CPU'nun <em>aynı anda</em> erişebileceği özel bir bölgeden gelmesi gerekir. Bu ayırmayı <strong>gralloc</strong> (graphics allocator) HAL'i yapar — güncel sürüm <strong>Gralloc4</strong> (<code>IAllocator</code> + <code>IMapper</code>), tamponu ayırır ve meta veriyi (biçim, stride, kullanım bayrakları) standartlaştırır (HAL tarafı: [[android-hal]]). Ayrılan bellek bir <strong>dma-buf</strong> nesnesidir (eski cihazlarda <strong>ION</strong> ayırıcısından; yeni çekirdeklerde dmabuf heap'lerinden gelir): çekirdekte yaşayan, birden çok aygıt ve sürecin paylaşabildiği bir tampon.</p>
+<p>Kritik nokta: bir tampon süreç sınırını geçerken <em>veri</em> değil, dma-buf'a açılan bir <strong>file descriptor</strong> taşınır. Uygulama tamponu SurfaceFlinger'a "queue" ettiğinde, tamponun handle'ındaki (<code>native_handle_t</code>) fd'ler Binder transaksiyonunda <code>flat_binder_object</code> (type = FD) olarak geçer; Binder sürücüsü hedef süreçte <em>yeni</em> bir fd açar ama ikisi de aynı çekirdek dma-buf nesnesini — yani aynı fiziksel sayfaları — gösterir (fd çevirisi: [[android-binder]]). Her iki süreç bu dma-buf'ı kendi adres uzayına <code>mmap</code> edince, tek bir fiziksel çerçeve iki sanal adres uzayında birden görünür olur — bu, paylaşımlı belleğin ta kendisidir (bkz. [[linux-vm]]). Sonuç: <strong>kopyasız (zero-copy)</strong> paylaşım; ekran karesi RAM'de bir kez durur, herkes ona işaret eder.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">handle</span><span class="nm">dma-buf fd</span></div>
+  <div class="bitcell"><span class="r">meta</span><span class="nm">genişlik × yükseklik</span></div>
+  <div class="bitcell"><span class="r">meta</span><span class="nm">format (RGBA_8888…)</span></div>
+  <div class="bitcell"><span class="r">meta</span><span class="nm">stride</span></div>
+  <div class="bitcell acc wide"><span class="r">usage bitleri</span><span class="nm">GPU_RENDER | COMPOSER | CPU_READ…</span></div>
+  <span class="legend">gralloc tamponunun handle'ı: asıl piksel verisi dma-buf'tadır (fd), geri kalanı onu doğru yorumlamak için meta veridir. Fd Binder ile geçer; piksel geçmez.</span>
 </div>
-<p>İki pipeline burada buluşur: dokunma (input) ile ona verilen görsel tepki (graphics) arasındaki toplam gecikmeye <strong>touch latency</strong> denir ve VSYNC hizalaması, batching ve buffer sayısı bu gecikmeyi doğrudan belirler.</p>`
+
+<h3>4. Fence tabanlı senkronizasyon: bloke olmadan beklemek</h3>
+<p>Tampon el değiştirdiğinde bir sorun var: üreticinin GPU çizimi henüz <em>bitmemiş</em> olabilir, yine de uygulama CPU tarafında tamponu çoktan "queue" etmiştir. Tüketici yarı çizilmiş tamponu okumamalı. Çözüm, CPU'yu bloke etmeden donanımların birbirini beklemesini sağlayan <strong>fence</strong>'lerdir (Linux çekirdeğinin sync framework'ü, <code>sync_file</code>). Fence, "şu işlem bitince sinyal verecek" diyen, bir file descriptor olarak taşınan bir senkronizasyon nesnesidir.</p>
+<div class="deflist">
+<div><dt>acquire fence</dt><dd>Üretici tamponu queue ederken ekler: "GPU bu tampona yazmayı bitirince sinyal." Tüketici (SurfaceFlinger/HWC) tamponu <em>okumadan önce</em> bu fence'i bekler — ama beklemeyi donanıma devredebilir, CPU durmaz.</dd></div>
+<div><dt>release fence</dt><dd>Tüketici tamponu release ederken ekler: "ekran bu tamponu okumayı bitirince sinyal." Üretici aynı tamponu <em>yeniden kullanmadan önce</em> bunu bekler; henüz ekranda olanın üzerine yazmayı önler.</dd></div>
+</div>
+<p>Bu "explicit sync" tasarımı pipeline'ı mümkün kılar: uygulamanın CPU'su bir sonraki kareyi hazırlarken GPU önceki kareyi çizer, display ondan öncekini tarar — üçü paralel, hiçbiri gereksiz yere bloke değil. Fence olmasaydı her adım bir öncekinin tam bitişini CPU'da beklemek zorunda kalır, akıcılık (ve pil) çökerdi.</p>
+<div class="manpage src-docs"><div class="ref">graphics · sync framework</div><p>Android, grafik işlemleri arasındaki bağımlılıkları açıkça tanımlamak için çekirdeğin sync framework'ünü kullanır: fence'ler fd olarak taşınır, tamponlarla birlikte geçer ve beklemeyi GPU/display donanımına bırakır. Böylece üretme, birleştirme ve tarama (scanout) birbirini kilitlemeden ardışık (pipelined) çalışır. (source.android.com, grafik senkronizasyonu; ayrıntı için bkz. uncertainties.)</p></div>
+
+<h3>5. SurfaceFlinger: tek birleştirici ve katman hiyerarşisi</h3>
+<p>Ekranın içeriğini değiştirebilen <em>tek</em> süreç <strong>SurfaceFlinger</strong>'dır; sistem onu Binder üzerinden erişilen bir servis olarak sunar ([[android-services]]). Görünür her pencerenin bir <strong>katmanı (layer)</strong> ve her katmanın kendi BufferQueue'su vardır; SurfaceFlinger bunların <em>hepsinin tüketicisidir</em>. Her VSYNC'te tüm katmanların en güncel tamponlarını acquire eder, z-sırası/kırpma/dönüşüme göre dizer ve tek bir kareye <strong>birleştirir (compositing)</strong>.</p>
+<p>Katman hiyerarşisini pencere yöneticisi (WindowManager) kurar: her pencere için bir <strong>SurfaceControl</strong> yaratılır; konum, boyut, z-order, alpha, kırpma gibi özellikler <strong>Transaction</strong>'larla <em>atomik</em> değiştirilir — bir karede ya hepsi uygulanır ya hiçbiri, böylece ekran hiçbir an tutarsız görünmez. (Android 11+ ile tamponlar da bu transaction yolundan, BLASTBufferQueue üzerinden gönderilmeye başlandı; amaç kare başına IPC gidip gelmesini azaltmaktı — ayrıntı için bkz. uncertainties.)</p>
+<div class="manpage src-aosp"><div class="ref">graphics · surfaceflinger</div><p class="orig">SurfaceFlinger accepts buffers of data from multiple sources, composites them, and sends them to the display.</p><p>SurfaceFlinger birden çok kaynaktan buffer alır, bunları composite eder ve display'e yollar. Uygulama kendi penceresini çizer; pencereleri tek karede birleştiren SurfaceFlinger'dır — görünür her pencere onun için bir katmandır.</p></div>
+
+<h3>6. Hardware Composer: DEVICE mi, CLIENT mi?</h3>
+<p>SurfaceFlinger katmanları her zaman GPU ile birleştirmez — bu pahalıdır. Daha verimli yol <strong>Hardware Composer (HWC)</strong> HAL'idir: display denetleyicisi (overlay/plane donanımı) bazı katmanları doğrudan tarama sırasında birleştirebilir, GPU'ya hiç dokunmadan. SurfaceFlinger katman listesini HWC'ye verir, HWC her katman için bir <strong>kompozisyon türü</strong> önerir ve işi böler:</p>
+<div class="bitstrip">
+  <div class="bitcell ok"><span class="r">en verimli</span><span class="nm">DEVICE</span></div>
+  <div class="bitcell"><span class="r">overlay</span><span class="nm">display donanımı birleştirir</span></div>
+  <div class="bitcell k"><span class="r">geri dönüş</span><span class="nm">CLIENT</span></div>
+  <div class="bitcell"><span class="r">GPU</span><span class="nm">SurfaceFlinger birleştirir</span></div>
+  <div class="bitcell acc"><span class="r">özel</span><span class="nm">SOLID_COLOR · CURSOR · SIDEBAND</span></div>
+  <span class="legend">DEVICE: katman doğrudan display overlay'inde → GPU boşta, az güç. CLIENT: HWC bu katmanı overlay edemez → SurfaceFlinger onu GPU ile hedef tampona çizer. Karar katman başınadır.</span>
+</div>
+<p>Akış iki aşamalıdır: SurfaceFlinger <code>validateDisplay()</code> ile HWC'nin kararını alır; CLIENT işaretlenen katmanları GPU ile tek bir "client target" tamponuna birleştirir; sonra <code>presentDisplay()</code> ile DEVICE katmanları ve client target'ı HWC'ye verip ekrana bastırır. Ne kadar çok katman DEVICE olursa GPU o kadar az çalışır — daha az güç, daha az ısı. Oyun oynarken üst bildirim çubuğunun overlay'de kalıp oyunun kendi katmanının da overlay olması, GPU'yu yalnızca gerçekten gereken yerde kullanmayı sağlar.</p>
+<div class="manpage src-aosp"><div class="ref">graphics · hardware composer</div><p class="orig">The Hardware Composer HAL (HWC) determines the most efficient way to composite buffers with the available hardware.</p><p>HWC, mevcut donanımla buffer'ları birleştirmenin en verimli yolunu belirler. Katmanları donanım overlay olarak birleştirebiliyorsa GPU devreye hiç girmez; giremediklerini CLIENT olarak SurfaceFlinger'a geri bırakır.</p></div>
+
+<h3>7. GPU yolu: EGL/OpenGL ES, Vulkan ve RenderEngine</h3>
+<p>GPU bu mimaride iki ayrı yerde iş görür. Birincisi <strong>uygulama tarafı</strong>: uygulama kendi karesini EGL + OpenGL ES ya da Vulkan ile çizer, altta vendor'ın GPU sürücüsü (Mali, Adreno, PowerVR…) çalışır. İkincisi <strong>SurfaceFlinger tarafı</strong>: HWC bir katmanı overlay edemeyip CLIENT dediğinde, SurfaceFlinger o katmanları kendi GPU birleştiricisiyle — <strong>RenderEngine</strong> (librenderengine; GLES ya da Skia tabanlı) — tek bir tampona çizer. Yani GPU hem üretici hem de tüketici tarafında devreye girebilir.</p>
+<p>Bu ikilik performansın da anahtarıdır: HWC overlay yolu "ücretsize yakın"dır çünkü display donanımı zaten kareyi taramak zorundadır; GPU birleştirme (CLIENT) ise ayrı bir render geçişi, ayrı bellek bant genişliği ve güç demektir. SurfaceFlinger bu yüzden mümkün olduğunca çok katmanı HWC'ye devretmeye çalışır; RenderEngine yalnızca bir <em>geri dönüş (fallback)</em> yoludur.</p>
+
+<h3>8. VSYNC, Choreographer ve frame pacing</h3>
+<p>Display sabit bir hızda yenilenir (60/90/120&nbsp;Hz). Yenileme anını işaretleyen donanım sinyali <strong>VSYNC</strong>'tir ve onu HWC üretir; SurfaceFlinger bu sinyali modelleyip (DispSync/VSyncReactor) iki tüketiciye dağıtır. İnce ayrıntı <strong>faz ofsetleridir (phase offset)</strong>: uygulamanın çizimi ve SurfaceFlinger'ın birleştirmesi aynı VSYNC'e değil, araya küçük gecikmeler konmuş iki ayrı tetiğe hizalanır; böylece uygulama kareyi tam zamanında bitirip SurfaceFlinger'a yetiştirir.</p>
+<p>Uygulama tarafında ritmi tutan <strong>Choreographer</strong>'dır: input teslimini, animasyon adımını ve çizimi tek bir VSYNC callback'inde toplar. Bir karenin bütçesi yenileme süresidir — 60&nbsp;Hz'de ~16,6&nbsp;ms, 120&nbsp;Hz'de ~8,3&nbsp;ms; bu süreye yetişilemezse kare kaçar ve kullanıcı <strong>jank (takılma)</strong> görür.</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">60 Hz</span><span class="nm">16,6 ms / kare</span></div>
+  <div class="bitcell k"><span class="r">90 Hz</span><span class="nm">11,1 ms / kare</span></div>
+  <div class="bitcell ok"><span class="r">120 Hz</span><span class="nm">8,3 ms / kare</span></div>
+  <span class="legend">Yenileme hızı yükseldikçe kare bütçesi daralır: 120 Hz akıcılık verir ama her kareyi yarı sürede bitirmeyi zorunlu kılar. Bu yüzden çizim ve birleştirme VSYNC'e sıkıca kilitlenir.</span>
+</div>
+<p><strong>Double buffering</strong> yarım çizilmiş kareyi ekrandan uzak tutar (biri gösterilirken diğerine çizilir → tearing yok). <strong>Triple buffering</strong> bir kareyi geç bitiren GPU için yedek bir tampon tutar: boşa kalan yenilemeyi dolduracak kare hazır olur, jank düşer — bedeli bir kare kadar ekstra gecikmedir. Bu VSYNC + Choreographer + üçlü tamponlama bütünü, Android 4.1'deki <strong>Project Butter</strong> ile akıcılığın temeli olarak oturdu; değişken yenileme hızı (90/120&nbsp;Hz) ve oyunlar için kare hızlama (frame pacing / Swappy) bunun üstüne geldi.</p>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals</div><p>Levin, grafik yığınını "üretici-tüketici tamponları + tek birleştirici + donanım composer" üçlüsü olarak anlatır ve VSYNC'i tüm bu makineyi aynı saate bağlayan metronom olarak tarif eder: kareler bu sinyalin kenarlarında üretilir, birleştirilir ve taranır. (Paraphrase; ayrıntı için Android Internals'ın grafik bölümüne bakın.)</p></div>
+
+<h3>9. Katmandan ekrana: display controller ve scanout</h3>
+<p>Birleştirme bittikten sonra kare hâlâ RAM'dedir; onu gerçekten panele basan son aşama <strong>display controller</strong>'dır (SoC'nin görüntü işlemcisi; çekirdekte DRM/KMS sürücüsü). HWC HAL'i aslında bu çekirdek sürücüsünün üstündeki userspace arayüzüdür: SurfaceFlinger'ın "şu overlay'leri şu konumlara koy, şu client target'ı alta yerleştir" kararını alır, display controller'ın plane/overlay yazmaçlarına çevirir. Controller sonucu satır satır panele <strong>tarar (scanout)</strong> — tipik olarak bir MIPI-DSI bağlantısı üzerinden — ve bu taramanın her tam turu bir VSYNC üretir; döngü başa sarar.</p>
+<p>Bu yüzden grafik yığını üç katmandır, tıpkı HAL hikâyesindeki gibi: <strong>framework</strong> (Surface/BufferQueue) → <strong>HAL</strong> (gralloc + HWC, userspace) → <strong>çekirdek sürücüsü</strong> (DRM/KMS + GPU sürücüsü, donanıma dokunan). Panelin desteklediği çözünürlük ve yenileme hızları çekirdekte <code>/sys/class/drm/.../modes</code> altında görünür; "Kendin dene" bölümü buna bakar.</p>
+
+<h3>10. Bellek ve güvenlik: paylaşımlı grafik belleği bir saldırı yüzeyi</h3>
+<p>Grafik mimarisi baştan sona <em>paylaşımlı bellek</em> üzerine kuruludur: bir gralloc tamponu aynı anda uygulamanın, SurfaceFlinger'ın, GPU'nun ve display controller'ın adres uzaylarında eşlenir. Bu, performansın sırrı olduğu kadar geniş bir saldırı yüzeyidir. Birkaç kavramsal, savunma odaklı nokta:</p>
+<div class="deflist">
+<div><dt>GPU sürücüsü (çekirdek)</dt><dd>Vendor GPU sürücüsü (Mali, Adreno…) ayrıcalıklı çekirdek kodudur ve ayrıcalıksız bir uygulamadan ulaşılabilir — tarih boyunca yerel ayrıcalık yükseltme (LPE) açıklarının klasik bir kaynağı olmuştur. Bir uygulamanın GPU'ya iş göndermesi, geniş bir çekirdek yüzeyine dokunması demektir.</dd></div>
+<div><dt>dma-buf / fd taşıma</dt><dd>SurfaceFlinger, güvenilmeyen uygulamaların ürettiği tampon handle'larını (ve fd'leri) almak ve eşlemek zorundadır. Yanlış doğrulanan boyut/format/stride meta verisi ya da bozuk bir handle, tüketici tarafında sınır-dışı erişime zemin hazırlayabilir; o yüzden Binder'ın fd çevirisi ve sürücünün sınır denetimleri ([[android-binder]]) burada da hattın güvenlik temelidir.</dd></div>
+<div><dt>izolasyon ve içerik gizliliği</dt><dd>Tamponlar fiziksel sayfaları paylaştığından, serbest bırakılan bir grafik tamponunun temizlenmeden yeniden tahsisi bir sürecin piksellerini bir başkasına sızdırabilir; aynı fiziksel çerçevenin birden çok adres uzayında görünmesi tam da sanal belleğin paylaşımlı eşleme mekanizmasıdır ([[linux-vm]]). Bu yüzden ekran yakalama ve pencere içeriği sıkı izin denetimine tabidir.</dd></div>
+</div>
+<p>Ortak ders Binder bölümündekiyle aynıdır: hat hızlı olsun diye veri kopyalanmaz, paylaşılır — ve paylaşılan her bellek, onu eşleyen her sürecin birbirinin tampon meta verisine körü körüne güvenmemesini gerektirir. Grafik yığınının güvenliği, tüketicinin üreticiden gelen hiçbir boyuta/handle'a doğrulamadan güvenmemesine dayanır.</p>`
   },
   underHood: {
-    html: '<p class="prose">İki hat da çatının (framework) native katmanında koşar; AOSP\'ta cs.android.com üzerinden okunabilir. Giriş hattı olayı içeri, grafik hattı kareyi dışarı taşır; VSYNC ikisini aynı ritme sokar.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Aşama</th><th>Bileşen</th><th>Görevi</th></tr></thead><tbody>' +
-      '<tr><td>Giriş · çekirdek</td><td><b>evdev</b></td><td>Dokunma donanımını <code>/dev/input/*</code> olayına çevirir</td></tr>' +
-      '<tr><td>Giriş · native</td><td><b>EventHub / InputReader</b></td><td>Ham olayı okur, MotionEvent\'e dönüştürür</td></tr>' +
-      '<tr><td>Giriş · native</td><td><b>InputDispatcher</b></td><td>Olayı doğru pencereye iletir; yanıt yoksa ANR sayacı</td></tr>' +
-      '<tr><td>Grafik · uygulama</td><td><b>Choreographer</b></td><td>VSYNC\'e kilitli çizim zamanlaması</td></tr>' +
-      '<tr><td>Grafik · köprü</td><td><b>Surface / BufferQueue</b></td><td>Üretici-tüketici kare tamponu kuyruğu</td></tr>' +
-      '<tr><td>Grafik · sistem</td><td><b>SurfaceFlinger / HWC</b></td><td>Pencereleri birleştirir, ekrana basar</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Olay uygulamaya ulaşınca, uygulama anatomisi modülündeki (Modül 11) <code>MessageQueue</code> + <code>Looper</code> döngüsüne girer: giriş hattının bitişi, o olay döngüsünün başlangıcıdır. Bu yüzden ağır iş ana iş parçacığını tıkarsa hem dokunma işlenemez hem de kareler kaçar (jank).</p>'
+    heading: 'Bir karenin yolu: uygulamadan fotona (BufferQueue → SurfaceFlinger → HWC → ekran)',
+    html: '<p class="prose">Grafik hattını en iyi tek bir karenin uçtan uca yolu gösterir. Çerçeve kod çatının native katmanındadır; Android kendi ağacını kullandığından kaynak cs.android.com üzerinden okunur (Elixir değil). VSYNC bu makineyi aynı saate bağlar; her kare bu döngünün bir turudur:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">VSYNC-app → Choreographer.doFrame()</span><span class="where">uygulama · RenderThread</span><p>Uygulama, faz ofsetiyle gelen VSYNC tetiğinde uyanır; input, animasyon ve çizim bu tek callback\'te toplanır. Çizim bir sonraki adımdaki tampona yapılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Surface.dequeueBuffer() → gralloc tamponu</span><span class="where">BufferQueue üretici ucu (IGraphicBufferProducer)</span><p>Uygulama havuzdan boş bir tampon ister. Tampon gralloc tarafından ayrılmış bir dma-buf\'tır; GPU ile çizilebilir. (İlk seferde ayrılır, sonra geri dönüştürülür.)</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">GPU çizimi → eglSwapBuffers / queueBuffer()</span><span class="where">vendor GPU sürücüsü + libEGL</span><p>GPU kareyi tampona çizer. queueBuffer, tamponu bir <strong>acquire fence</strong> ile birlikte kuyruğa koyar: "GPU bitince sinyal." Uygulama bloke olmaz, bir sonraki kareye geçebilir.</p></div></li>' +
+      '<li class="boundary"><div>Binder (IGraphicBufferProducer) · uygulama süreci → SurfaceFlinger · dma-buf fd taşınır, piksel taşınmaz</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/services/surfaceflinger/" target="_blank" rel="noopener">SurfaceFlinger · onMessageReceived (VSYNC-sf)</a><span class="where">frameworks/native/services/surfaceflinger</span><p>SurfaceFlinger kendi VSYNC fazında uyanır, her katmanın en güncel tamponunu acquireBuffer ile alır ve acquire fence\'lerini (donanıma devrederek) bekler. Görünür pencereler artık katman listesidir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">HWC.validateDisplay() → DEVICE / CLIENT kararı</span><span class="where">Hardware Composer HAL (vendor)</span><p>SurfaceFlinger katman listesini HWC\'ye verir; HWC her katman için overlay edebilir mi (DEVICE) yoksa GPU gerekir mi (CLIENT) diye karar verir. Amaç: GPU\'yu olabildiğince atlamak.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">RenderEngine ile CLIENT kompozisyonu (gerekirse)</span><span class="where">librenderengine · GPU</span><p>CLIENT işaretli katmanlar varsa SurfaceFlinger onları GPU ile tek bir "client target" tampona çizer. Hepsi DEVICE ise bu adım atlanır ve GPU hiç çalışmaz.</p></div></li>' +
+      '<li class="boundary"><div>HWC HAL → çekirdek DRM/KMS sürücüsü · display controller yazmaçları</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">HWC.presentDisplay() → scanout → panel</span><span class="where">display controller · çekirdek + donanım</span><p>HWC, DEVICE overlay\'lerini ve client target\'ı display controller\'a yerleştirir; controller kareyi satır satır panele tarar (MIPI-DSI). Bu tarama bir sonraki VSYNC\'i üretir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">release fence → releaseBuffer → havuz</span><span class="where">BufferQueue tüketici ucu</span><p>Ekran tamponu okumayı bitirince release fence sinyal verir; tampon üreticiye FREE olarak döner ve uygulama onu yeniden kullanabilir. Döngü başa sarar.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: tek bir kare bir Binder sınırından (tampon referansı + fd), bir HAL sınırından (HWC) ve bir çekirdek sürücüsü sınırından (DRM/KMS) geçti; piksel verisi hiçbir yerde kopyalanmadı, hep aynı dma-buf paylaşıldı. Hat <strong>uygulamanın ana iş parçacığına</strong> da bağlıdır: olay uygulamaya ulaştığında uygulama anatomisindeki (Modül 11) <code>MessageQueue</code> + <code>Looper</code> döngüsüne girer; ağır iş bu döngüyü tıkarsa Choreographer çizim callback\'i geç kalır ve kare kaçar (jank). Üreten-birleştiren-tarayan üç aşama ise fence\'ler sayesinde paralel akar.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Dokunma olaylarını ham izle', p: 'getevent ile çekirdeğin ürettiği evdev olaylarını doğrudan gör: her dokunuş koordinat ve basınç olaylarına dönüşüyor.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell getevent -lt /dev/input/event3', pre: '<span class="c">$</span> adb shell getevent -lt\n[   1234.56] EV_ABS ABS_MT_POSITION_X 000001a4\n[   1234.56] EV_ABS ABS_MT_POSITION_Y 000003d4\n[   1234.56] EV_SYN SYN_REPORT 00000000' }] },
-      { h3: '2. Kare/VSYNC durumunu gör', p: 'SurfaceFlinger\'ın katmanlarını (her pencere bir katman) ve kare zamanlamasını dök; jank ararken ilk bakılan yer burasıdır.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell dumpsys SurfaceFlinger', pre: '<span class="c">$</span> adb shell dumpsys SurfaceFlinger\n<span class="c"># Layer\'lar, refresh rate (60/120 Hz), HWC kullanımı, kaçan kareler</span>' }] }
+      { h3: '1. Birleştiricinin durumunu dök (dumpsys SurfaceFlinger)', p: 'Deney (cihaz/emülatör + adb gerekir): SurfaceFlinger\'ın genel durumunu gör — katmanlar (her pencere bir katman), o anki yenileme hızı ve kompozisyon modu. Jank ararken ilk bakılan yer burasıdır. Çıktı uzundur ve cihaza göre değişir; başı yeterli.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî (kısaltılmış) çıktı', copy: 'adb shell dumpsys SurfaceFlinger | head', pre: '<span class="c">$</span> adb shell dumpsys SurfaceFlinger | head\nDisplay 0 ... <span class="g">refresh-rate 120.00 Hz</span>\nVisible layers (count = 7)\n  * Layer com.ornek.app/MainActivity#0   <span class="g">composition: DEVICE</span>\n  * Layer StatusBar#0                    <span class="g">composition: DEVICE</span>\n  * Layer NavigationBar#0                composition: CLIENT\n<span class="c"># DEVICE = HWC overlay (GPU boşta), CLIENT = SurfaceFlinger GPU ile birleştirir</span>\n<span class="c"># satırların tam biçimi Android sürümüne göre değişir</span>' }] },
+      { h3: '2. Kare gecikmelerini ölç (--latency)', p: 'Deney (cihaz gerekir): belirli bir katmanın son karelerinin zaman damgalarını döker. İlk satır yenileme periyodu (ns); sonraki her satır bir kare için üç zaman damgasıdır (uygulamanın kareyi istediği an, kuyruğa koyduğu an, ekrana düştüğü an). Ardışık satırların farkı kare süresini verir; bütçeyi aşan satırlar jank\'tir.',
+        shells: [{ label: 'adb · deney (cihaz) · temsilî çıktı', copy: 'adb shell dumpsys SurfaceFlinger --latency', pre: '<span class="c">$</span> adb shell dumpsys SurfaceFlinger --latency\n8333333                              <span class="c"># yenileme periyodu (ns) → 120 Hz ≈ 8,33 ms</span>\n<span class="c"># desiredPresent      queued            actualPresent  (ns)</span>\n20418740000000  20418748000000  20418748300000\n20418748300000  20418756600000  20418756600000\n<span class="c"># ardışık actualPresent farkı ~8,33 ms ise kareler ritminde</span>\n<span class="c"># belirli katman için: dumpsys SurfaceFlinger --latency <Layer adı></span>' }] },
+      { h3: '3. SurfaceFlinger servisinin kayıtlı olduğunu gör', p: 'Deney (cihaz/emülatör gerekir): SurfaceFlinger bir Binder servisidir; Service Manager rehberinde görünür. Grafik hattının giriş kapısının da Binder olduğunu somutlar.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell service list | grep -i surface', pre: '<span class="c">$</span> adb shell service list | grep -i surface\n  42  <span class="g">SurfaceFlinger</span>: [android.ui.ISurfaceComposer]\n<span class="c"># çekirdekte bir binder_node; uygulamalar ve WindowManager buna Binder ile ulaşır</span>' }] },
+      { h3: '4. Panelin desteklediği modları oku (DRM)', p: 'Deney (cihaz gerekir; yol ve izin cihaza/çekirdeğe göre değişir): display controller\'ın çekirdek DRM/KMS tarafında, panelin desteklediği çözünürlük ve yenileme hızları modes dosyasında listelenir. HWC HAL\'inin altındaki çekirdek sürücüsünü doğrudan gösterir.',
+        shells: [{ label: 'adb · deney (cihaz) · temsilî çıktı', copy: 'adb shell cat /sys/class/drm/*/modes', pre: '<span class="c">$</span> adb shell cat /sys/class/drm/card0-DSI-1/modes\n1080x2400\n1080x2400\n<span class="c"># panelin mod listesi; bağlayıcı adı (DSI-1 vb.) ve yollar cihaza göre değişir</span>\n<span class="c"># yenileme hızı ayrı alanlarda olabilir; bazı cihazlarda erişim root ister</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Dokunma olayını doğru uygulamaya hangi bileşen iletir?', opts: ['SurfaceFlinger', 'InputDispatcher', 'Zygote'], answer: 'InputDispatcher',
-        ok: 'Doğru. EventHub/InputReader ham olayı MotionEvent yapar, InputDispatcher (giriş göndericisi) onu odaklı pencereye iletir. SurfaceFlinger ise çıkış (grafik) tarafındadır.', no: 'İpucu: "dispatcher" = gönderici. Giriş hattının son durağı.' },
       { q: 'BufferQueue neden üretici-tüketici kuyruğudur?', opts: ['Uygulama üretir, SurfaceFlinger tüketir', 'Çekirdek üretir, uygulama tüketir', 'Rastgele'], answer: 'Uygulama üretir, SurfaceFlinger tüketir',
-        ok: 'Doğru. Uygulama kareyi çizip queue eder (üretici), SurfaceFlinger acquire edip birleştirir (tüketici). Çift/üçlü tamponlama ikisinin birbirini beklemesini önler.', no: 'İpucu: kareyi kim çizer, kim ekrana basar?' },
+        ok: 'Doğru. Uygulama tamponu dequeue edip çizer ve queue eder (üretici); SurfaceFlinger acquire edip birleştirir, sonra release eder (tüketici). Çift/üçlü tamponlama ikisinin birbirini beklemesini önler.', no: 'İpucu: kareyi kim çizer (üretir), kim ekrana basar (tüketir)?' },
+      { q: 'Grafik tamponları süreçler arasında aktarılırken Binder\'dan aslında ne geçer?', opts: ['Pikseller kopyalanır', 'dma-buf\'a açılan bir file descriptor (piksel değil)', 'Hiçbir şey; her süreç ayrı tampon çizer'], answer: 'dma-buf\'a açılan bir file descriptor (piksel değil)',
+        ok: 'Doğru. gralloc tamponu bir dma-buf\'tır; handle\'ındaki fd Binder ile geçer (fd çevirisi), her iki süreç aynı fiziksel sayfaları mmap eder. Kopyasız (zero-copy) paylaşım bu yüzden mümkündür.', no: 'İpucu: tampon paylaşımlı bellektir. Binder veriyi mi, yoksa ona bir referansı (fd) mı taşır?' },
+      { q: 'HWC bir katmanı "DEVICE" olarak işaretlerse ne olur?', opts: ['Katmanı SurfaceFlinger GPU ile birleştirir', 'Katmanı display donanımı overlay olarak birleştirir, GPU çalışmaz', 'Katman gizlenir'], answer: 'Katmanı display donanımı overlay olarak birleştirir, GPU çalışmaz',
+        ok: 'Doğru. DEVICE = display controller overlay\'i; GPU devreye girmez → daha az güç/ısı. HWC overlay edemezse katmanı CLIENT yapar ve SurfaceFlinger onu GPU (RenderEngine) ile birleştirir.', no: 'İpucu: HWC\'nin amacı GPU\'yu atlamaktır. DEVICE hangi donanımı kullanır?' },
       { q: 'VSYNC\'in bu mimarideki rolü nedir?', opts: ['Sesi senkronlar', 'Çizim ve birleştirmeyi ekran yenileme hızına hizalar', 'Pili şarj eder'], answer: 'Çizim ve birleştirmeyi ekran yenileme hızına hizalar',
-        ok: 'Doğru. VSYNC (dikey eşitleme) çizimi ve kompozisyonu ekranın yenileme ritmine (60/120 Hz) kilitler; kare zamanında yetişmezse jank (takılma) olur.', no: 'İpucu: "dikey eşitleme" neyi neye eşitler?' }
+        ok: 'Doğru. HWC\'nin ürettiği VSYNC, Choreographer\'ın çizimini ve SurfaceFlinger\'ın kompozisyonunu yenileme ritmine (60/90/120 Hz) kilitler; kare bütçeye yetişmezse jank olur.', no: 'İpucu: "dikey eşitleme" çizimi ve birleştirmeyi neye hizalar?' }
     ]
   },
   next: { eyebrow: 'İzlek tamam · Android 21/21', title: 'Katalog ve sıradaki izlek', desc: 'Android izleğini tamamladın. Ana sayfadan Linux, macOS/iOS veya ofansif izleğe geçebilirsin.' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt IV, Bölüm 2-3' },
-    { href: 'https://source.android.com/docs/core/graphics', text: 'AOSP — Graphics mimarisi', note: 'SurfaceFlinger, BufferQueue' },
-    { href: 'https://source.android.com/docs/core/interaction/input', text: 'AOSP — Input mimarisi', note: 'EventHub, InputDispatcher' }
+    { href: 'https://source.android.com/docs/core/graphics', text: 'AOSP — Graphics genel bakış', note: 'yığın haritası (birincil)' },
+    { href: 'https://source.android.com/docs/core/graphics/architecture', text: 'AOSP — Graphics architecture', note: 'BufferQueue, Surface, SurfaceFlinger' },
+    { href: 'https://source.android.com/docs/core/graphics/arch-bq-gralloc', text: 'AOSP — BufferQueue & gralloc', note: 'üretici/tüketici, tampon ayırma' },
+    { href: 'https://source.android.com/docs/core/graphics/arch-sf-hwc', text: 'AOSP — SurfaceFlinger & HWC', note: 'DEVICE/CLIENT kompozisyon, VSYNC' },
+    { href: 'https://source.android.com/docs/core/graphics/implement-vsync', text: 'AOSP — VSYNC', note: 'faz ofsetleri, Choreographer ritmi' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/services/surfaceflinger/', text: 'frameworks/native · surfaceflinger', note: 'birleştirme kaynağı (cs.android.com)' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'grafik yığını (paraphrase)' },
+    { href: 'https://source.android.com/docs/core/interaction/input', text: 'AOSP — Input mimarisi', note: 'giriş hattı (laboratuvar bağlamı)' }
   ],
   pageTitle: 'Grafik ve Giriş'
 };

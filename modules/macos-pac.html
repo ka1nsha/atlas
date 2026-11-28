@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Pointer Authentication (PAC) ve ARM64e</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* lab: imzalı işaretçi satırları */
+.ptr { display: grid; gap: 4px; margin-top: 4px; font-family: var(--f-mono); font-size: 12px; }
+.ptr .row { border: 1.5px solid var(--line); border-radius: 7px; padding: 7px 10px; background: var(--surface); transition: border-color .15s, background .15s; }
+.ptr .row.hot { border-color: var(--track); background: var(--track-soft); }
+.ptr .row.bad { border-color: #c2410c; background: rgba(194,65,12,.08); }
+.ptr .bits { display: flex; gap: 4px; margin-top: 5px; flex-wrap: wrap; }
+.ptr .seg { border-radius: 5px; padding: 2px 7px; font-size: 11px; border: 1px solid var(--line); color: var(--muted); }
+.ptr .seg.pac { background: var(--track-soft); border-color: var(--track); color: var(--track); font-weight: 600; }
+.ptr .seg.addr { color: var(--ink); }
+.ptr .lab { color: var(--muted); font-size: 11px; }
+.verdict4 { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.verdict4.ok { color: var(--track); } .verdict4.no { color: #c2410c; }
+/* derinlemesine: 64-bit işaretçi bit şeridi (linux-vm .bitstrip'ten) — PAC alanı anatomisi */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'macos',
+  crumbs: 'macos › ARM64e › modül 28',
+  eyebrow: 'Modül 28 · macOS/iOS içsel',
+  titleHTML: 'Pointer Authentication (<code>PAC</code>): işaretçiyi imzalamak',
+  lede: 'Apple silikonunun imza mitigasyonu PAC, bir işaretçinin kullanılmayan üst bitlerine kriptografik bir imza (bir MAC) yerleştirir. İşaretçi kullanılmadan önce imza doğrulanır; sahte ya da bozulmuş bir işaretçi doğrulamadan geçemez. Bu modül PAC\'i spesifik olarak derinleştirir: QARMA tabanlı MAC, beş anahtar, imzanın işaretçinin neresine sığdığı, güvenliğin asıl kalbi olan modifier/bağlam, FPAC ile anında fault, Apple\'ın B-anahtarı (pacibsp/retab), çekirdek PAC\'i ve — savunma çerçevesinde — kavramsal sınırları. ARM64 mimari genel çerçevesi için [[macos-arm64]].',
+  meta: ['~30 dk', 'ön koşul: ARM64, ROP/JOP, bellek bozulması', 'mimari: AArch64 · arm64e', 'derinlik: Arm ARM + Apple + Levin + deney (macOS)'],
+  intuition: {
+    paras: [
+      'Klasik bir bellek saldırısı, bir işaretçiyi (dönüş adresi, fonksiyon işaretçisi, C++ vtable girdisi) ele geçirip onu saldırganın istediği bir adrese çevirmeye dayanır. ROP bunun üzerine kuruludur: var olan kod parçalarının (gadget) adreslerini stack\'e dizip kontrolü yönlendirmek (bkz. [[offensive-stack]]). <b>PAC</b>\'in fikri zariftir: eğer her meşru işaretçi, saldırganın <i>üretemeyeceği</i> bir imza taşıyorsa, sahte işaretçiler kullanıldığı anda yakalanır.',
+      'ARM64 adresleri 64 bit\'tir ama pratikte adres yalnızca alt ~47 biti kullanır; üst bitler boştur. PAC bu boş bitlere, işaretçinin değerinden ve gizli bir <b>anahtardan</b> (ve bir bağlam "tuzu"ndan) türetilen kısa bir kriptografik imza (PAC) yazar. İşaretçi kullanılmadan önce bir <code>AUT*</code> komutu imzayı yeniden hesaplar ve doğrular: eşleşiyorsa imza bitleri temizlenip adres kullanılır; eşleşmiyorsa işaretçi bozulur (ya da FPAC ile anında fault) ve erişim çöker. Anahtar çekirdek/donanım tarafından tutulur; saldırgan onu bilmediği için geçerli bir imza <i>üretemez</i>.'
+    ],
+    ideas: [
+      { b: 'İmza = kullanılmayan üst bitler', span: 'Adresin boş üst bitlerine, değer + anahtar + bağlamdan türetilen kısaltılmış bir MAC yazılır. Adres alanı küçüldüğü için bu bitler "bedava"dır.' },
+      { b: 'Sign / Auth çifti', span: 'PAC* imzalar, AUT* doğrular. Doğrulama başarısızsa adres kasıtlı olarak bozulur; FPAC varsa doğrulama anında fault.' },
+      { b: 'Anahtar gizli, bağlama bağlı', span: 'Anahtarlar donanımda; ayrıca bir "modifier" (ör. stack pointer, tip ayrıştırıcısı) bağlamı imzaya katar. Bir bağlamın imzası başka bağlamda geçersizdir.' }
+    ]
+  },
+  lab: {
+    heading: 'İmzala, doğrula, saldırıyı yakala',
+    intro: 'Bir dönüş adresi fonksiyon girişinde imzalanıyor, çıkışta doğrulanıyor. Adımla: imzanın üst bitlere nasıl yazıldığını, meşru doğrulamanın nasıl geçtiğini ve saldırganın sahte adresinin nasıl yakalandığını izle. (Değerler temsilîdir.)',
+    codeLabel: 'PAC akışı',
+    cmd: 'pacia lr, sp   /   autia lr, sp',
+    foot: 'Soyut gösterim; gerçek imza değeri yok. ← → ile ilerle.',
+    code: [
+      { t: '<span class="f">fonksiyon</span>:' },
+      { t: '  pacia  lr, sp        <span class="c">; dönüş adresini imzala (anahtar IA, bağlam=sp)</span>' },
+      { t: '  stp    lr, ...        <span class="c">; imzalı adresi stack\'e kaydet</span>' },
+      { t: '  ...' },
+      { t: '  ldp    lr, ...        <span class="c">; stack\'ten geri yükle</span>' },
+      { t: '  autia  lr, sp        <span class="c">; imzayı doğrula</span>' },
+      { t: '  ret                   <span class="c">; doğruysa dön, değilse çök</span>' }
+    ],
+    steps: [
+      { pc: [2], title: 'İmzalama: PAC üst bitlere yazılır', phase: 'sign',
+        text: '<code>pacia lr, sp</code>: dönüş adresinin (<code>lr</code>) değerinden, gizli <b>IA anahtarından</b> ve bir bağlam değerinden (burada stack pointer <code>sp</code>) kısa bir imza hesaplanır ve adresin boş üst bitlerine yazılır. Artık <code>lr</code> "imzalı" bir işaretçidir; adresin kendisi değişmemiştir, yalnızca üst bitlere mühür eklenmiştir.',
+        term: ['pacia: imza = truncate(QARMA(adres, sp, IA_key))', 'üst bitler ← PAC mührü'] },
+      { pc: [3,4,5], title: 'Saklama: imzalı hâliyle stack\'te', phase: 'store',
+        text: 'İmzalı dönüş adresi stack\'e kaydedilir. Bir saldırgan bu stack hücresini bir bellek hatasıyla ele geçirip <i>kendi</i> adresini yazabilir — ama o adres için geçerli bir PAC üretemez, çünkü anahtarı bilmiyor. Saldırganın yazdığı adres "imzasız" ya da yanlış imzalıdır.',
+        term: ['imzalı adres stack\'te', 'saldırgan yazabilir ama imzalayamaz'] },
+      { pc: [6], title: 'Doğrulama: AUT imzayı sınar', phase: 'auth',
+        text: '<code>autia lr, sp</code>: aynı anahtar ve bağlamla imza yeniden hesaplanır ve üst bitlerle karşılaştırılır. <b>Meşru</b> durumda eşleşir: imza bitleri temizlenir ve temiz adres <code>lr</code>\'ye geri konur. <code>ret</code> doğru yere döner.',
+        term: ['autia: imzayı yeniden hesapla + karşılaştır', 'meşru → eşleşti → temiz adres'] },
+      { pc: [6], title: 'Saldırı: sahte adres yakalanır', phase: 'attack',
+        text: 'Saldırgan dönüş adresini kendi hedefiyle ezdiyse, <code>autia</code> yeniden hesapladığı imzayı üst bitlerle karşılaştırır ve <b>uyuşmaz</b>. Klasik ARMv8.3\'te ARM adresi kasıtlı olarak <i>bozar</i> (geçersiz bir üst bit deseniyle) ve sonraki <code>ret</code> bu geçersiz adrese atlayınca fault doğar; <b>FPAC</b> varsa fault doğrudan <code>autia</code> anında oluşur. Her iki hâlde kontrol akışı asla saldırganın hedefine gitmez. ROP zinciri daha ilk adımda ölür.',
+        term: ['autia: hesap ≠ üst bitler', '→ adres bozulur / FPAC fault', 'ROP/JOP ilk adımda kırılır'] }
+    ],
+    render: function (s, el, u) {
+      var ph = s.phase;
+      var rows;
+      if (ph === 'attack') {
+        rows = [
+          { lab: 'saldırganın yazdığı lr', addr: '0x0001_4000_8abc', pac: '(imza yok/yanlış)', bad: true, hot: true },
+          { lab: 'autia yeniden hesaplar', addr: 'beklenen ≠ bulunan', pac: 'UYUŞMADI', bad: true },
+          { lab: 'sonuç', addr: '0xFFFF_... (bozuldu)', pac: 'ret → FAULT', bad: true }
+        ];
+      } else {
+        var signed = (ph === 'sign' || ph === 'store' || ph === 'auth');
+        rows = [
+          { lab: 'lr (dönüş adresi)', addr: '0x0000_0001_0a24', pac: ph === 'sign' || ph === 'store' || ph === 'auth' ? '····PAC···· (imzalı)' : '(ham)', hot: ph === 'sign', pacon: signed },
+          { lab: ph === 'store' ? 'stack[lr]' : (ph === 'auth' ? 'autia sonucu' : 'bağlam'), addr: ph === 'auth' ? '0x0000_0001_0a24 (temiz)' : (ph === 'store' ? 'imzalı kopya' : 'anahtar=IA, salt=sp'), pac: ph === 'auth' ? 'eşleşti ✓' : '', hot: ph === 'store' || ph === 'auth', ok: ph === 'auth' }
+        ];
+      }
+      var html = rows.map(function (r) {
+        var cls = 'row' + (r.bad ? ' bad' : (r.hot ? ' hot' : ''));
+        var bits = '';
+        if (r.pacon) bits = '<div class="bits"><span class="seg pac">PAC (üst bitler)</span><span class="seg addr">adres (alt ~47 bit)</span></div>';
+        return '<div class="' + cls + '"><span class="lab">' + u.esc(r.lab) + '</span><div>' + u.esc(r.addr) + '  <b>' + u.esc(r.pac) + '</b></div>' + bits + '</div>';
+      }).join('');
+      var v;
+      if (ph === 'attack') v = '<div class="verdict4 no">saldırı yakalandı: imza uyuşmadı → adres bozuldu / FPAC fault. Kontrol akışı korundu.</div>';
+      else if (ph === 'auth') v = '<div class="verdict4 ok">meşru doğrulama: imza eşleşti → temiz adres → ret doğru yere döner.</div>';
+      else v = '<div class="verdict4">anahtar donanımda; saldırgan geçerli imza üretemez.</div>';
+      el.innerHTML = '<div class="ptr">' + html + '</div>' + v;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: PAC\'in içinde ne var?',
+    html: `<p class="lead">Lab\'daki "imzala → doğrula → yakala" hikâyesi iskelet; asıl ayrıntı imzanın <strong>nasıl bir MAC olduğunda</strong>, işaretçinin <strong>neresine sığdığında</strong>, güvenliğin kalbi olan <strong>modifier/bağlam seçiminde</strong>, <strong>FPAC</strong>\'in davranış değişikliğinde ve PAC\'in neyi savunup nerede sınırlandığında saklı. Bu bölüm o katmanı Arm ARM, Apple ve Levin seviyesinde açar; alıntılar birebir, açıklamalar Türkçe özetlenmiştir. Anahtarların ve komut ailelerinin mimari genel tanıtımı [[macos-arm64]]\'tedir — burada aynı şeyi tekrarlamak yerine PAC\'e özgü derinliğe iniyoruz.</p>
+
+<h3>1. PAC bir MAC\'tir: QARMA ve imzanın kısaltılması</h3>
+<p>PAC bir şifreleme değil, bir <strong>mesaj doğrulama kodudur (MAC — message authentication code)</strong>. Girdisi üç şeydir: imzalanan <strong>işaretçi değeri</strong>, 64-bit bir <strong>modifier</strong> (bağlam) ve gizli bir <strong>anahtar</strong>. Çıktısı, bu üçlüden belirlenimci (deterministic) biçimde türeyen kısa bir etikettir; anahtarı bilmeyen biri aynı etiketi üretemez. Arm\'ın referans algoritması <strong>QARMA</strong> adlı, "tweakable" (ayarlanabilir) bir blok şifresidir: anahtar gizli sırrı, tweak ise modifier\'ı taşır. İmza, bu şifrenin çıktısının <em>kısaltılmış</em> (truncated) hâlidir — çünkü sonuç, işaretçideki boş bitlere sığmak zorundadır.</p>
+<p>Kısaltma, PAC\'in olasılıksal doğasının kaynağıdır: imza yalnızca birkaç ondan birkaç on bite indirilir, dolayısıyla rastgele bir tahminin "yanlışlıkla" doğru çıkma olasılığı sıfır değildir — <code>2^(-n)</code> mertebesindedir (n = PAC bit sayısı). Bu yüzden FPAC ve "başarısızlıkta çök" davranışı önemlidir (bkz. 5. ve 9. başlık): deneme-yanılmayı pahalı kılarlar.</p>
+<div class="manpage src-spec"><div class="ref">Arm ARM · D — Pointer Authentication (QARMA)</div><p>Arm mimarisi, PAC\'in anahtar + modifier + işaretçi üzerinde hesaplanan bir kriptografik değerin, işaretçinin adres için kullanılmayan bitlerine yerleştirilmiş kısaltılmış biçimi olduğunu tanımlar; referans PAC algoritması QARMA ailesidir, ancak uygulama bu tanıma uyan eşdeğer bir şifre kullanabilir. Tam bit yerleşimi ve algoritma ayrıntısı birincil kaynak Arm ARM\'dadır; burada Türkçe özet verilmiştir. <em>Belirsizlik: Apple donanımının QARMA mı yoksa kendi eşdeğer şifresini mi kullandığı kamuya tam açık değildir; bu modül cihaz-spesifik şifre iddiası yapmaz.</em></p></div>
+
+<h3>2. İşaretçinin anatomisi: imza nereye sığar?</h3>
+<p>64-bit bir işaretçinin tamamı adres değildir. Alt bitler gerçek sanal adresi taşır; <strong>bit 55</strong> adresin hangi bölgeye (TTBR0 düşük/user — TTBR1 yüksek/kernel) ait olduğunu seçer; geri kalan üst bitler boştur. PAC tam da bu boş alana yazılır. Kaç bit kaldığı iki ayara bağlıdır: sanal adres boyutu (ne kadar küçükse o kadar çok yer kalır) ve <strong>top-byte-ignore (TBI)</strong> açık mı — TBI açıksa üst bayt adresleme için yok sayılır ama imzaya da kalmaz, kapalıysa o bayt da imzaya eklenir. Temsilî bir yerleşim:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">63:56</span><span class="nm">PAC (üst parça)</span></div>
+  <div class="bitcell k"><span class="r">55</span><span class="nm">bölge seçimi</span></div>
+  <div class="bitcell sec"><span class="r">54:48</span><span class="nm">PAC (alt parça)</span></div>
+  <div class="bitcell wide ok"><span class="r">47:0</span><span class="nm">sanal adres (kullanılan bitler)</span></div>
+  <span class="legend">Temsilî düzen. PAC alanı bit 55\'in iki yanına bölünür; bit 55 bölge (TTBR0/TTBR1) seçer ve imzaya girmez. PAC bit sayısı VA boyutuna ve TBI ayarına bağlıdır — TBI kapalıyken üst bayt da imzaya kalır, böylece daha fazla bit. Tam yerleşim Arm ARM ve yapılandırmaya göre değişir.</span>
+</div>
+<p>Pratik sonuç: PAC "bedava" bir alandır çünkü o bitler zaten adres için kullanılmıyordu — ama bedava alan küçüktür, bu da imzanın kaç bit olacağını (ve dolayısıyla deneme-yanılma direncini) doğrudan belirler. Üst bayt etiketleme (MTE, 2. modülde) ile PAC aynı dar üst-bit bütçesini paylaştığı için ikisinin birlikte yapılandırılması donanım tasarımında bir denge işidir.</p>
+
+<h3>3. Beş anahtar ve komut aileleri</h3>
+<p>PAC beş ayrı gizli anahtar kullanır; her biri farklı bir işaretçi türü için ayrı imza alanı sağlar, böylece bir türün imzası başka türde yeniden kullanılamaz. Anahtarların mimari tam listesi ve genel tanıtımı [[macos-arm64]]\'tedir; burada komut ailelerinin <em>semantiğine</em> yakından bakıyoruz:</p>
+<div class="deflist">
+<div><dt>APIA / APIB — instruction keys</dt><dd>Kod işaretçileri (dönüş adresleri, fonksiyon işaretçileri). <code>pacia/autia</code>, <code>pacib/autib</code>. Kısayollar <code>paciasp</code>/<code>pacibsp</code> modifier\'ı otomatik SP yapar.</dd></div>
+<div><dt>APDA / APDB — data keys</dt><dd>Veri işaretçileri (C++ vtable girdileri, bazı struct alanları). <code>pacda/autda</code>, <code>pacdb/autdb</code>.</dd></div>
+<div><dt>APGA — generic key</dt><dd><code>pacga Xd, Xn, Xm</code>: keyfi veri üzerinde bir MAC hesaplar ve sonucu <em>hedef register\'ın üst 32 bitine</em> yazar (işaretçiyi yerinde değiştirmez). İşaretçi olmayan bütünlük kontrolleri içindir.</dd></div>
+</div>
+<div class="deflist">
+<div><dt>Birleşik komutlar (doğrula + kullan)</dt><dd><code>retab</code> = "autibsp + ret" (B anahtarıyla doğrula, sonra dön); <code>braa</code>/<code>blraa</code> = A anahtarıyla doğrula + dolaylı dal/çağrı; <code>brab</code>/<code>blrab</code> = B anahtarı. Doğrulama ile kullanımı <em>tek atomik komutta</em> birleştirmek, "doğrula, sonra değiştir" (TOCTOU) yarışını kapatır — saldırgan araya giremez.</dd></div>
+<div><dt>Soyma komutları</dt><dd><code>xpaci</code>/<code>xpacd</code> imzayı <em>doğrulamadan</em> yalnızca söker (temiz adrese döndürür); <code>xpaclri</code> özel olarak <code>lr</code> için. Hata ayıklama, sembolleştirme ve backtrace için işaretçinin ham adresini çıkarmakta kullanılır.</dd></div>
+</div>
+<p>Kritik ayrım: <code>aut*</code> doğrular (başarısızsa bozar/fault), <code>xpac*</code> yalnızca temizler (güvenlik kararı vermez). Bir aracın "imzayı kaldır" derken hangisini kullandığı, güvenlik açısından bambaşka anlamlara gelir.</p>
+
+<h3>4. Modifier/bağlam: güvenliğin asıl kalbi</h3>
+<p>PAC\'in gücü anahtarın gizliliğinden değil, yalnızca ondan gelir. Asıl ayrıştırıcı <strong>modifier</strong>\'dır (bağlam/tuz): imza her zaman <em>işaretçi + anahtar + modifier</em>\'ın fonksiyonudur. Modifier, imzayı kullanıldığı <em>yere ve role</em> bağlar. İki klasik örnek bütün fikri anlatır:</p>
+<div class="deflist">
+<div><dt>Dönüş adresleri → modifier = SP</dt><dd>Fonksiyon girişinde <code>pacibsp</code>, dönüş adresini o anki <strong>stack pointer</strong> ile imzalar. Böylece imza yalnızca <em>o stack çerçevesinde</em> geçerlidir: aynı imzalı dönüş adresini başka bir çağrı derinliğine (farklı SP) taşımak doğrulamayı bozar. Bir leak ile sızan imzalı dönüş adresi, farklı bir SP bağlamında işe yaramaz.</dd></div>
+<div><dt>C++ vtable / fonksiyon işaretçileri → tip ayrıştırıcısı</dt><dd>Veri anahtarlarıyla imzalanan işaretçilerde modifier, çoğu zaman bir <strong>sabit ayrıştırıcı (discriminator)</strong> ile <strong>saklama adresinin</strong> harmanıdır (<code>ptrauth_blend_discriminator</code>). Sabit kısım tipik olarak türün/alanın adından türetilen bir hash\'tir. Böylece bir türe ait vtable işaretçisi, aynı anahtarla imzalansa bile <em>başka türün</em> yerine konamaz — çünkü ayrıştırıcı farklıdır.</dd></div>
+</div>
+<p>Apple derleyicisi bunu kaynak düzeyinde <code>__ptrauth(...)</code> nitelemesi ve <code>ptrauth_sign/auth</code> yerleşik fonksiyonlarıyla açar; her imzalanan alan için anahtar + ayrıştırıcı + adres-harmanı seçilir. <strong>Çeşitlendirme (diversification)</strong> dediğimiz şey tam budur: iki farklı rol asla aynı (anahtar, modifier) çiftini paylaşmasın ki bir rolün imzalı işaretçisi diğerine taşınamasın. Modifier zayıf seçilirse — ör. sabit 0 — PAC\'in substitution direnci çöker; bu yüzden ayrıştırıcı seçimi, PAC\'i "güçlü" ile "kağıt üstünde var" arasında ayıran mühendislik kararıdır.</p>
+<div class="manpage src-book"><div class="ref">Levin · OS Internals — Apple mitigasyonları</div><p>Çalışma, PAC\'in getirdiği temel değişimi şöyle çerçeveler: geleneksel mitigasyonlar (ASLR, DEP) saldırganın <i>bilgisini</i> ya da <i>yürütme iznini</i> kısarken, PAC işaretçinin <i>bütünlüğünü</i> doğrudan doğrular. Vurgulanan nokta, korumanın anahtardan çok <em>bağlamın (diversification)</em> doğru kurulmasına dayandığıdır: aynı anahtar/modifier ile imzalı iki işaretçi birbirinin yerine geçebildiği için, Apple ayrıştırıcıları tür ve saklama konumuyla harmanlar. — Bu özet kavramsaldır; kitabın metni birebir aktarılmamıştır.</p></div>
+
+<h3>5. FPAC: anında fault vs "işaretçiyi zehirle"</h3>
+<p>Doğrulama başarısız olunca ne olur? İki davranış vardır:</p>
+<div class="deflist">
+<div><dt>Klasik ARMv8.3: zehirle (poison)</dt><dd><code>aut*</code> başarısız olunca işaretçiyi <em>sessizce</em> düzeltmez; kasıtlı olarak bir üst biti çevirip adresi <strong>geçersiz</strong> kılar. Çöküş ancak bu bozuk işaretçi <em>kullanıldığında</em> (dereference / dal) bir translation fault olarak gelir. Yani hata ile çöküş arasında bir boşluk vardır.</dd></div>
+<div><dt>FEAT_FPAC: anında fault</dt><dd>ARMv8.3\'ün sonraki eklentisi <strong>FPAC</strong> (Faulting on Pointer Authentication) ile <code>aut*</code> doğrulama başarısız olur olmaz, komutun <em>kendisi</em> doğrudan bir istisna üretir — bozuk işaretçinin kullanılmasını beklemeden. Apple silikonu bunu destekler (bkz. "Kendin dene": <code>FEAT_FPAC</code>).</dd></div>
+</div>
+<p>Fark neden güvenlik açısından önemli? "Zehirle" modelinde saldırgan, bozuk işaretçiyi hiç <em>kullanmadan</em> gözlemleyebileceği bir yol bulursa, doğrulamanın başarılı mı başarısız mı olduğunu bir <strong>oracle</strong> gibi öğrenebilir — ve bu, kısaltılmış imzayı deneme-yanılma ile zorlama (brute-force) yüzeyi açar. FPAC bu boşluğu kapatır: başarısızlık <em>anında</em> ölümcül bir fault olduğu için, "çökmeden yanlış tahmin yap, sonucu oku, tekrar dene" döngüsü kurulamaz. Zehirle modelinde de her yanlış tahmin pratikte bir çökmeye yol açar (adres geçersiz) — ama FPAC bunu komut sınırında ve kesin yapar.</p>
+<div class="manpage src-apple"><div class="ref">pointer authentication</div><p class="orig">The CPU interprets authentication failure as memory corruption and sets a high-order bit in the pointer, making the pointer invalid and causing the app to crash.</p><p>Apple, doğrulama hatasını bir bellek bozulması olarak yorumlar: klasik davranışta işaretçi geçersiz kılınır ve kullanımda çöker; FPAC\'li donanımda doğrulama anında fault doğar. İkisi de aynı sonuca varır — ROP/JOP zinciri kullanım anında kırılır.</p></div>
+
+<h3>6. Apple arm64e: B-anahtarı varsayılanı ve ABI</h3>
+<p>Apple Silicon (A12+, M serisi) <strong>arm64e</strong> ABI\'siyle gelir. Ayırt edici bir ayrıntı: dönüş adresleri için Apple\'ın derleyicisi geleneksel olarak <strong>B instruction anahtarını</strong> (APIB) kullanır. Bu yüzden arm64e bir fonksiyonun prologunda <code>pacibsp</code> (dönüş adresini IB + SP ile imzala) ve epilogunda <code>retab</code> (IB ile doğrula + dön) görürsün — <code>pacia</code>/<code>retaa</code> yerine. (Lab\'da anlatım sadeliği için IA/<code>autia</code> kullanıldı; Apple pratiğinde karşılığı IB/<code>retab</code>\'dır.) B anahtarını dönüş adreslerine ayırmak, kalan anahtarları diğer işaretçi rolleri için serbest bırakan bir bölüşüm tercihidir.</p>
+<p>arm64e yalnızca bir mimari etiketi değil; PAC\'i dönüş adreslerinin ötesinde fonksiyon işaretçilerine, C++ sanal çağrılarına ve seçili çekirdek işaretçilerine yayan sertleştirilmiş bir derleme/ABI sözleşmesidir. Bir ikilinin arm64e olup olmadığı Mach-O başlığındaki alt mimariden okunur (bkz. "Kendin dene": <code>machine</code> → <code>arm64e</code>).</p>
+
+<h3>7. Çekirdek PAC: XNU\'da çeşitlendirilmiş bağlamlar</h3>
+<p>PAC yalnızca kullanıcı alanı koruması değildir; XNU çekirdeği de kritik işaretçileri imzalar. Amaç, bir çekirdek bellek bozulması primitifi (keyfi yazma) elde eden saldırganın, çekirdek yapılarındaki fonksiyon/veri işaretçilerini (ör. <code>thread</code>, <code>vm_map</code>, IOKit C++ vtable\'ları) serbestçe ezip kontrol akışını ya da veri akışını yönlendirmesini zorlaştırmaktır. İmzalı bir çekirdek işaretçisi, doğru anahtar <em>ve</em> doğru çeşitlendirilmiş modifier olmadan sahte bir değerle değiştirilemez.</p>
+<p>Çekirdekte modifier\'lar özenle ayrıştırılır: her kritik işaretçi alanı kendi sabit ayrıştırıcısını, çoğu zaman saklama adresiyle harmanlanmış olarak taşır. Bu, "aynı anahtarla imzalı herhangi iki çekirdek işaretçisini takas et" saldırısını kapatır. PAC bu rolde tek başına durmaz: daha ayrıcalıklı sayfa-koruma katmanlarıyla (PPL — Page Protection Layer, KTRR, yeni nesillerde SPTM) birlikte çalışır; anahtarların ve imzalı yapıların bütünlüğü bu katmanlarca desteklenir. Çekirdek mitigasyon çerçevesi: [[macos-mitigations]]; XNU genel yapısı: [[macos-xnu]].</p>
+
+<h3>8. PAC neyi savunur: ROP / JOP ve kontrol-akışı ele geçirme</h3>
+<p>PAC özünde donanım destekli bir <strong>kontrol-akışı bütünlüğü (CFI)</strong> primitifidir. Savunduğu saldırı sınıfı nettir: bir bellek bozulmasıyla ele geçirilen bir <em>kod işaretçisini</em> saldırganın hedefine çevirmek.</p>
+<div class="deflist">
+<div><dt>Dönüş-adresi ele geçirme (ROP)</dt><dd>Stack\'teki dönüş adresini bir gadget zinciriyle ezmek. İmzalı dönüş adresi (SP modifier\'lı) sahte bir değerle değiştirilemez → <code>retab</code> fault üretir. Klasik stack smashing: [[offensive-stack]].</dd></div>
+<div><dt>Fonksiyon-işaretçisi / JOP</dt><dd>Dolaylı çağrı hedeflerini (callback, jump table) ele geçirmek. İmzalı fonksiyon işaretçileri <code>blraa</code>/<code>braa</code> ile doğrulanarak çağrılır → sahte hedef yakalanır.</dd></div>
+<div><dt>C++ vtable hijack</dt><dd>Bir nesnenin vtable işaretçisini sahte bir tabloya çevirmek. Tip-ayrıştırıcılı imza, substitution\'ı engeller.</dd></div>
+</div>
+<p>PAC\'in sağladığı şey, bu primitiflerin <em>kullanım anında</em> doğrulanmasıdır — saldırgan keyfi okuma/yazma elde etse bile (bkz. [[offensive-primitives]]), ele geçirdiği her kod işaretçisi için geçerli imza üretemediğinden klasik code-reuse zincirleri yürümez. Koruma çerçevesinin bütünü: [[offensive-mitigations]].</p>
+
+<h3>9. Kavramsal sınırlar (savunma çerçevesi)</h3>
+<p>PAC saldırıyı imkânsız kılmaz; çıtayı niteliksel olarak yükseltir. Araştırmada tartışılan kavramsal zayıf noktalar şunlardır — <em>hiçbiri burada çalışır bir teknik, adres ya da gadget olarak verilmez; amaç yalnızca savunmanın sınırlarını anlamaktır</em> (ofansif çerçeve: [[offensive-bypass]]):</p>
+<div class="deflist">
+<div><dt>Signing gadget / oracle</dt><dd>Program, saldırganın kontrol ettiği bir değeri imzalatan bir kod yoluna sahipse, bu bir "imzalama hizmeti" gibi kötüye kullanılabilir. Savunma: imzalama noktalarını ve geçtikleri bağlamı daraltmak, imzalı değeri saldırgan-kontrollü girdiden ayırmak.</dd></div>
+<div><dt>Bağlam/modifier yeniden kullanımı</dt><dd>Aynı anahtar <em>ve aynı modifier</em> ile imzalı iki işaretçi birbirinin yerine konabilir. Savunma: ayrıştırıcıyı (tip + saklama adresi harmanı) her rol için benzersiz seçmek — 4. başlıktaki çeşitlendirme.</dd></div>
+<div><dt>Aynı-bağlam substitution</dt><dd>Aynı bağlamda meşru olarak imzalı iki işaretçiden biri, diğerinin beklendiği yere konabilir (ikisi de "geçerli" doğrular). PAC değerin <em>doğruluğunu</em> değil, <em>bütünlüğünü</em> kontrol eder.</dd></div>
+<div><dt>İmza sızıntısı ve yeniden kullanım</dt><dd>İmzalı bir işaretçi bellekten okunup aynı bağlamda yeniden kullanılabilir. PAC, imzayı kırmayı değil, <em>yeni</em> imza üretmeyi engeller — sızan geçerli bir imza hâlâ geçerlidir.</dd></div>
+<div><dt>Deneme-yanılma (brute-force)</dt><dd>İmza kısaltılmış olduğu için tahmin edilebilir görünebilir; ama her yanlış tahmin bir çöküşe yol açar (ve FPAC ile anında fault) — bu da süreç yeniden başlamadıkça deneme bütçesini yok eder. Savunma tam da bu "başarısızlıkta öl" davranışına dayanır.</dd></div>
+</div>
+<p>Ders tanıdıktır: tek bir mükemmel önlem yoktur; PAC zincirin güçlü ama tek başına yeterli olmayan bir halkasıdır. Bu sınırlar PAC\'in neden <strong>diğer katmanlarla birlikte</strong> kullanıldığını açıklar.</p>
+
+<h3>10. Mitigasyon yığınındaki yeri</h3>
+<p>PAC, Apple silikonunun donanım savunma katmanının yalnızca bir parçasıdır ve ötekilerle örtüşerek derinlik oluşturur:</p>
+<ul>
+<li><strong>PAC</strong> — kod/veri işaretçilerinin bütünlüğü (bu modül).</li>
+<li><strong>PAN / PXN / UXN</strong> — çekirdeğin kullanıcı belleğine veri/komut olarak dokunmasını engeller (SMAP/SMEP karşılığı).</li>
+<li><strong>MTE</strong> — bellek etiketleme: use-after-free ve taşmayı <em>kaynağında</em> yakalar (UAF çerçevesi: [[offensive-uaf]]).</li>
+<li><strong>BTI</strong> — dolaylı dal hedeflerini landing pad\'lerle kısıtlar; JOP\'u zorlaştırarak PAC\'i tamamlar.</li>
+<li><strong>PPL / KTRR / SPTM</strong> — çekirdekten bile daha ayrıcalıklı sayfa-koruma katmanları; PAC anahtarlarının ve imzalı yapıların bütünlüğünü destekler.</li>
+</ul>
+<p>Bu katmanların hepsi <em>silikonun içinde</em> durduğu için bir yazılım kontrolünden çok daha zor aşılır — ama hiçbiri mutlak değildir. Mimari genel resim [[macos-arm64]]\'te; yazılım koruma tarafı [[macos-mitigations]]; bu korumaların sömürü boru hattının her basamağına nasıl oturduğu [[offensive-mitigations]]\'te. Bir sonraki modülde güvenin en tabanına — açılış zincirine — iniyoruz.</p>`
+  },
+  underHood: {
+    heading: 'İmzalı dönüş: prolog → saklama → doğrulama → fault',
+    html: '<p class="prose">PAC\'in tamamı donanımdadır; derleyici yalnızca prolog/epilog\'a imzalama/doğrulama komutlarını yerleştirir, imzanın kendisi CPU içinde gizli anahtarla hesaplanır. Apple arm64e\'de bir dönüş adresinin yaşam döngüsü (B anahtarı, modifier = SP):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">pacibsp</span><span class="where">fonksiyon prologu · CPU</span><p>Dönüş adresi (<code>lr/x30</code>), IB anahtarı ve modifier = <code>sp</code> ile imzalanır: donanım truncate(QARMA(lr, sp, APIB)) hesaplar ve sonucu <code>lr</code>\'nin boş üst bitlerine yazar. Adres değişmez, yalnızca mühür eklenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">stp lr, ... [sp, #...]</span><span class="where">stack</span><p>İmzalı dönüş adresi stack çerçevesine yazılır. Artık bellekte, imzalı hâliyle durur.</p></div></li>' +
+      '<li class="boundary"><div>saldırgan penceresi · bellek bozulması</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">(stack overwrite)</span><span class="where">saldırgan</span><p>Bir taşma/UAF ile saldırgan bu stack hücresine kendi hedef adresini yazar — ama o adres için geçerli bir PAC üretemez (anahtar CPU\'da, modifier=SP bağlamına bağlı). Yazdığı değer imzasız ya da yanlış imzalıdır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ldp lr, ... [sp, #...]</span><span class="where">epilog</span><p>Dönüş adresi stack\'ten <code>lr</code>\'ye geri yüklenir (hâlâ imzalı kabul edilir).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">retab</span><span class="where">fonksiyon epilogu · CPU</span><p>"autibsp + ret": donanım imzayı IB + <code>sp</code> ile <em>yeniden</em> hesaplar ve <code>lr</code>\'deki üst bitlerle karşılaştırır. <b>Meşru:</b> eşleşir → üst bitler temizlenir → temiz adrese <code>ret</code>. <b>Saldırı:</b> uyuşmaz.</p></div></li>' +
+      '<li class="boundary"><div>doğrulama hatası · istisna sınırı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">FPAC fault / translation fault</span><span class="where">donanım → XNU</span><p>FPAC varsa <code>retab</code> anında senkron bir istisna üretir; klasik davranışta işaretçi zehirlenir ve <code>ret</code> geçersiz adrese atlayınca fault doğar. Her iki yolda da hatalı adres <code>FAR_EL1</code>, neden <code>ESR_EL1</code>\'e yazılır ve <code>VBAR_EL1</code> vektöründen çekirdek handler\'ı çalışır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">sleh_synchronous() → sürecin öldürülmesi</a><span class="where">osfmk/arm64/sleh.c</span><p>İkinci-seviye işleyici <code>ESR_EL1</code>\'in EC alanına bakar; PAC/abort yolu geçerli bir VM bölgesine düşmediği için süreç <code>SIGSEGV</code>/<code>SIGBUS</code> ile sonlanır. Kontrol akışı asla saldırganın hedefine gitmez. İstisna makinesi ayrıntısı: [[macos-arm64]], [[macos-kernel-arch]].</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. PAC donanım yeteneklerini oku (yalnızca macOS)', p: 'macOS, ARM özelliklerini hw.optional.arm.FEAT_* sysctl anahtarlarıyla sunar. PAC için FEAT_PAuth, doğrulama hatasında anında fault için FEAT_FPAC. 1 = var. Apple Silicon\'da ikisi de beklenir; Intel Mac\'te bu anahtarlar yoktur.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (nesle/sürüme göre değişir)', copy: 'sysctl hw.optional.arm.FEAT_PAuth hw.optional.arm.FEAT_FPAC', pre: '<span class="c">$</span> sysctl hw.optional.arm.FEAT_PAuth hw.optional.arm.FEAT_FPAC\nhw.optional.arm.FEAT_PAuth: <span class="hi">1</span>      <span class="c"># pointer authentication var</span>\nhw.optional.arm.FEAT_FPAC: <span class="hi">1</span>       <span class="c"># auth hatasında doğrudan fault (FPAC)</span>\n<span class="c"># Intel Mac\'te: "unknown oid" — bu anahtarlar yoktur</span>' }] },
+      { h3: '2. Mimari arm64e mi? (yalnızca macOS)', p: 'PAC, arm64e alt mimarisiyle gelir. machine komutu Apple Silicon\'da arm64e döndürür (PAC\'lı ABI); Intel\'de x86_64h, PAC\'sız eski ARM\'da arm64 görünür. Bir ikilinin de arm64e için derlenip derlenmediği Mach-O başlığından okunur.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı', copy: 'uname -m; machine; file /usr/lib/dyld', pre: '<span class="c">$</span> uname -m\narm64\n<span class="c">$</span> machine\n<span class="hi">arm64e</span>                  <span class="c"># Apple Silicon, PAC\'lı ABI</span>\n<span class="c">$</span> file /usr/lib/dyld\n/usr/lib/dyld: Mach-O 64-bit ... <span class="hi">arm64e</span>   <span class="c"># sistem ikilileri arm64e</span>' }] },
+      { h3: '3. Bir ikilide pacibsp / retab\'ı gör (yalnızca macOS)', p: 'arm64e için derlenmiş bir fonksiyonu otool -tv ile sökersen girişte pacibsp (dönüş adresini B anahtarı + SP ile imzala) ve çıkışta retab (doğrula + dön) görürsün — Apple\'ın return-address imzalama izi. (Bu konteynerde macOS araçları yok; çıktı temsilîdir.)',
+        shells: [{ label: 'terminal · macOS/arm64e · temsilî çıktı', copy: 'echo \'int f(int x){return x+1;}\' | clang -arch arm64e -O2 -S -x c - -o - | grep -iE "pac|aut|retab"', pre: '<span class="c">$</span> echo \'int f(int x){return x+1;}\' | clang -arch arm64e -O2 -S -x c - | grep -iE "pac|retab"\n<span class="y">pacibsp</span>                 <span class="c">; prolog: LR\'yi IB + SP ile imzala</span>\n<span class="y">retab</span>                   <span class="c">; epilog: doğrula (IB) + ret</span>\n<span class="c"># not: basit/leaf fonksiyon derleyici tarafından imzasız bırakılabilir;</span>\n<span class="c"># çağrı yapan (non-leaf) bir fonksiyonda izler kesin görünür.</span>' }] },
+      { h3: '4. PAC = f(adres, modifier, anahtar): modifier\'ı kavramsal izle', p: 'İmza "adres + modifier (ör. SP ya da tip ayrıştırıcısı) + gizli anahtar"ın bir fonksiyonudur. Anahtar CPU\'da; saldırgan onu bilmeden geçerli imza üretemez. Modifier değişirse (farklı stack çerçevesi, farklı tip) aynı adres farklı imzalanır — substitution bu yüzden tutmaz.',
+        shells: [{ label: 'kavram (mimari-bağımsız)', copy: 'PAC = truncate(QARMA(adres, modifier, anahtar))', pre: '<span class="c"># imzalama (prolog):</span>\npacibsp:  x30 = adres | truncate(QARMA(adres, sp, APIB))\n\n<span class="c"># doğrulama (epilog):</span>\nretab:    truncate(QARMA(adres, sp, APIB)) == x30\'daki_imza ?\n          <span class="g">evet</span> → üst bitler temizlenir → ret adres\n          <span class="hi">hayır</span> → FPAC fault / zehirle → çöküş\n\n<span class="c"># modifier farkı (neden substitution tutmaz):</span>\nsp_A ile imzalı adres  ≠  sp_B bağlamında doğrulanır → UYUŞMAZ' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'PAC bir işaretçiye ne ekler ve nereye?', opts: ['Bir parola, dosyaya', 'Değer+anahtar+modifier\'dan türeyen kısaltılmış kriptografik MAC\'i, adresin kullanılmayan üst bitlerine', 'Bir zaman damgası, loga'], answer: 'Değer+anahtar+modifier\'dan türeyen kısaltılmış kriptografik MAC\'i, adresin kullanılmayan üst bitlerine',
+        ok: 'Doğru. Adres küçük olduğu için üst bitler imzaya ayrılabilir; imza, QARMA tabanlı bir MAC\'in kısaltılmış halidir.', no: 'İpucu: boş üst bitler + kriptografik MAC.' },
+      { q: 'Dönüş adresleri için modifier neden tipik olarak SP (stack pointer) seçilir?', opts: ['SP rastgele olduğu için', 'İmzayı o stack çerçevesine bağlar; başka bir bağlama taşınan imzalı adres doğrulamayı bozar', 'SP anahtarın kendisidir'], answer: 'İmzayı o stack çerçevesine bağlar; başka bir bağlama taşınan imzalı adres doğrulamayı bozar',
+        ok: 'Doğru. Modifier imzayı kullanıldığı yere/role bağlar; farklı SP bağlamında aynı adres farklı imzalanır, bu da substitution\'ı kırar.', no: 'İpucu: imza = f(adres, modifier, anahtar). SP değişince imza da değişir.' },
+      { q: 'FPAC (FEAT_FPAC), klasik "işaretçiyi zehirle" davranışından nasıl ayrılır?', opts: ['Daha hızlı imzalar', 'Doğrulama başarısız olur olmaz, bozuk işaretçi kullanılmadan, aut komutu anında fault üretir', 'Anahtarı diske yazar'], answer: 'Doğrulama başarısız olur olmaz, bozuk işaretçi kullanılmadan, aut komutu anında fault üretir',
+        ok: 'Doğru. Zehirle modelinde çöküş işaretçi kullanılınca gelir; FPAC fault\'u aut anında verir, bu da brute-force oracle penceresini kapatır.', no: 'İpucu: fark "ne zaman çöker" sorusunda — kullanımda mı, doğrulama anında mı?' },
+      { q: 'PAC neden tek başına yeterli sayılmaz?', opts: ['Yavaş olduğu için', 'Signing gadget, aynı-bağlam substitution ve imza sızıntısı gibi kavramsal sınırları vardır; katmanlı savunma (PAN, MTE, BTI, PPL) gerekir', 'Sadece gösteriş için'], answer: 'Signing gadget, aynı-bağlam substitution ve imza sızıntısı gibi kavramsal sınırları vardır; katmanlı savunma (PAN, MTE, BTI, PPL) gerekir',
+        ok: 'Doğru. PAC bütünlüğü doğrular ama değerin doğruluğunu değil; bu yüzden diğer donanım katmanlarıyla birlikte durur.', no: 'İpucu: PAC imzayı kırmayı değil, yeni imza üretmeyi engeller — bunun bıraktığı boşluklar nedir?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · macOS Modül 29', title: 'Apple güvenli açılış zinciri', desc: 'BootROM → iBoot → XNU: güven kökü, Image4 ve downgrade koruması.' },
+  sources: [
+    { href: 'https://developer.arm.com/documentation/ddi0487/latest', text: 'Arm Architecture Reference Manual (DDI0487)', note: 'PAC komutları, QARMA, bit yerleşimi (birincil otorite)' },
+    { href: 'https://developer.apple.com/documentation/security/preparing-your-app-to-work-with-pointer-authentication', text: 'Apple — Pointer Authentication', note: 'imza, anahtar, diversification, __ptrauth' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'donanım destekli korumalar, PAC/FPAC' },
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı (osfmk/arm64)', note: 'sleh, çekirdek PAC bağlamları' },
+    { href: 'https://newosxbook.com/', text: 'Levin — *OS Internals', note: 'arm64e, PAC/PPL (kavramsal özet)' },
+    { href: 'https://www.qualcomm.com/content/dam/qcomm-martech/dm-assets/documents/pointer-auth-v7.pdf', text: 'Qualcomm — Pointer Authentication (whitepaper)', note: 'QARMA, PAC bit bütçesi, tehdit modeli' }
+  ],
+  pageTitle: 'Pointer Authentication (PAC) ve ARM64e'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

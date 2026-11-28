@@ -31,8 +31,29 @@
 .mnode.ok { border-color: var(--ok); color: var(--ok); }
 .mnode.bad { border-color: var(--bad); background: var(--bad-soft); color: var(--bad); font-weight: 700; }
 .mcap { font-size: 11px; color: var(--muted); font-family: var(--f-mono); }
+/* derinlemesine: sertifika zinciri / attestation uzantısı bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* derinlemesine: Android ↔ Apple attestation karşılaştırma (boot .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -41,7 +62,8 @@ var MODULE = {
   eyebrow: 'Modül 18 · Android · Bütünlük ve attestation',
   titleHTML: 'Cihaz kendini kanıtlar: <code>Verified Boot</code> ve attestation',
   lede: 'Bir telefon açılırken her katman bir sonrakinin imzasını doğrular; disk her blok okunurken bir karma ağacına (hash tree) karşı sınanır. Sonunda cihaz, donanım köküne dayanan bir kanıtla "ben gerçek, kilitli ve değiştirilmemiş bir cihazım" diyebilir.',
-  meta: ['~16 dk', 'ön koşul: açılış, TrustZone', 'bağlam: AOSP / AVB'],
+  meta: ['~28 dk', 'ön koşul: açılış (Modül 3), TrustZone', 'bağlam: AOSP / AVB / KeyMint', 'derinlik: source.android.com + developer.android.com + Levin'],
+  ethic: '<b>Not.</b> Bu modül bütünlük ve attestation\'ın <b>tasarımını ve savunma mantığını</b> anlatır. Rooting, Magisk ve atlatma yalnızca <b>kavramsal</b> olarak — hangi katmanın neyi yakaladığını göstermek için — ele alınır; atlatma yöntemi, kod ya da araç verilmez. Bootloader ve TEE kısmen kapalı kaynaktır; bazı ayrıntılar AOSP belgeleri ve Levin\'in çalışmalarından gelir ve işaretlenir. Rooting tarafı: [[android-rooting]].',
   intuition: {
     paras: [
       'Kod imzalama tek tek programları korur; ama bir saldırgan açılış sürecini (boot) ya da sistem bölümünü (partition) baştan değiştirirse? O zaman imzayı kontrol eden kodun kendisine de güvenilemez. Çözüm, güveni değiştirilemez bir donanım köküne (root of trust) zincirlemektir.',
@@ -160,78 +182,158 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: güven zinciri nasıl kurulur ve korunur?",
-    html: `<p class="lead">Bir cihazın "bütün ve güvenilir" olduğunu iddia etmesi için, açılışın ilk anından uygulama verisine kadar her katmanın bir öncekine dayanması gerekir. Bu bölüm o zinciri — Verified Boot'tan dm-verity'nin hash tree'sine ve key attestation'a — ayrıntısıyla anlatır.</p>
+    heading: "Derinlemesine: bütünlük dışarıya nasıl kanıtlanır?",
+    html: `<p class="lead">Verified Boot bir cihazın <i>kendi içinde</i> bütün olmasını sağlar; ama uzaktaki bir sunucu — bir banka, bir DRM servisi — karşısındaki cihaza dokunamaz, yalnızca ağdan gelen baytları görür. "Bu cihaz gerçekten kilitli, güncel ve değiştirilmemiş mi?" sorusunu <strong>kriptografik olarak</strong> yanıtlamak gerekir. Bu bölüm o kanıt katmanını açar: güven kökünün TEE'ye taşınmasından key attestation sertifika zincirine, attestation uzantısının OID'lerine, sunucu-taraflı doğrulamaya ve Play Integrity'ye kadar. AVB akışının tamamını Modül 3 anlatır ([[android-boot]]); burada odak akış değil, <strong>bütünlüğün ispatı</strong>.</p>
 
-<h3>1. Verified Boot ve chain of trust</h3>
-<p>Android Verified Boot (AVB), açılışı bir güven zincirine (chain of trust) dönüştürür: donanıma gömülü, değiştirilemez bir root of trust'tan başlar ve her aşama bir sonrakini çalıştırmadan önce imzasını doğrular. Bir aşama bozulmuşsa zincir orada kopar. İmza bilgileri <code>vbmeta</code> bölümünde tutulur; bu bölümün kendisi de üst aşama tarafından doğrulanır.</p>
-<div class="manpage src-aosp"><div class="ref">verified boot · chain of trust</div><p class="orig">It establishes a full chain of trust, starting from a hardware-protected root of trust to the bootloader.</p><p>Zincirin kökü yazılım değil donanımdır — bu yüzden saldırgan en alttan başlayamaz. Root of trust cihaz üretiminde yazılır ve sonradan değiştirilemez.</p></div>
-<div class="manpage src-aosp"><div class="ref">verified boot · her aşama</div><p class="orig">During device boot up, each stage verifies the integrity and authenticity of the next stage before handing over execution.</p><p>Her aşama (bootloader → boot → system) kontrolü devretmeden önce bir sonrakinin hem bütünlüğünü (değişmemiş mi) hem de kimliğini (doğru anahtarla imzalı mı) doğrular.</p></div>
+<h3>1. İki ayrı soru: bütünlük mü, kanıt mı?</h3>
+<p>Sık karıştırılan iki şey var. <strong>Bütünlük</strong> cihazın içinde olup biter: AVB açılışta imzaları doğrular, dm-verity <code>/system</code> ve <code>/vendor</code>'ı okuma anında blok blok bir karma ağacına karşı sınar (ayrıntı: [[android-boot]], bölüm düzeni: [[android-partitions]]). <strong>Attestation</strong> ise bu bütünlüğü <i>dışarıya</i> taşır: cihaz, donanım köküne bağlı bir imzayla "ben şu durumda bir cihazım" der ve karşı taraf bunu doğrular. Birincisi savunma, ikincisi ispat.</p>
+<p>Attestation'ın taşıdığı "durum" tam olarak AVB'nin ürettiği durumdur. Açılışta gördüğün <strong>yeşil/sarı/turuncu/kırmızı</strong> renkler attestation sertifikasında birer enum değerine döner: <code>Verified</code> (green, OEM anahtarı), <code>SelfSigned</code> (yellow, kullanıcı anahtarı), <code>Unverified</code> (orange, kilit açık), <code>Failed</code> (red). Aynı şekilde <strong>rollback index</strong>'in anti-downgrade durumu ve bootloader'ın kilit durumu da bu kanıta girer. Yani attestation yeni bir güvenlik üretmez; var olan açılış güvenini <i>imzalı ve uzaktan okunabilir</i> kılar.</p>
 
-<h3>2. Rollback protection</h3>
-<p>Bir saldırgan, yamalı yeni sürüm yerine açığı hâlâ açık olan eski ama geçerli imzalı bir sürümü yüklemeye çalışabilir (downgrade). AVB bunu rollback index ile engeller: her sürümün bir rollback numarası vardır ve cihaz, gördüğü en yüksek numarayı güvenli depolamada tutar; daha düşük numaralı bir image reddedilir.</p>
-<div class="manpage src-aosp"><div class="ref">verified boot · rollback</div><p class="orig">Rollback protection helps to prevent a possible exploit from becoming persistent.</p><p>Amaç exploit'in kalıcılaşmasını önlemek: saldırgan açığı olan eski sürüme geri dönemezse, yama uygulandıktan sonra o yol kapanır.</p></div>
+<h3>2. Güven kökünün TEE'ye devri: KeyMint ne bilir?</h3>
+<p>Attestation'ın imzasını atan kod, normal Android dünyasında (Linux çekirdeği, uygulamalar) <i>değil</i>, yonga üstündeki güvenli dünyada — TrustZone TEE'de ya da ayrı bir güvenli elemanda — çalışan <strong>KeyMint</strong>'tir (Android 12 öncesi adı Keymaster). Peki KeyMint, cihazın kilitli ve doğrulanmış olduğunu nereden bilir?</p>
+<p>Cevap açılış sırasındadır: bootloader, AVB doğrulamasını bitirdikten sonra <strong>verified boot state</strong>'i, <strong>doğrulanmış açılış anahtarının hash'ini</strong> (verifiedBootKey) ve <strong>kilit durumunu</strong> güvenli bir kanalla TEE'ye iletir — ve bu bilgiyi ilettikten sonra kanalı <i>kilitler</i>: normal dünya artık bu değerleri değiştiremez. Böylece KeyMint, bir attestation sertifikası üretirken bu değerleri doğrudan okuyup içine gömebilir. Donanım kökü → bootloader → TEE hattı, açılış bütünlüğünü kanıt üreten katmana taşıyan köprüdür. TEE'nin kendisi nasıl yalıtılır: [[android-trustzone]].</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · key attestation · root of trust</div><p>Doğrulanmış açılış durumu ve cihazın kilit durumu, açılış sırasında güvenli ortama (TEE/StrongBox) aktarılır ve attestation kaydının RootOfTrust alanına yazılır. Bilgi güvenli dünyada üretilip imzalandığı için, normal dünyadaki bir uygulama (root olsa bile) bu değerleri yalan söyleyemez. — AOSP key attestation belgesinin kavramsal özeti.</p></div>
 
-<h3>3. dm-verity ve hash tree</h3>
-<p>Verified Boot imzayı bir kez açılışta doğrular; ama <code>/system</code> gibi bölümler gigabaytlarca sürer ve çalışma boyunca okunur. dm-verity bunu blok bazlı ve tembel (lazy) doğrular: her 4K blok için bir SHA-256 hash tutulur, bu hash'ler bir ağaçta (hash tree) saklanır ve yaprak hash'lerden tek bir kök hash'e (root hash) çıkılır. Yalnızca root hash'in güvenilir olması, tüm bölümü doğrulamak için yeterlidir.</p>
-<div class="manpage src-aosp"><div class="ref">dm-verity · hash tree</div><p class="orig">Because the hash values are stored in a tree of pages, only the top-level "root" hash must be trusted to verify the rest of the tree.</p><p>Bu yapı, Merkle tree olarak da bilinir: bir blok değişirse onun yaprak hash'i, o da üst düğümler ve sonunda root hash değişir — tek bir baytlık değişiklik bile yakalanır.</p></div>
-<div class="manpage src-aosp"><div class="ref">dm-verity · doğrulama</div><p class="orig">Instead, dm-verity verifies blocks individually and only when each one is accessed.</p><p>Tüm bölüm açılışta taranmaz; her blok yalnızca okunduğu anda hash'lenip ağaçta yukarı doğru doğrulanır. Doğrulama başarısızsa çekirdek o blok için bir I/O hatası üretir — sistem bölümü bozulmuş gibi davranır.</p></div>
+<h3>3. Key attestation: challenge'tan sertifikaya</h3>
+<p>Keystore'da yeni bir anahtar üretirken (<code>KeyGenParameterSpec</code>) <code>setAttestationChallenge(byte[])</code> çağırırsan, KeyMint o anahtar için bir <strong>attestation sertifikası</strong> üretir. "Challenge", <i>sunucunun</i> verdiği rastgele bir değerdir (nonce) ve sertifikanın içine gömülür — amacı tekrar saldırısını (replay) engellemek: eski bir sertifikayı yakalayıp yeniden sunan saldırgan, sunucunun bu seferki taze challenge'ını taşıyamaz.</p>
+<p>Önemli ayrım: attestation doğrudan <i>anahtarı</i> ispatlar, cihazı dolaylı olarak. Sertifika "bu açık anahtara karşılık gelen özel anahtar, şu özelliklere sahip gerçek donanımda yaşıyor ve dışarı çıkamıyor" der. Anahtarların Keystore'da nasıl ve nerede yaşadığı: [[android-crypto]].</p>
+<div class="manpage src-docs"><div class="ref">developer.android.com · setAttestationChallenge</div><p>Bir challenge verildiğinde, üretilen anahtar için bir attestation sertifikası oluşturulur ve challenge değeri sertifikaya gömülür; böylece doğrulayan taraf sertifikanın bu isteğe (ve bu ana) ait olduğundan emin olabilir. Challenge olmadan üretilen anahtarlar attestation uzantısı taşımaz. — API belgesinin özeti.</p></div>
 
-<h3>4. Forward error correction ve fs-verity</h3>
-<p>Disk yıpranması gibi kasıtsız bozulmalar da dm-verity'yi tetikleyebilir. Forward error correction (FEC), bu tür küçük hataları onarıp cihazın gereksiz yere açılmaz hale gelmesini önler.</p>
-<p>fs-verity ise aynı hash tree fikrini dosya bazında uygular: tek tek dosyaların (örneğin kurulu APK'ların) salt okunur bütünlüğünü garanti eder — dosya açıldıktan sonra değiştirilemez.</p>
-<div class="manpage src-aosp"><div class="ref">dm-verity · FEC</div><p class="orig">Android 7.0 and higher improves dm-verity robustness with forward error correction (FEC).</p><p>FEC sayesinde cihaz, birkaç bozuk bloğu kurtarabilir; böylece gerçek bir saldırı ile normal disk aşınması ayrışır.</p></div>
-
-<h3>5. Verified boot state: kullanıcıya iletilen bütünlük</h3>
-<p>Cihaz, açılış bütünlüğünü bir renk durumuyla (verified boot state) kullanıcıya ve uygulamalara bildirir. Bu durum, key attestation sertifikasına da gömülür.</p>
-<div class="deflist">
-<div><dt>GREEN</dt><dd>Bootloader kilitli ve tüm zincir üretici anahtarıyla doğrulandı. Tam güven.</dd></div>
-<div><dt>YELLOW</dt><dd>Bootloader kilitli ama kullanıcının kendi anahtarı (custom root of trust) kullanılıyor; anahtar parmak izi gösterilir.</dd></div>
-<div><dt>ORANGE</dt><dd>Bootloader kilidi açık (unlocked); doğrulama yapılmıyor. Kullanıcı bilerek bu duruma geçmiştir.</dd></div>
-<div><dt>RED</dt><dd>Doğrulama başarısız: image bozuk veya kurcalanmış. Cihaz normal açılmaz.</dd></div>
+<h3>4. Sertifika zinciri: leaf → ara → Google kökü</h3>
+<p>KeyMint tek bir sertifika değil, bir <strong>zincir</strong> döndürür. En uçtaki <strong>leaf</strong> (yaprak) sertifika, az sonra açacağımız attestation uzantısını taşır ve bir attestation anahtarıyla imzalanmıştır. O attestation anahtarı da bir <strong>ara (intermediate)</strong> sertifikayla, o da en tepede Google'ın donanımsal attestation köküyle imzalıdır:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">leaf · attestation uzantısı</span><span class="nm">cihaz anahtarı sertifikası</span></div>
+  <div class="bitcell wide"><span class="r">intermediate(ler)</span><span class="nm">batch / attestation anahtarı</span></div>
+  <div class="bitcell ok wide"><span class="r">root · fabrikada gömülü</span><span class="nm">Google Hardware Attestation Root</span></div>
+  <span class="legend">Ok yönü = imzalama yönü: kök, ara anahtarı; ara anahtar, leaf'i imzalar. Doğrulayan sunucu zinciri ters yönde — leaf'ten köke — yürür ve kökün, önceden bildiği Google açık anahtarı olup olmadığına bakar. StrongBox anahtarları ayrı bir StrongBox köküne, bazı eski/vendor cihazlar üretici köküne zincirlenir.</span>
 </div>
+<p>Kök sertifikanın açık anahtarı <strong>Google tarafından yayımlanır</strong>; doğrulamayı yapan sunucu onu kendi içine gömer. Güvenin tüm ağırlığı bu kökte toplanır: zincir ona kadar çıkabiliyorsa, leaf'teki iddialar gerçek, Google-sertifikalı donanımda üretilmiştir. Çıkamıyorsa (ör. kök tanınmıyorsa) kanıt yazılımla uydurulmuş demektir.</p>
 
-<h3>6. Key attestation ve Play Integrity</h3>
-<p>Yukarıdaki her şey cihazın kendi içindedir; peki bir sunucu, karşısındaki cihazın gerçekten kilitli ve bütün olduğuna nasıl güvenir? Key attestation ile: donanımdaki anahtar, cihazın durumunu (kilit durumu, verified boot state, OS sürümü) içeren bir sertifika zinciri imzalar. Bu zincirin kökü Google'ın attestation root'una kadar gider, dolayısıyla taklit edilemez (bir uygulama bu bilgiyi yalan söyleyemez). Play Integrity API, uygulama geliştiricilerine bu donanım-destekli kararı sunan üst düzey arayüzdür.</p>`
+<h3>5. Attestation uzantısı: OID 1.3.6.1.4.1.11129.2.1.17</h3>
+<p>Leaf sertifikanın kalbi, bu özel OID'li bir X.509 uzantısıdır. İçinde ASN.1 ile kodlanmış bir <code>KeyDescription</code> yapısı vardır ve iki şeyi birden anlatır: <strong>anahtarın özellikleri</strong> ve <strong>cihazın durumu</strong>. Başlıca alanlar:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">attestationVersion</span><span class="nm">şema sürümü</span></div>
+  <div class="bitcell k"><span class="r">securityLevel</span><span class="nm">Software / TEE / StrongBox</span></div>
+  <div class="bitcell"><span class="r">attestationChallenge</span><span class="nm">sunucu nonce'u</span></div>
+  <div class="bitcell wide"><span class="r">softwareEnforced</span><span class="nm">AuthorizationList (normal dünya)</span></div>
+  <div class="bitcell k wide"><span class="r">teeEnforced</span><span class="nm">AuthorizationList (güvenli dünya)</span></div>
+  <span class="legend">Kritik olan teeEnforced listesidir: oradaki iddialar güvenli dünyada zorlanır, yazılımla değiştirilemez. softwareEnforced ise normal dünyanın beyanıdır, daha az güvenilirdir.</span>
+</div>
+<p>AuthorizationList içinde anahtarın <strong>özellikleri</strong> durur: <code>purpose</code> (imzalama/şifreleme), <code>algorithm</code>, <code>keySize</code>, <code>origin</code> (anahtar donanımda mı üretildi — <code>GENERATED</code> — yoksa dışarıdan mı alındı) ve kullanıcı kimlik doğrulamasına bağlı mı (auth-bound, ör. parmak izi gerektiren anahtar) yoksa <code>noAuthRequired</code> mı. Ama attestation'ı güçlü kılan asıl alan <strong>RootOfTrust</strong>'tır — cihaz durumu:</p>
+<div class="deflist">
+<div><dt>verifiedBootKey</dt><dd>Açılışı doğrulayan açık anahtarın hash'i. Stok OEM anahtarı mı, yoksa kullanıcının kendi (custom) anahtarı mı — sunucu bunu bilmek ister.</dd></div>
+<div><dt>deviceLocked</dt><dd>Bootloader kilitli mi? <code>true</code> ise cihaz doğrulanmış kodla açıldı. Rooting/custom ROM için önce kilit açılır; bu alan anında ele verir.</dd></div>
+<div><dt>verifiedBootState</dt><dd><code>Verified</code> (green) / <code>SelfSigned</code> (yellow) / <code>Unverified</code> (orange) / <code>Failed</code> (red) — AVB renklerinin kriptografik karşılığı.</dd></div>
+<div><dt>verifiedBootHash</dt><dd>Doğrulanmış açılış verisinin (vbmeta) özeti; hangi tam sürümün açıldığını bağlar.</dd></div>
+</div>
+<p>Buna ek olarak <code>osVersion</code>, <code>osPatchLevel</code>, <code>vendorPatchLevel</code> ve <code>bootPatchLevel</code> alanları cihazın <strong>ne kadar güncel</strong> olduğunu söyler: bir banka, aylardır yama almamış bir cihazı reddedebilir. Bütün bunlar tek bir imzalı sertifikada toplanır.</p>
+<div class="manpage src-code"><div class="ref">AOSP · keystore · KeyDescription (ASN.1 şeması)</div><p>Uzantı; <code>attestationVersion</code>, <code>attestationSecurityLevel</code>, <code>keyMintVersion</code>, <code>attestationChallenge</code>, <code>uniqueId</code> ve iki <code>AuthorizationList</code> (softwareEnforced, teeEnforced) alanlarını içerir. Cihaz durumu, teeEnforced listesindeki <code>RootOfTrust</code> dizisinde (verifiedBootKey, deviceLocked, verifiedBootState, verifiedBootHash) kodlanır. Alan numaraları (tag) KeyMint HAL tanımındaki değerlerle eşleşir.</p></div>
+
+<h3>6. securityLevel: TEE mi, StrongBox mı?</h3>
+<p><code>attestationSecurityLevel</code> ve <code>keyMintSecurityLevel</code> alanları, anahtarın <i>ne kadar sağlam</i> bir yerde durduğunu söyler; üç değer vardır:</p>
+<div class="deflist">
+<div><dt>Software</dt><dd>Anahtar yalnızca yazılımla korunur. Donanım desteği yok; zincir Google donanım köküne çıkmaz. En zayıfı.</dd></div>
+<div><dt>TrustedEnvironment</dt><dd>Anahtar TrustZone tabanlı TEE'de yaşar; ana işlemciyle aynı silikonda ama yalıtılmış güvenli dünyada. Çoğu "hardware-backed" anahtar budur.</dd></div>
+<div><dt>StrongBox</dt><dd>Anahtar ayrı, kurcalamaya-dayanıklı bir güvenli elemanda (secure element) durur — kendi CPU'su, belleği ve yan-kanal savunmaları olan ayrı bir yonga. En güçlü seviye.</dd></div>
+</div>
+<p>Yüksek değerli bir işlem (ödeme, kimlik) yapan sunucu, <code>securityLevel</code>'ı <code>StrongBox</code> olan bir anahtar talep edebilir; böylece anahtarın yazılımla çıkarılması pratikte imkânsızlaşır. TEE ile StrongBox ayrımının donanım tarafı: [[android-trustzone]]; anahtarların Keystore içindeki yaşam döngüsü: [[android-crypto]].</p>
+
+<h3>7. Sunucu-taraflı doğrulama: zinciri yürümek</h3>
+<p>Kanıtın tamamı sunucuda doğrulanır; cihaz yalnızca sertifika zincirini gönderir. Doğru bir doğrulayıcı şu adımları <i>eksiksiz</i> yapar — biri atlanırsa kanıt çöker:</p>
+<div class="deflist">
+<div><dt>1 · Zinciri kur</dt><dd>leaf → intermediate(ler) → root sırasıyla imzaları doğrula; her sertifika bir üstteki tarafından imzalanmış olmalı.</dd></div>
+<div><dt>2 · Kökü tanı</dt><dd>En tepedeki kök, sunucunun önceden gömdüğü <strong>Google donanım attestation kök</strong> anahtarı mı? Değilse reddet — tanınmayan kök = güvenilmez.</dd></div>
+<div><dt>3 · İptali denetle</dt><dd>Google, ele geçirilmiş ya da geri çağrılmış attestation anahtarları için bir <strong>iptal listesi</strong> (attestation status / CRL) yayımlar. Zincirdeki hiçbir sertifika iptal edilmemiş olmalı.</dd></div>
+<div><dt>4 · Uzantıyı ayrıştır</dt><dd>Leaf'teki <code>…2.1.17</code> uzantısını çöz; <code>attestationChallenge</code>, bu oturumda gönderdiğin taze nonce ile birebir eşleşmeli (replay savunması).</dd></div>
+<div><dt>5 · Durum politikası</dt><dd>İş kuralını uygula: <code>deviceLocked = true</code>, <code>verifiedBootState = Verified</code>, <code>securityLevel</code> beklenen seviyede, <code>osPatchLevel</code> yeterince güncel mi?</dd></div>
+</div>
+<p>Bu adımları atlamak, attestation'ı anlamsız kılan en yaygın hatadır: ör. kökü doğrulamadan yalnızca uzantıdaki metni okumak, saldırganın kendi uydurduğu bir sertifikayı kabul etmek demektir. Google bu mantığı gösteren açık kaynak bir örnek doğrulayıcı yayımlar (kaynaklar).</p>
+<div class="manpage src-docs"><div class="ref">source.android.com · attestation doğrulama akışı</div><p>Doğrulayan taraf: (1) sertifika zincirini Google kök anahtarına kadar doğrular, (2) iptal durumunu kontrol eder, (3) attestation uzantısını ayrıştırıp challenge'ı ve cihaz/anahtar özelliklerini politikayla karşılaştırır. Bu üçü birlikte yapılmadıkça kanıt güvenilir sayılmaz. — AOSP belgesinin özeti.</p></div>
+
+<h3>8. SafetyNet'ten Play Integrity'ye</h3>
+<p>Key attestation düşük seviyeli ve anahtar-merkezlidir; çoğu uygulama geliştiricisi daha yüksek seviyeli bir API ister. Eski çözüm <strong>SafetyNet Attestation</strong>'dı (<code>ctsProfileMatch</code> ve <code>basicIntegrity</code> sinyalleriyle); Google bunu <strong>kullanımdan kaldırdı</strong> ve yerine <strong>Play Integrity API</strong>'yi koydu. Play Integrity, cihaz+uygulama+hesap bütünlüğünü tek bir imzalı <strong>token</strong> olarak döndürür; içindeki cihaz kararı (<code>deviceRecognitionVerdict</code>) kademelidir:</p>
+<div class="deflist">
+<div><dt>MEETS_BASIC_INTEGRITY</dt><dd>Cihaz temel bütünlük sinyallerini geçiyor — ama kilitli/sertifikalı olmak zorunda değil; bazı eski ya da sıra dışı cihazlar da bunu alabilir.</dd></div>
+<div><dt>MEETS_DEVICE_INTEGRITY</dt><dd>Google Play hizmetleriyle çalışan, tanınan gerçek bir Android cihazı.</dd></div>
+<div><dt>MEETS_STRONG_INTEGRITY</dt><dd>En güçlü: son zamanlı donanım destekli doğrulama garantileriyle desteklenen cihaz. Burada key attestation'ın donanım kökü devreye girer.</dd></div>
+</div>
+<p>Play Integrity perde arkasında aynı donanım sinyallerini (verified boot, key attestation) ve Play tarafı sinyalleri (uygulamanın Play'den gelip gelmediği, hesap geçmişi) birleştirir. Kritik kural: token <strong>mutlaka sunucuda</strong> çözülüp doğrulanmalıdır — istemcide okunan bir karar saldırgan tarafından değiştirilebilir.</p>
+<div class="manpage src-docs"><div class="ref">developer.android.com · Play Integrity · verdict</div><p>API bir bütünlük token'ı döndürür; sunucu bu token'ı Google'ın sağladığı yolla çözerek cihaz, uygulama ve hesap kararlarını okur. Cihaz kararı kademelidir (basic / device / strong). Kararın istemcide değil sunucuda değerlendirilmesi, kurcalamaya karşı temel gerekliliktir. — Play Integrity belgesinin özeti.</p></div>
+
+<h3>9. Kedi-fare: rooting, Magisk ve donanım köküne çarpmak</h3>
+<p>Bir saldırgan ya da gizliliğini isteyen bir kullanıcı, cihazın değiştirildiğini saklamak isteyebilir. <strong>Magisk</strong> gibi "systemless" root araçları, sistem bölümüne dokunmadan (dm-verity'yi bozmadan) değişiklik yapmaya ve <code>DenyList</code>/Zygisk ile seçili uygulamalardan root izlerini gizlemeye çalışır. Yazılım seviyesinde bu bir süre işe yarayabilir: property'leri maskelemek, SafetyNet'in zayıf sinyallerini atlatmak zamanında mümkün olmuştu.</p>
+<p>Ama <strong>donanım destekli attestation</strong> bu oyunu değiştirir. <code>verifiedBootState</code> ve <code>deviceLocked</code> değerleri güvenli dünyada, TEE/StrongBox anahtarıyla imzalanır; normal dünyadaki hiçbir root yetkisi bu imzayı taklit edemez. Custom bir çekirdek yüklemek için bootloader kilidini açmak zorunludur ve bu, kaçınılmaz olarak attestation'da <code>Unverified</code> / <code>deviceLocked=false</code> olarak görünür. Yani savunma, sorguyu yazılımın asla yalan söyleyemeyeceği bir yere — donanım köküne — taşır. Rooting'in tehdit modeli ve bu yarışın ayrıntısı: [[android-rooting]].</p>
+<p class="note">Bu bölüm savunma ve kavramsal bakış içindir: hangi katmanın neyi yakaladığını anlatır; atlatma yöntemi ya da aracı vermez.</p>
+
+<h3>10. Neden önemli, sınırları ve gizlilik</h3>
+<p>Bu mekanizmaların gerçek dünyadaki karşılığı somuttur: bankacılık ve ödeme uygulamaları kurcalanmış cihazda çalışmayı reddeder; DRM (ör. yüksek çözünürlüklü video) donanım güvenliği ister; oyunlar hile/bot'a karşı, kurumlar cihaz uyumluluğu için attestation'a dayanır. Hepsi "karşımdaki cihaza güvenebilir miyim" sorusunu bu kanıta devreder.</p>
+<p>Ama mutlak değildir. Güvenin tamamı iki şeye dayanır: TEE/StrongBox'ın gerçekten kırılamaz olması ve attestation <strong>özel anahtarlarının</strong> güvenli dünyadan hiç çıkmaması. Bir TEE zafiyeti ya da sızdırılmış bir fabrika/batch attestation anahtarı, saldırganın sahte ama "geçerli" kanıt üretmesine imkân verebilir — bu yüzden iptal listesi (CRL) ve anahtar rotasyonu kritiktir. Model, en zayıf halkası kadar sağlamdır.</p>
+<p>Bir de gizlilik tarafı var. Attestation sertifikası bir <code>uniqueId</code> taşıyabilir; dahası, özel bir izinle cihazın kalıcı kimliklerini (seri numarası, IMEI — <strong>device ID attestation</strong>) de doğrulayabilir. Bu güçlü bir izleme aracı olabileceğinden, kimlik attestation'ı normal uygulamalara kapalıdır ve yalnızca kurumsal/operatör gibi ayrıcalıklı bağlamlara verilir; <code>uniqueId</code> da uygulama ve sıfırlama dönemine göre sınırlanarak kalıcı izleme zorlaştırılır. Bir denge sorunu da kapsayıcılıktır: sağlam ama custom ROM yüklü ya da sertifikasız cihazlar bu kontrollerden geçemez — güvenlik ile kullanıcı özgürlüğü arasındaki klasik gerilim. Apple tarafında benzer rolü App Attest / DeviceCheck üstlenir ([[macos-secureboot]]).</p>
+<div class="duo">
+  <div class="col"><h5>Android key attestation + Play Integrity</h5><ul>
+    <li>Kök güven: Google donanım attestation kökü (StrongBox için ayrı kök)</li>
+    <li>Kanıt: X.509 zinciri + <code>…2.1.17</code> uzantısı; cihaz durumu teeEnforced'da</li>
+    <li>Challenge: sunucu nonce'u sertifikaya gömülür (replay savunması)</li>
+    <li>Açık ekosistem: kullanıcı kilidi açabilir → attestation'da <code>Unverified</code> görünür</li>
+  </ul></div>
+  <div class="col mach"><h5>Apple App Attest / DeviceCheck</h5><ul>
+    <li>Kök güven: Apple attestation kökü (Secure Enclave)</li>
+    <li>Kanıt: Secure Enclave anahtarı + Apple sunucusu üzerinden doğrulama</li>
+    <li>Challenge: sunucu üretir; assertion'larla her isteğe bağlanır</li>
+    <li>Kapalı ekosistem: kullanıcı anahtarı/kilit modeli yok; daha dar saldırı yüzeyi</li>
+  </ul></div>
+</div>
+<p class="duo-link">ikisi de "bu gerçekten sağlam bir cihaz mı" sorusunu donanım köküne bağlar; fark, Android açık ekosistemde kilit durumunu da rapor ederken Apple kapalı modelde yüzeyi daraltır</p>`
   },
   underHood: {
-    heading: 'Katmanlar: hangisi neyi doğrular',
-    html: '<p class="prose">Bütünlük tek bir mekanizma değil, üst üste binen katmanlardır; her biri farklı bir kapsamı korur:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Katman</th><th>Neyi doğrular</th><th>Mekanizma</th></tr></thead><tbody>' +
-      '<tr><td><b>Verified Boot (AVB)</b></td><td>Açılış zincirinin tamamı</td><td>Her aşama bir sonrakinin imzasını kontrol eder; kök donanımda</td></tr>' +
-      '<tr><td><b>dm-verity</b></td><td>Salt okunur bölümler (system, vendor)</td><td>Blok blok karma ağacı (Merkle tree); okuma anında denetim</td></tr>' +
-      '<tr><td><b>fs-verity</b></td><td>Tek tek dosyalar (örn. APK)</td><td>Dosya bazlı karma ağacı; büyük dosyalarda tembel (lazy) doğrulama</td></tr>' +
-      '<tr><td><b>Key attestation</b></td><td>Bir anahtarın donanımda yaşadığı</td><td>TEE/StrongBox imzalı sertifika zinciri</td></tr>' +
-      '<tr><td><b>Play Integrity</b></td><td>Cihaz + uygulama + hesap bütünlüğü</td><td>Donanım sinyalleri + sunucu tarafı değerlendirme</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Bu, açılış modülündeki (Modül 3) güven zincirinin güvenlik tarafıdır ve kökünü TrustZone/donanım güvenlik modülünden (Modül 16) alır: attestation kanıtını imzalayan anahtar güvenli dünyada durur. Üçü birlikte, "cihaz açıldığından beri hiç değiştirilmedi" iddiasını donanıma kadar izlenebilir kılar.</p>' +
-      '<p class="prose">Saldırgan açısından bu, kalıcılığı (persistence) çok zorlaştırır: sistem bölümüne arka kapı eklemek dm-verity\'yi, açılışı değiştirmek AVB\'yi bozar; ikisi de attestation\'da görünür. Bu yüzden modern saldırılar kalıcı değişiklik yerine bellekte kalan (in-memory) tekniklere ya da bootloader kilidini açtırmaya yönelir — ki bu da attestation\'da "unlocked" olarak raporlanır.</p>'
+    heading: 'Kaputun altında: sunucu attestation zincirini nasıl doğrular',
+    html: `<p class="prose">Kanıt cihazda üretilir ama <em>sunucuda</em> doğrulanır. Aşağıdaki zincir, bir anahtarın üretilmesinden sunucunun "güven / reddet" kararına kadar attestation sertifika zincirinin izlediği yolu gösterir. Kritik nokta: doğrulama cihaza değil, yalnızca gelen baytlara ve önceden bilinen Google köküne dayanır.</p>
+<ol class="chain">
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">KeyMint (TEE/StrongBox)</span><span class="where">güvenli dünya</span><p>Uygulama bir anahtar üretir ve sunucunun challenge'ını verir. KeyMint, leaf sertifikaya attestation uzantısını (cihaz durumu + anahtar özellikleri) gömer ve zinciri attestation anahtarıyla imzalar.</p></div></li>
+<li class="boundary"><div>cihaz → sunucu · sertifika zinciri gönderilir</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">zinciri ayrıştır</span><span class="where">sunucu</span><p>leaf → intermediate(ler) → root sertifikaları sırala; her birinin bir üstteki tarafından imzalandığını kriptografik olarak doğrula.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kökü tanı</span><span class="where">gömülü Google kökü</span><p>En tepedeki kök, sunucunun önceden bildiği Google donanım attestation kök anahtarı mı? Değilse dur: tanınmayan kök = yazılımla uydurulmuş kanıt.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">iptal denetimi (CRL)</span><span class="where">attestation status list</span><p>Zincirdeki sertifikalardan biri Google'ın iptal/geri-çağırma listesinde mi? Ele geçirilmiş bir attestation anahtarı buradan elenir.</p></div></li>
+<li class="boundary"><div>zincir geçerli · şimdi içerik okunur</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">uzantıyı çöz (OID …2.1.17)</span><span class="where">KeyDescription</span><p>Leaf'teki attestation uzantısını ASN.1 olarak ayrıştır; <code>attestationChallenge</code> bu oturumun taze nonce'u ile birebir eşleşmeli (replay savunması).</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">durum politikasını uygula</span><span class="where">teeEnforced · RootOfTrust</span><p><code>deviceLocked=true</code>, <code>verifiedBootState=Verified</code>, beklenen <code>securityLevel</code> (TEE/StrongBox) ve yeterli <code>osPatchLevel</code> var mı? İş kuralı burada karar verir.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">karar: güven / reddet</span><span class="where">sunucu</span><p>Tüm kontroller geçerse anahtar (ve dolaylı olarak cihaz) gerçek, kilitli ve güncel kabul edilir; biri bile düşerse istek reddedilir.</p></div></li>
+</ol>
+<p class="prose" style="margin-top:14px">Dikkat: güvenin ağırlığı iki yerde toplanır — zincirin ulaştığı <em>Google kökü</em> ve iddiaları imzalayan <em>TEE/StrongBox</em>. İkisinden biri kırılırsa (kök anahtar sızması ya da TEE zafiyeti) kanıt da kırılır; bu yüzden iptal listesi ve donanım sağlamlığı sistemin temelidir. Google, bu mantığı gösteren açık kaynak bir örnek doğrulayıcı yayımlar (kaynaklar). Bu kanıtın temelini kuran açılış zinciri Modül 3'tedir: [[android-boot]].</p>`
   },
   tryIt: {
+    heading: 'Kendin dene (cihaz / kavramsal)',
     items: [
-      { h3: '1. Doğrulanmış açılış durumunu gör', p: 'verifiedbootstate özelliği cihazın bütünlük durumunu söyler: green (kilitli + bütün), yellow (kendi anahtarınla imzalı), orange (kilidi açık / doğrulama kapalı).',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell getprop ro.boot.verifiedbootstate', pre: '<span class="c">$</span> adb shell getprop ro.boot.verifiedbootstate\n<span class="c"># green  → kilitli ve doğrulanmış</span>\n<span class="c"># orange → bootloader kilidi açık (bütünlük garantisi yok)</span>\n<span class="c">$</span> adb shell getprop ro.boot.flash.locked\n1   <span class="c"># 1 = kilitli</span>' }] },
-      { h3: '2. dm-verity eşlemesini incele', p: 'Sistem bölümü dm-verity hedefi olarak eşlenir. Haritası, hangi bölümün bir karma ağacıyla korunduğunu gösterir (içeriği değil, varlığını).',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell dmctl list', pre: '<span class="c">$</span> adb shell ls -l /dev/block/mapper\n<span class="c"># system_a, vendor_a ... → verity ile sarılı</span>\n<span class="c">$</span> adb shell cat /proc/cmdline | tr " " "\\n" | grep verity\n<span class="c"># androidboot.veritymode=enforcing</span>' }] }
+      { h3: '1. Doğrulanmış açılış durumu, kilit ve yama düzeyi (deney · cihaz)', p: 'Attestation sertifikasına gömülen cihaz durumunun kaynağı bu property\'lerdir: verifiedBootState (green/yellow/orange), kilit durumu ve güvenlik yaması tarihi. Çıktı temsilî; cihaza göre değişir.',
+        shells: [{ label: 'adb · gerçek cihaz (temsilî çıktı)', copy: 'adb shell getprop ro.boot.verifiedbootstate ; adb shell getprop ro.boot.flash.locked ; adb shell getprop ro.build.version.security_patch', pre: '<span class="c">$</span> adb shell getprop ro.boot.verifiedbootstate\n<span class="g">green</span>        <span class="c"># attestation\'da verifiedBootState = Verified</span>\n<span class="c">$</span> adb shell getprop ro.boot.flash.locked\n1            <span class="c"># 1 = LOCKED → deviceLocked = true</span>\n<span class="c">$</span> adb shell getprop ro.build.version.security_patch\n2025-10-01   <span class="c"># osPatchLevel\'in kaynağı</span>' }] },
+      { h3: '2. Key attestation challenge — API taslağı (kavramsal · kod)', p: 'Uygulama, Keystore\'da anahtar üretirken sunucudan gelen challenge\'ı verir; sonuç, sunucunun doğrulayacağı sertifika zinciridir. Bu bir kod taslağıdır, adb komutu değil; çalıştırmak için bir uygulama ve AndroidKeyStore gerekir.',
+        shells: [{ label: 'Kotlin · taslak (kavramsal)', copy: 'val spec = KeyGenParameterSpec.Builder("attested_key", KeyProperties.PURPOSE_SIGN)\n    .setDigests(KeyProperties.DIGEST_SHA256)\n    .setAttestationChallenge(serverNonce)\n    .build()\nval kpg = KeyPairGenerator.getInstance("EC", "AndroidKeyStore")\nkpg.initialize(spec); kpg.generateKeyPair()', pre: '<span class="c">// sunucudan gelen taze nonce (challenge)</span>\n<span class="y">val</span> challenge = serverProvidedNonce\n\n<span class="y">val</span> spec = KeyGenParameterSpec.Builder(\n        <span class="g">"attested_key"</span>, KeyProperties.PURPOSE_SIGN)\n    .setDigests(KeyProperties.DIGEST_SHA256)\n    .setAttestationChallenge(challenge)   <span class="c">// attestation\'ı tetikler</span>\n    <span class="c">// .setIsStrongBoxBacked(true)        // StrongBox istenirse</span>\n    .build()\n\n<span class="y">val</span> kpg = KeyPairGenerator.getInstance(<span class="g">"EC"</span>, <span class="g">"AndroidKeyStore"</span>)\nkpg.initialize(spec); kpg.generateKeyPair()\n\n<span class="c">// zincir: leaf → ... → Google kökü; sunucuya gönderilir</span>\n<span class="y">val</span> chain = keyStore.getCertificateChain(<span class="g">"attested_key"</span>)' }] },
+      { h3: '3. Attestation uzantısını sertifikada gör (kavramsal)', p: 'Cihazdan alınan leaf sertifikayı çözersen, özel OID\'li attestation uzantısını görürsün — sunucu doğrulayıcısının ayrıştırdığı yapının ham hali. Örnek çıktı temsilî.',
+        shells: [{ label: 'terminal · openssl (temsilî çıktı)', copy: 'openssl x509 -in leaf.pem -text -noout | grep -A4 1.3.6.1.4.1.11129', pre: '<span class="c">$</span> openssl x509 -in leaf.pem -text -noout | grep -A4 1.3.6.1.4.1.11129\n    <span class="y">1.3.6.1.4.1.11129.2.1.17</span>:        <span class="c"># key attestation uzantısı</span>\n        0r..DER..  <span class="c"># ASN.1 KeyDescription</span>\n<span class="c"># çözüldüğünde: attestationSecurityLevel = TrustedEnvironment</span>\n<span class="c"># RootOfTrust: deviceLocked=TRUE, verifiedBootState=Verified</span>' }] },
+      { h3: '4. Play Integrity kararı sunucuda doğrulanır (not · kavramsal)', p: 'Play Integrity bir token döndürür; bu token istemcide "okunup" güvenilmez, Google\'ın sunucu API\'siyle çözülüp kararı orada değerlendirilir. İstemci tarafında verilen bir karar kurcalanabilir.',
+        shells: [{ label: 'akış (kavramsal · çalıştırılabilir değil)', copy: 'integrityToken = PlayIntegrity.request(nonce)\nsend(integrityToken) -> SUNUCU\nverdict = decodeIntegrityToken(integrityToken) // Google API', pre: '<span class="c">// istemci</span>\nintegrityToken = PlayIntegrity.request(nonce)   <span class="c">// opak token</span>\nsend(integrityToken) --&gt; <span class="y">SUNUCU</span>\n\n<span class="c">// sunucu (güvenilir taraf)</span>\nverdict = decodeIntegrityToken(integrityToken) <span class="c">// Google API</span>\n<span class="k">if</span> (verdict.device == <span class="g">"MEETS_STRONG_INTEGRITY"</span>) allow()\n<span class="c">// KARAR ASLA istemcide verilmez</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'dm-verity, sistem bölümünü neden tek bir büyük hash yerine karma ağacıyla (Merkle tree) doğrular?', opts: ['Daha güvenli olduğu için', 'Her bloğu ayrı ve okuma anında doğrulayabilmek için', 'Zorunlu olduğu için'], answer: 'Her bloğu ayrı ve okuma anında doğrulayabilmek için',
-        ok: 'Doğru. Bölüm çok büyük; ağaç sayesinde yalnızca okunan blok hash\'lenip ağaçtaki yoluyla doğrulanır, bütünü baştan hash\'lemeye gerek kalmaz.', no: 'İpucu: bölüm gigabaytlarca. Her okumada bütününü hash\'lemek pratik mi?' },
-      { q: 'Güven zinciri (chain of trust) nereden başlar?', opts: ['Android çekirdeğinden', 'Donanıma gömülü, değiştirilemez kök anahtardan', 'Play Store\'dan'], answer: 'Donanıma gömülü, değiştirilemez kök anahtardan',
-        ok: 'Doğru. Kök anahtar yongaya fuse edilmiştir; saldırgan onu değiştiremediği için zincirin tamamı ona güvenle bağlanır.', no: 'İpucu: zincirin güvenilir olması için başlangıcının değiştirilemez olması gerekir. Bu nerede durur?' },
-      { q: 'Attestation kanıtını taklit etmek neden zordur?', opts: ['Şifreli olduğu için', 'Donanım köküne bağlı bir anahtarla imzalandığı için', 'Gizli tutulduğu için'], answer: 'Donanım köküne bağlı bir anahtarla imzalandığı için',
-        ok: 'Doğru. Kanıt, güvenli dünyadaki donanım anahtarıyla imzalanır ve sertifika zinciri üretici/Google köküne kadar doğrulanır; yazılımla üretilemez.', no: 'İpucu: imzayı atan anahtar nerede duruyordu (TrustZone modülünü hatırla)?' }
+      { q: 'Attestation sertifikasındaki cihaz durumu (deviceLocked, verifiedBootState) neden yazılımla taklit edilemez?', opts: ['Şifreli olduğu için', 'Değerler güvenli dünyada (TEE/StrongBox) imzalandığı için', 'Gizli tutulduğu için'], answer: 'Değerler güvenli dünyada (TEE/StrongBox) imzalandığı için',
+        ok: 'Doğru. verifiedBootState ve deviceLocked açılışta TEE\'ye kilitlenir ve attestation anahtarıyla güvenli dünyada imzalanır; normal dünyadaki root bile bu imzayı üretemez.', no: 'İpucu: bu alanları imzalayan kod nerede çalışıyor — normal dünyada mı, güvenli dünyada mı?' },
+      { q: 'Sunucu, attestation sertifika zincirini neden Google köküne kadar doğrular?', opts: ['Hız için', 'Kök tanınmıyorsa kanıt yazılımla uydurulmuş olabilir', 'Zorunlu bir X.509 kuralı olduğu için'], answer: 'Kök tanınmıyorsa kanıt yazılımla uydurulmuş olabilir',
+        ok: 'Doğru. Güvenin tamamı, zincirin önceden bilinen Google donanım kök anahtarına çıkmasına dayanır; çıkmıyorsa sertifika saldırgan tarafından üretilmiş olabilir.', no: 'İpucu: leaf\'teki metni okumak yetmez; o metnin gerçek donanımdan geldiğini ne garanti eder?' },
+      { q: 'attestationSecurityLevel "StrongBox" ile "TrustedEnvironment" arasındaki fark nedir?', opts: ['StrongBox daha yeni bir isim, aynı şey', 'StrongBox ayrı bir kurcalamaya-dayanıklı güvenli elemandır; TEE ana silikondaki yalıtılmış dünyadır', 'TrustedEnvironment yazılım, StrongBox donanımdır'], answer: 'StrongBox ayrı bir kurcalamaya-dayanıklı güvenli elemandır; TEE ana silikondaki yalıtılmış dünyadır',
+        ok: 'Doğru. TEE (TrustedEnvironment) ana işlemciyle aynı çipte ama yalıtılmış güvenli dünyadır; StrongBox kendi CPU\'su ve yan-kanal savunmaları olan ayrı bir güvenli elemandır — daha güçlü.', no: 'İpucu: ikisi de donanım destekli; fark anahtarın ayrı bir yongada mı yoksa ana çipin güvenli dünyasında mı durduğu.' },
+      { q: 'Play Integrity token\'ı neden istemcide değil sunucuda doğrulanmalı?', opts: ['Token çok büyük', 'İstemcideki karar kurcalanabilir; güven yalnızca sunucuda değerlendirilince anlamlı', 'Google öyle istiyor'], answer: 'İstemcideki karar kurcalanabilir; güven yalnızca sunucuda değerlendirilince anlamlı',
+        ok: 'Doğru. Saldırganın kontrolündeki istemcide "geçti" demek kolaydır; token opaktır ve yalnızca sunucuda (Google API ile) çözülüp değerlendirildiğinde kanıt değeri taşır.', no: 'İpucu: cihaz saldırganın elindeyse, istemci kodunun verdiği karara güvenilebilir mi?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 19', title: 'Rooting ve tehdit modeli', desc: 'OEM kilidi açma, boot-to-root yöntemleri ve Magisk; bütünlük garantilerini kırmak ne anlama gelir?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt III, Bölüm 5' },
-    { href: 'https://source.android.com/docs/security/features/verifiedboot', text: 'AOSP — Verified Boot' },
-    { href: 'https://source.android.com/docs/security/features/verifiedboot/dm-verity', text: 'AOSP — dm-verity' },
-    { href: 'https://source.android.com/docs/security/features/keystore/attestation', text: 'AOSP — Key Attestation' },
-    { href: 'https://developer.android.com/google/play/integrity', text: 'Play Integrity API' }
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt III, güvenlik (paraphrase)' },
+    { href: 'https://source.android.com/docs/security/features/keystore/attestation', text: 'AOSP — Key Attestation', note: 'uzantı şeması, RootOfTrust' },
+    { href: 'https://developer.android.com/privacy-and-security/security-key-attestation', text: 'developer.android.com — Key Attestation', note: 'challenge, sertifika zinciri' },
+    { href: 'https://developer.android.com/google/play/integrity', text: 'Play Integrity API', note: 'verdict / token doğrulama' },
+    { href: 'https://github.com/google/android-key-attestation', text: 'google/android-key-attestation', note: 'örnek sunucu doğrulayıcı' },
+    { href: 'https://source.android.com/docs/security/features/verifiedboot', text: 'AOSP — Verified Boot', note: 'root of trust / boot state' }
   ],
   pageTitle: 'Bütünlük ve Attestation'
 };

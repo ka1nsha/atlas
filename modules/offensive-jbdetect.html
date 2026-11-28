@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
 <style>
-/* bu modüle özel: tespit sinyali listesi + istemci-tarafı güven akışı */
+/* bu modüle özel: tespit sinyal listesi + istemci-tarafı güven akışı */
 .sig { display: grid; gap: 0; }
 .srow { border: 1.5px solid var(--line); background: var(--surface); padding: 10px 14px; display: flex; justify-content: space-between; gap: 10px; align-items: center; flex-wrap: wrap; min-width: 0; }
 .srow:first-child { border-radius: var(--r) var(--r) 0 0; }
@@ -29,8 +29,19 @@
 .verdict { margin-top: 12px; border-radius: var(--r); padding: 9px 12px; font-size: 13px; font-family: var(--f-mono); }
 .verdict.block { border: 1px solid var(--bad); background: var(--bad-soft); color: var(--bad); }
 .verdict.pass { border: 1px solid var(--ok); background: var(--ok-soft); color: var(--ok); }
+/* derinlemesine: sinyal sınıfı kataloğu (linux-vm .bitstrip'ten uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; align-content: start; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -38,9 +49,9 @@ var MODULE = {
   crumbs: 'ofansif › jailbreak/root tespiti › modül 14',
   eyebrow: 'Ofansif izlek · Modül 14 · İstemci-tarafı güven',
   titleHTML: '<code>jailbreak/root</code> tespiti neden bir duvar değil?',
-  lede: 'Birçok uygulama "güvenilmeyen ortamda" çalışıp çalışmadığını anlamak için jailbreak/root tespiti yapar. Bu modül o tespitin hangi sinyallere baktığını, neden kaçınılmaz olarak atlatılabildiğini ve bu yüzden neden tek başına değil, katmanlı savunmanın (defense in depth) bir parçası olarak düşünülmesi gerektiğini gösterir. Somut bypass kodu yoktur; odak, savunma mühendisliği dersidir.',
-  meta: ['~15 dk', 'ön koşul: tehdit modeli + sandbox', 'bağlam: kavramsal / savunma'],
-  ethic: '<b>İlke.</b> Bu modül tespit mekanizmalarının <b>mantığını</b> ve sınırlarını anlatır; çalışır bir bypass scripti, araç reçetesi veya belirli bir uygulamaya yönelik talimat <b>içermez</b>. Amaç, istemci-tarafı güvenin neden kırılgan olduğunu kavrayıp daha sağlam (sunucu-tarafı, attestation temelli) savunmalar tasarlamaktır.',
+  lede: 'Bankalar, DRM, anti-fraud ve kurumsal uygulamalar "güvenilmeyen bir ortamda" çalışıp çalışmadıklarını anlamak için jailbreak/root tespiti yapar. Bu modül o tespitin hangi sinyal sınıflarına baktığını — artefakt, davranış, syscall anomalisi, bütünlük öz-kontrolü, enstrümantasyon izi, RASP — tek tek açar; sonra en temel dersi gösterir: tespit, tespit etmeye çalıştığı ortamın içinde koştuğu için cihazı ele geçirmiş bir saldırgana karşı yerelde <strong>kaçınılmaz olarak kaybeder</strong>. Gerçek cevap güveni cihazdan almaktır: donanım destekli attestation. Somut bypass kodu, araç reçetesi ya da adım-adım atlatma yoktur; odak savunma mühendisliği dersidir.',
+  meta: ['~26 dk', 'ön koşul: tehdit modeli + sandbox + attestation', 'bağlam: iOS / Android · kavramsal / savunma', 'derinlik: OWASP MASVS/MASTG + vendor docs (Play Integrity, App Attest) + kavramsal'],
+  ethic: '<b>İlke.</b> Bu modül tespit mekanizmalarının <b>mantığını</b> ve sınırlarını anlatır; çalışır bir bypass scripti, araç reçetesi, artefakt gizleme yöntemi veya belirli bir uygulamaya yönelik atlatma talimatı <b>içermez</b>. Tespit sinyalleri yalnızca <em>neyi ölçtükleri ve neden kırılgan oldukları</em> kavranacak kadar anlatılır. Amaç, istemci-tarafı güvenin neden kırılgan olduğunu kavrayıp daha sağlam (sunucu-tarafı, attestation temelli) savunmalar tasarlamaktır. Saldırı tarafı: [[offensive-jailbreak]], [[android-rooting]], [[offensive-instrumentation]].',
   intuition: {
     paras: [
       'Bir uygulama, kullanıcının cihazını kontrol ettiği bir dünyada çalışır. Jailbreak\'li (iOS) veya root\'lu (Android) bir cihazda, işletim sisteminin normalde garanti ettiği sınırlar — sandbox, kod imzalama, dosya izinleri — gevşemiş ya da tamamen kalkmış olabilir. Uygulama bunu sezip daha temkinli davranmak (ör. hassas işlemi reddetmek) isteyebilir.',
@@ -127,64 +138,156 @@ var MODULE = {
         '<div class="sig">' + rows + '</div>' + flow + verdict;
     }
   },
-  underHood: {
-    heading: 'Kaputun altında: sinyaller ve neden hepsi aynı zeminde',
-    html: '<p class="prose">Tespit sinyalleri çeşitlenir ama ortak bir zayıflıkları vardır: hepsi uygulamanın kendi süreci içinde, yani saldırganın tam erişebildiği bir bellekte çalışır. Aşağıdaki tablo yaygın sinyal sınıflarını ve her birinin neyi ölçtüğünü — ve neden taklit edilebildiğini — özetler.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Sinyal sınıfı</th><th>Ne ölçer</th><th>Neden kırılgan</th></tr></thead><tbody>' +
-      '<tr><td><b>Dosya/yol varlığı</b></td><td>Bilinen jailbreak/root dosyaları (ör. paket yöneticisi izleri)</td><td>İsim ve yol bilinir; dosya varlığı sorgusu yönlendirilebilir</td></tr>' +
-      '<tr><td><b>Yazılabilir yollar</b></td><td>Normalde salt-okunur sistem bölümlerine yazma</td><td>Ortamın yan etkisi; doğrudan kanıt değil, taklit edilebilir</td></tr>' +
-      '<tr><td><b>Enjekte kütüphane</b></td><td>Sürece yüklü beklenmeyen dylib/so, hooking framework izleri</td><td>Aynı bellekte çalışır; yüklü modül listesi filtrelenebilir</td></tr>' +
-      '<tr><td><b>Anti-debug (ptrace)</b></td><td>Sürece debugger/instrumentation takılı mı</td><td>Syscall yanıtı değiştirilebilir; kontrol istemcide</td></tr>' +
-      '<tr><td><b>Kod imzası / bütünlük</b></td><td>İkilinin değişip değişmediği</td><td>İstemcide doğrulanırsa doğrulama da atlatılabilir</td></tr>' +
-      '<tr><td><b>Sandbox bütünlüğü</b></td><td>Beklenen kısıtların hâlâ yürürlükte olması</td><td>Jailbreak bu kısıtları zaten gevşetir; ölçüm güvenilmezleşir</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Sonuç hep aynıdır: her sinyal eforu biraz daha artırır, ama hiçbiri "kesin" değildir çünkü hepsi düşmanın kontrol ettiği zeminde ölçülür. Bu, savunmanın sinyalleri atması gerektiği anlamına gelmez — tersine, <strong>çok sinyalin birleşimi</strong> maliyeti ciddi biçimde yükseltir. Ama güvenin <em>kökü</em> başka yerde olmalıdır.</p>'
-  },
   deepDive: {
-    heading: 'Derinlemesine: istemci-tarafı güven ve attestation',
-    html: '<p class="lead">Jailbreak/root tespitini doğru konumlandırmak için OWASP\'ın mobil güvenlik standardı MASVS, bu tür kontrolleri ayrı bir kategoride — <strong>MASVS-RESILIENCE</strong> — toplar ve onları net bir dille "ikinci savunma hattı" olarak tanımlar. Buradaki ayrım, bu modülün tüm mesajını taşır: dayanıklılık (resilience) kontrolleri, güvenlik kontrollerinin <em>yerine</em> geçmez; eforu artırır. Bu bölüm o çerçeveye ve istemci-tarafı güvenin neden sunucu-tarafı doğrulama ile desteklenmesi gerektiğine dayanır.</p>' +
+    heading: 'Derinlemesine: tespit sinyalleri, kedi-fare ve attestation',
+    html: `<p class="lead">Jailbreak/root tespitini doğru konumlandırmak için OWASP'ın mobil güvenlik standardı MASVS, bu tür kontrolleri ayrı bir kategoride — <strong>MASVS-RESILIENCE</strong> — toplar ve onları net bir dille "ikinci savunma hattı" olarak tanımlar. Buradaki ayrım bu modülün tüm mesajını taşır: dayanıklılık (resilience) kontrolleri, güvenlik kontrollerinin <em>yerine</em> geçmez; eforu artırır. Bu bölüm önce <strong>uygulamaların bunu neden umursadığını</strong>, sonra her sinyal sınıfını tek tek — ne ölçtüğünü ve neden kırılgan olduğunu — açar; ardından en temel dersi (yerel tespit, cihazı ele geçirmiş saldırgana karşı neden kaybeder) ve gerçek cevabı (donanım destekli attestation) kurar. Somut istismar, araç ya da atlatma kodu yoktur.</p>
 
-      '<h3>1. Tehdit modeli: cihaza tam erişimi olan saldırgan</h3>' +
-      '<p>MASVS-RESILIENCE kontrollerinin varsaydığı tehdit modeli diğer kategorilerden farklıdır: burada saldırgan, uzaktaki bir yabancı değil, <strong>cihazın kendisine ve uygulamaya tam erişimi olan</strong> ve tersine mühendislik araçlarını kullanabilen biridir. Yani savunmanın koştuğu zemin, düşmanın kontrolündedir. Bu varsayım kabul edildiğinde, "tespit atlatılamaz" iddiası baştan anlamsızlaşır — soru eforun ne kadar yükseltildiğidir.</p>' +
-      '<div class="manpage src-docs"><div class="ref">OWASP MASVS · MASVS-RESILIENCE</div><p class="orig">The controls in this category are a second line of defense.</p><p>MASVS, dayanıklılık kontrollerini açıkça <em>ikinci bir savunma hattı</em> (second line of defense) olarak konumlar. Yani jailbreak/root tespiti, kimlik doğrulama veya şifreleme gibi birincil kontrollerin yerini tutmaz; onların üstüne oturan, saldırıyı pahalılaştıran bir katmandır. Birincil güvenlik başka kategorilerde (MASVS-AUTH, MASVS-CRYPTO, MASVS-NETWORK) kurulur.</p></div>' +
+<h3>1. Uygulamalar neden umursar: güven garantisi çöktüğünde</h3>
+<p>Bir uygulama "cihaz root'lu/jailbreak'li mi?" diye sorduğunda aslında şunu sorar: <em>işletim sisteminin bana verdiği güvenceler hâlâ geçerli mi?</em> Normal bir cihazda OS birkaç şeyi garanti eder: uygulamam bir <strong>sandbox</strong> içindedir, kimse belleğime rahatça giremez; yalnızca imzalı kod çalışır; sakladığım anahtarlar Keystore/Keychain içinde korunur; sistem dosyaları salt-okunurdur. Jailbreak/root bu garantilerin hepsini zayıflatır: root bir süreç başka süreçlerin belleğini okuyabilir, imza zorlaması gevşer, sandbox sınırları aşılabilir. Yani uygulamanın güven modeli tabandan çöker.</p>
+<p>Bu yüzden belirli sektörler kurcalanmış cihazda çalışmayı reddetmek ister:</p>
+<div class="deflist">
+<div><dt>Bankacılık / ödeme</dt><dd>Hesap devralma, sahte işlem ve ekran/overlay saldırılarına karşı; root'lu bir cihazda uygulamanın belleğindeki oturum jetonu ya da PIN daha kolay sızar.</dd></div>
+<div><dt>DRM / içerik koruması</dt><dd>Yüksek çözünürlüklü video veya satın alınmış içeriğin kopyalanmasını zorlaştırmak; DRM, güvenli bir yürütme ortamı varsayar.</dd></div>
+<div><dt>Anti-fraud / anti-cheat</dt><dd>Bot, otomasyon ve oyun hilesi; kurcalanmış cihaz, istemci mantığını değiştirmenin en kolay zeminidir.</dd></div>
+<div><dt>Kurumsal (MDM / BYOD)</dt><dd>Şirket verisine erişen cihazın uyumlu (compliant) olması; root'lu bir cihaz, kurumsal container'ın izolasyonunu kırabilir.</dd></div>
+</div>
+<p>Dikkat edilmesi gereken nüans: amaç kullanıcıyı "cezalandırmak" değil, <em>bozulmuş bir güven temelinde hassas iş yapmaktan kaçınmaktır</em>. Ama bu meşru kaygı, hemen kırılgan bir mekanizmaya dayanır — çünkü sorunun yanıtı yine aynı güvenilmez cihazdan gelir. Jailbreak/root'un kendi anatomisi: [[offensive-jailbreak]], [[android-rooting]].</p>
 
-      '<h3>2. İstemci-tarafı güven problemi (client-side trust)</h3>' +
-      '<p>Tespitin temel kısıtı mimaridir: kontrol, korumaya çalıştığı ortamın <em>içinde</em> çalışır. Bir fonksiyon "jailbreak var mı?" diye sorduğunda, bu sorunun yanıtını üreten her şey — dosya sistemi, syscall\'lar, hatta fonksiyonun kendi dönüş değeri — saldırganın değiştirebileceği bellekte durur. Dinamik enstrümantasyon (ör. bir hooking framework ile fonksiyon dönüşlerini değiştirmek — bkz. <code>offensive-instrumentation</code>) tam da bunu yapar: kodu değil, kodun gördüğü gerçekliği değiştirir.</p>' +
-      '<div class="deflist">' +
-      '<div><dt>client-side check</dt><dd>Kararın istemcide (cihazda) hesaplandığı kontrol. Hızlı ve çevrimdışı çalışır, ama sonucu saldırganca değiştirilebilir; çünkü hesaplama düşmanın zeminindedir.</dd></div>' +
-      '<div><dt>runtime hooking</dt><dd>Çalışan bir sürecin fonksiyon çağrılarını/dönüşlerini çalışma zamanında araya girip değiştirme (kavramsal). Tespit fonksiyonunun dönüşü <code>true</code>\'ya zorlanırsa, altındaki tüm sinyaller doğru olsa bile karar atlatılır.</dd></div>' +
-      '<div><dt>bar raising</dt><dd>İstemci kontrollerinin asıl değeri: saldırıyı imkânsız değil, <em>pahalı</em> kılmak. Çok sayıda, çeşitli ve obfuscate edilmiş sinyal, otomatik/toplu saldırıların maliyetini yükseltir.</dd></div>' +
-      '</div>' +
+<h3>2. İstemci-tarafı güven problemi: kontrol, düşmanın zemininde koşar</h3>
+<p>Tespitin temel kısıtı mimaridir: kontrol, korumaya çalıştığı ortamın <em>içinde</em> çalışır. Bir fonksiyon "jailbreak var mı?" diye sorduğunda, bu sorunun yanıtını üreten her şey — dosya sistemi, syscall'lar, yüklü modül listesi, hatta fonksiyonun kendi dönüş değeri — saldırganın değiştirebileceği bellekte durur. Dinamik enstrümantasyon (bir hooking framework ile fonksiyon dönüşlerini değiştirmek — [[offensive-instrumentation]]) tam da bunu yapar: kodu değil, kodun gördüğü gerçekliği değiştirir. Bu, tersine mühendislikteki "istemciye asla güvenme" dersiyle birebir aynıdır: istemcide gömülü hiçbir sır ve hiçbir karar, istemciyi elinde tutan saldırgana karşı gizli kalamaz ([[macos-objc-re]]).</p>
+<div class="manpage src-docs"><div class="ref">OWASP MASVS · MASVS-RESILIENCE</div><p class="orig">The controls in this category are a second line of defense.</p><p>MASVS, dayanıklılık kontrollerini açıkça <em>ikinci bir savunma hattı</em> (second line of defense) olarak konumlar. Yani jailbreak/root tespiti, kimlik doğrulama veya şifreleme gibi birincil kontrollerin yerini tutmaz; onların üstüne oturan, saldırıyı pahalılaştıran bir katmandır. Birincil güvenlik başka kategorilerde (MASVS-AUTH, MASVS-CRYPTO, MASVS-NETWORK) kurulur. — AOSP/OWASP belgesinin kavramsal özeti.</p></div>
+<div class="deflist">
+<div><dt>client-side check</dt><dd>Kararın istemcide (cihazda) hesaplandığı kontrol. Hızlı ve çevrimdışı çalışır, ama sonucu saldırganca değiştirilebilir; çünkü hesaplama düşmanın zeminindedir.</dd></div>
+<div><dt>runtime hooking</dt><dd>Çalışan bir sürecin fonksiyon çağrılarını/dönüşlerini çalışma zamanında araya girip değiştirme (kavramsal). Tespit fonksiyonunun dönüşü <code>true</code>\'ya zorlanırsa, altındaki tüm sinyaller doğru olsa bile karar atlatılır.</dd></div>
+<div><dt>bar raising</dt><dd>İstemci kontrollerinin asıl değeri: saldırıyı imkânsız değil, <em>pahalı</em> kılmak. Çok sayıda, çeşitli ve obfuscate edilmiş sinyal, otomatik/toplu saldırıların maliyetini yükseltir.</dd></div>
+</div>
 
-      '<h3>3. Neden sunucu-tarafı ve attestation daha güçlü?</h3>' +
-      '<p>İstemci-tarafı güvenin çözümü, güvenin <em>kökünü</em> saldırganın kontrol etmediği bir yere taşımaktır. İki tamamlayıcı yaklaşım vardır:</p>' +
-      '<div class="deflist">' +
-      '<div><dt>server-side validation</dt><dd>Kritik kararı (ör. bir işlemin geçerliliği) sunucuda, saldırganın değiştiremediği bir ortamda vermek. İstemciden gelen her şeyi güvenilmez kabul etmek — güvenlik mühendisliğinin temel ilkesi.</dd></div>' +
-      '<div><dt>hardware-backed attestation</dt><dd>Cihazın bütünlüğü hakkındaki kanıtı, uygulamanın kendi koduyla değil, platformun donanım destekli güven kökü ile üretmek: Android\'de <strong>Play Integrity / Key Attestation</strong> (TEE/StrongBox imzalı), iOS\'ta <strong>App Attest / DeviceCheck</strong> (Secure Enclave destekli). Burada imzayı saldırganın cihazdaki uygulaması değil, ayrı bir güven alanı üretir; bu yüzden basit bir runtime hook ile taklit edilemez.</dd></div>' +
-      '</div>' +
-      '<p class="prose">Attestation da mutlak değildir (donanım güven kökü de araştırma hedefidir), ama güven kökünü uygulama belleğinden alıp ayrı bir güven alanına taşıdığı için istemci-tarafı tespitten kategorik olarak daha güçlüdür. Bu, <code>macos-sep</code> (Secure Enclave) ve <code>android-attestation</code> (Play Integrity, Key Attestation) modülleriyle doğrudan bağlanır.</p>' +
+<h3>3. Sinyal sınıflarının kataloğu</h3>
+<p>Tespit sinyalleri çeşitlenir ama ortak bir zayıflıkları vardır: hepsi uygulamanın kendi süreci içinde, yani saldırganın tam erişebildiği bir bellekte ölçülür. Aşağıdaki katalog yaygın sinyal sınıflarını bir arada gösterir; sonraki başlıklar her birini ayrı açar. Hepsi <span style="color:var(--bad)">kırmızı</span>: çünkü hepsi aynı — düşmanın kontrol ettiği — zeminde çalışır.</p>
+<div class="bitstrip">
+  <div class="bitcell sec wide"><span class="r">ne arar: bilinen dosya/paket/yol</span><span class="nm">Artefakt kontrolü</span></div>
+  <div class="bitcell sec wide"><span class="r">ne arar: sandbox dışı yazma, fork/exec</span><span class="nm">Davranışsal kontrol</span></div>
+  <div class="bitcell sec wide"><span class="r">ne arar: ptrace/sysctl/fork anomalisi</span><span class="nm">API / syscall anomalisi</span></div>
+  <div class="bitcell sec wide"><span class="r">ne arar: kendi kod/imza bütünlüğü</span><span class="nm">Bütünlük öz-kontrolü</span></div>
+  <div class="bitcell sec wide"><span class="r">ne arar: Frida/substrate port·maps·thread</span><span class="nm">Enstrümantasyon izi</span></div>
+  <div class="bitcell sec wide"><span class="r">sürekli: çalışma anında kendini koru</span><span class="nm">RASP</span></div>
+  <span class="legend">Hepsi istemci-tarafı: aynı süreç belleğinde ölçülür → cihazı ele geçirmiş saldırgan yanıtları sahteleştirebilir. Katmanların toplamı eforu artırır ama hiçbiri "kesin" değildir.</span>
+</div>
 
-      '<h3>4. Savunmanın dersi: katman olarak kullan, duvar sanma</h3>' +
-      '<p>Doğru zihinsel model şudur: jailbreak/root tespiti bir <strong>detective/responsive</strong> kontroldür — ortamı sezip riski azaltır (ör. ek doğrulama ister, hassas özelliği kısar), ama güvenliğin temeli değildir. Onu bir duvar sanmak tehlikelidir, çünkü atlatıldığında geriye hiçbir şey kalmaz. Katman olarak kurmak ise doğrudur: tespiti <em>sunucu-tarafı doğrulama ve attestation</em> ile birlikte kullanan bir uygulama, tek bir bypass ile çökmez.</p>' +
-      '<div class="manpage src-docs"><div class="ref">OWASP MASVS · RESILIENCE · kapsam</div><p class="orig">Resilience against reverse engineering and tampering.</p><p>Kategorinin adı bile amacını verir: tersine mühendislik ve kurcalamaya karşı <em>dayanıklılık</em>. "Önleme" değil, "dayanıklılık" — yani saldırganın işini zorlaştırıp maliyetini artırma. Bu çerçeveyi kabul etmek, tespiti doğru yere koymak demektir: birincil güvenliğin üstüne eklenen, onu güçlendiren ama onun yerini almayan bir katman.</p></div>' +
-      '<p class="prose">Özetle: istemci-tarafı tespit "mümkün mü" sorusuyla değil, "ne kadar pahalı ve neyle destekleniyor" sorusuyla değerlendirilir. Bir sonraki modül (<code>offensive-mobile-app</code>) aynı istemci-tarafı güven problemini ağ katmanında — trafik araya girme ve certificate pinning — inceliyor.</p>'
+<h3>4. Artefakt kontrolleri: iz aramak</h3>
+<p>En yaygın ve en kaba sinyal: jailbreak/root araçlarının cihazda bıraktığı <strong>bilinen artefaktları</strong> yoklamak. Temiz bir cihazda bu izler yoktur; kurcalanmışta tipik olarak vardır. Örnek kategoriler (kavramsal): bilinen dosya/dizin yolları (bir kabuk ikilisi, paket yöneticisi izleri), yüklü paket/uygulama kimlikleri, iOS'ta tanınan bazı bundle ID\'ler, Android\'de <code>su</code> ikilisinin <code>PATH</code>\'te aranması, ya da belirli şema/protokol handler\'larının varlığı.</p>
+<p>Neden kırılgan: artefaktın <em>adı ve yeri saldırganca bilinir</em>. Bu bir "varlık kanıtı" değil, bir <em>varsayımdır</em>: "bu dosya varsa muhtemelen jailbreak var". Saldırgan dosyayı yeniden adlandırabilir, gizleyebilir ya da dosya-varlığı sorgusunun kendisine "yok" yanıtı verdirebilir. Dahası bu bir yarıştır: uygulama yeni bir yol listesine bakar, araç o yolu gizler — bitmez. Artefakt listeleri bu yüzden hızla eskir.</p>
+<div class="manpage src-docs"><div class="ref">OWASP MASTG · anti-tampering / root &amp; jailbreak tespiti (kavramsal özet)</div><p>MASTG, root/jailbreak tespitinin tipik olarak bilinen dosya yollarını, paketleri ve sistem özelliklerini (property) yoklamaya dayandığını; ama bu kontrollerin, cihaz üzerinde ayrıcalıklı bir saldırgan tarafından gizlenebildiğini ve tek bir sinyalin güvenilir olmadığını vurgular. Test rehberi, bu yüzden çok-sinyalli ve obfuscate edilmiş yaklaşımları ve istemci kararının sunucuyla desteklenmesini önerir. — Rehberin kavramsal Türkçe özeti; birebir alıntı değildir.</p></div>
+
+<h3>5. Davranışsal kontroller ve syscall anomalileri</h3>
+<p>Artefakt aramak statiktir; bir adım ötesi, ortamın <strong>davranışını</strong> ölçmektir: "normalde yapamamam gereken bir şeyi yapabiliyor muyum?" Örnekler (kavramsal):</p>
+<div class="deflist">
+<div><dt>Sandbox dışına yazma</dt><dd>Normalde salt-okunur ya da erişilemez olması gereken bir sistem yoluna yazabiliyorsam, sandbox gevşemiş demektir. Doğrudan "jailbreak" demez; ortamın bir yan etkisini ölçer.</dd></div>
+<div><dt>Beklenmeyen fork/exec yeteneği</dt><dd>iOS\'ta bir uygulamanın alt süreç oluşturması (<code>fork</code>/<code>exec</code>) normalde kısıtlıdır; bunun aniden mümkün olması ortamın değiştiğine işarettir.</dd></div>
+<div><dt>Açık/dinlenen portlar</dt><dd>Bir enstrümantasyon ajanının açtığı bir dinleme portu ya da soket, sürecin kurcalandığına dolaylı bir işaret olabilir.</dd></div>
+<div><dt>ptrace / sysctl davranışı</dt><dd>Sürece bir debugger\'ın takılı olup olmadığını anlamak için süreç durum bilgisi sorgulanabilir (bir sonraki başlık).</dd></div>
+</div>
+<p>Neden kırılgan: davranışsal sinyaller ortamın <em>dolaylı yan etkilerini</em> ölçer, doğrudan kanıt değildir — ve her ölçüm yine syscall/API çağrılarıyla yapılır; o çağrıların yanıtı da aynı düşman zeminde üretilir. Bir fork() denemesinin sonucu ya da bir yolun yazılabilirliği, araya giren bir katmanca sahteleştirilebilir. Davranışsal kontroller artefakt kontrollerinden <em>daha zor atlatılır</em> ama kategorik olarak aynı sınırın içindedir.</p>
+
+<h3>6. Bütünlük öz-kontrolü ve anti-debug</h3>
+<p>Daha derin bir savunma refleksi: uygulama kendi <strong>bütünlüğünü</strong> sorgular. "Benim kodum/imzam değiştirildi mi? Bana bir debugger ya da enstrümantasyon takıldı mı?" Kavramsal örnekler:</p>
+<div class="deflist">
+<div><dt>Kod/imza öz-doğrulaması</dt><dd>Uygulama kendi ikilisinin ya da kritik bölümlerinin bir özetini (hash) hesaplayıp beklenen değerle karşılaştırır: kod yamalanmışsa uyuşmaz.</dd></div>
+<div><dt>Anti-debug (ptrace self-attach)</dt><dd>Klasik bir refleks: süreç kendi kendine bir debugger gibi bağlanmaya çalışır; başarılı olursa başka bir debugger takılı değildir, başarısız olursa biri zaten oradadır. Benzer şekilde "ben izleniyor muyum?" durum bitleri sorgulanır.</dd></div>
+<div><dt>Zaman/akış tutarlılığı</dt><dd>Bir fonksiyonun beklenenden çok uzun sürmesi (araya giren bir hook\'un maliyeti) bir ipucu olarak kullanılabilir.</dd></div>
+</div>
+<p>Neden kırılgan: burada can alıcı bir mantık hatası vardır — <em>bütünlüğü, bütünlüğü bozulmuş olabilecek kodun kendisi doğrular</em>. Öz-kontrolün verdiği kararın kendisi istemci belleğindedir; saldırgan karşılaştırmayı her zaman "eşleşti" döndürecek, ya da anti-debug kontrolünü "temiz" döndürecek şekilde yönlendirebilir. "Doğrulamayı istemcide yaparsan, doğrulamayı da atlatabilirler" ilkesi tam buradadır. Bu reflekslerin nasıl çalıştığı (ve meşru güvenlik testi bağlamı): [[offensive-instrumentation]].</p>
+<div class="manpage src-book"><div class="ref">Mobil uygulama güvenliği literatürü · anti-tampering refleksleri — paraphrase</div><p>Kamuya açık mobil güvenlik kaynakları, kod bütünlüğü öz-kontrolü ve anti-debug gibi reflekslerin saldırıyı <em>zorlaştırdığını</em> ama cihaz üzerinde ayrıcalıklı ve araçlı bir saldırgana karşı nihai bir engel olmadığını; çünkü kontrolün kendisinin saldırganın değiştirebildiği bellekte koştuğunu belirtir. Önerilen yaklaşım, bu kontrolleri obfuscation ve çokluk ile güçlendirip asıl güveni cihaz dışına taşımaktır. — Literatürün kavramsal özeti; birebir alıntı değildir.</p></div>
+
+<h3>7. Enstrümantasyon tespiti ve RASP</h3>
+<p>Özel ve önemli bir alt-sınıf: uygulamanın, <strong>dinamik enstrümantasyon araçlarının</strong> (ör. bir hooking/DBI framework\'ü) varlığını sezmeye çalışması. Kavramsal işaretler: sürecin bellek haritasında (<code>maps</code>) beklenmeyen kütüphaneler, enstrümantasyon ajanının tipik olarak açtığı bir dinleme portu, tanıdık thread adları ya da bellekte beliren karakteristik imzalar.</p>
+<p>Bu reflekslerin sistematik ve sürekli hâli <strong>RASP</strong>\'tır (Runtime Application Self-Protection): uygulamanın içine gömülen, çalışma boyunca ortamı ve kendi bütünlüğünü <em>sürekli</em> izleyip tehdit sezince tepki veren (işlemi kesme, oturumu düşürme, sunucuya sinyal gönderme) bir katman. RASP, tek seferlik bir açılış kontrolünden daha güçlüdür çünkü saldırganın "açılışta temiz görün, sonra enjekte et" oyununu zorlaştırır.</p>
+<p>Neden hâlâ kırılgan: RASP da uygulamanın kendi sürecinde çalışır. Enstrümantasyon tespiti ile enstrümantasyonun kendisi <em>aynı bellekte</em> yarışır; cihaza hâkim bir saldırgan RASP\'ın gözlemlerini de hedef alabilir (maps\'i filtreleyerek, port imzasını değiştirerek, RASP kancalarını devre dışı bırakarak). Yani RASP, maliyeti ciddi biçimde yükselten en gelişmiş istemci katmanıdır — ama sınırı değiştirmez, yalnızca çıtayı yükseltir.</p>
+
+<h3>8. Kedi-fare: neden yerel tespit yerelde kaybeder</h3>
+<p>İşte modülün kalbi. Yukarıdaki altı sinyal sınıfının hepsi — ne kadar yaratıcı olursa olsun — <strong>ortak bir çatıya çarpar</strong>: cihazı root/jailbreak ile ele geçirmiş saldırgan, çekirdeğe ve çalışma zamanına sahiptir. Sahip olduğu şey, tespitin dayandığı her şeydir:</p>
+<div class="deflist">
+<div><dt>Dosyaları gizleyebilir</dt><dd>Artefakt sorgularına "yok" dedirtir; aranan yolu/paketi görünmez kılar.</dd></div>
+<div><dt>Yanıtları sahteleştirebilir</dt><dd>Syscall/API dönüşlerini (yazılabilirlik, ptrace durumu, maps içeriği) araya girip değiştirir.</dd></div>
+<div><dt>Tespit fonksiyonunu hook\'layabilir</dt><dd>Kararın kendisini — <code>ortamGuvenilir()</code> → <code>true</code> — çalışma anında zorlar; altındaki tüm sinyaller doğru olsa bile.</dd></div>
+<div><dt>Kontrolü yamalayabilir</dt><dd>Kontrol kodunu bellekte baştan devre dışı bırakır.</dd></div>
+</div>
+<p>Bu bir <strong>kedi-fare yarışıdır</strong> (cat-and-mouse): tespit yeni bir sinyal ekler, gizleme onu yakalar; gizleme güçlenir, tespit yeni bir yol dener. Android tarafında bunun ders kitabı örneği Magisk\'in <strong>DenyList / Zygisk</strong> katmanıdır: systemless root, seçili uygulamalardan root izlerini (property, <code>su</code> ikilisi, mount listesi) gizlemeye çalışır; tespit tarafı da bu gizlemeyi yakalamaya. Bu döngünün <em>yerelde kalıcı bir galibi yoktur</em> — çünkü nihai ayrıcalık saldırgandadır. Önemli olan ders: bu, bir obfuscation yarışıdır; obfuscation maliyeti yükseltir ama matematiksel bir garanti vermez. Aynı "istemciye güvenme" dersi tersine mühendislikte de geçerlidir ([[macos-objc-re]], [[offensive-instrumentation]]). Root tarafındaki yarışın ayrıntısı: [[android-rooting]].</p>
+<p>Bu yüzden doğru cümle şudur: <strong>yerel tespit, cihazı ele geçirmiş bir saldırgana karşı yerelde kazanılamaz.</strong> Bu bir mühendislik kusuru değil, bir mimari gerçektir — ve tam da bu yüzden gerçek cevap başka yerdedir.</p>
+
+<h3>9. Gerçek cevap: donanım destekli attestation</h3>
+<p>İstemci-tarafı güvenin çözümü, güvenin <em>kökünü</em> saldırganın kontrol etmediği bir yere taşımaktır. İki tamamlayıcı yaklaşım vardır ve ikisi birlikte çalışır:</p>
+<div class="deflist">
+<div><dt>server-side validation</dt><dd>Kritik kararı (bir işlemin geçerliliği, bir yetkinin verilmesi) sunucuda, saldırganın değiştiremediği bir ortamda vermek. İstemciden gelen her şeyi güvenilmez kabul etmek — güvenlik mühendisliğinin temel ilkesi.</dd></div>
+<div><dt>hardware-backed attestation</dt><dd>Cihazın bütünlüğü hakkındaki kanıtı, uygulamanın kendi koduyla değil, platformun donanım destekli güven kökü ile üretmek. Kritik fark: imzayı atan anahtar, uygulamanın erişemediği <strong>ayrı bir güven alanında</strong> (TEE / Secure Enclave) yaşar — cihazı root\'lamış saldırgan bile bu anahtarı çıkaramaz, dolayısıyla kanıtı taklit edemez.</dd></div>
+</div>
+<p>Platform karşılıkları: Android\'de <strong>Play Integrity API</strong> ve <strong>Key Attestation</strong> (cihaz durumu TEE/StrongBox\'ta imzalanır); iOS\'ta <strong>App Attest / DeviceCheck</strong> (Secure Enclave destekli). Hepsi aynı ilkeyi paylaşır: <em>sorguyu, yazılımın asla yalan söyleyemeyeceği bir yere — donanım köküne — taşı.</em> Attestation neden yerel tespitten kategorik olarak güçlü? Çünkü yerel tespitin tüm sinyalleri saldırganın belleğindeyken, attestation\'ın imzası ve içine gömülen cihaz durumu (bootloader kilidi, verified boot durumu) güvenli dünyada üretilir; basit bir runtime hook ile sahteleştirilemez. Bootloader kilidini açmak zorunlu olduğundan, custom bir çekirdek kaçınılmaz olarak attestation\'da "kilit açık / doğrulanmamış" olarak görünür.</p>
+<div class="manpage src-docs"><div class="ref">Android — Play Integrity / Key Attestation &amp; Apple — App Attest / DeviceCheck (kavramsal özet)</div><p>Vendor belgeleri, cihaz/uygulama bütünlüğü kararının donanım köküne bağlı bir imzayla üretildiğini ve bu kararın <em>mutlaka sunucuda</em> doğrulanması gerektiğini vurgular: Android\'de imzalı bir integrity token / X.509 attestation zinciri Google köküne kadar doğrulanır, iOS\'ta assertion\'lar Apple sunucusu üzerinden sınanır. Her iki modelde de güven kökü, cihazdaki uygulama belleğinde değil ayrı güven alanındadır. — Belgelerin kavramsal Türkçe özeti.</p></div>
+<p>Çerçevenin tamamı: Android tarafı — Verified Boot, dm-verity, KeyMint attestation uzantısı ve sunucu-taraflı doğrulama akışı — ayrı bir modüldedir: [[android-attestation]]. Güven kökünü taşıyan donanım: [[android-trustzone]] (TEE/StrongBox), [[macos-sep]] (Secure Enclave).</p>
+
+<h3>10. Sınırlar, gizlilik ve savunma rehberi</h3>
+<p>Attestation da mutlak değildir; onu bir "duvar" sanmak, yerel tespiti duvar sanmanın daha incelikli bir versiyonu olur. Sınırlar:</p>
+<div class="deflist">
+<div><dt>Donanım kökü de bir hedeftir</dt><dd>Güven, TEE/StrongBox/Secure Enclave\'in gerçekten kırılamaz olmasına ve attestation <strong>özel anahtarlarının</strong> güvenli dünyadan hiç çıkmamasına dayanır. Bir TEE zafiyeti ya da sızdırılmış bir batch anahtarı sahte ama "geçerli" kanıt üretebilir — bu yüzden iptal listeleri (CRL) ve anahtar rotasyonu kritiktir. Model en zayıf halkası kadar sağlamdır.</dd></div>
+<div><dt>Gizlilik ve kalıcı kimlik</dt><dd>Attestation güçlü bir izleme aracı olabilir; cihaz kimliği (seri/IMEI) attestation\'ı bu yüzden normal uygulamalara kapalıdır ve ayrıcalıklı bağlamlara sınırlanır. Güvenlik ile gizlilik arasında gerçek bir denge vardır.</dd></div>
+<div><dt>Kapsayıcılık / ekosistem</dt><dd>Sağlam ama custom ROM yüklü, sertifikasız ya da eski cihazlar bu kontrollerden geçemez. "Güvenli" sinyalini zorunlu kılmak, meşru kullanıcıları (ör. kendi cihazını kontrol etmek isteyenleri) dışlayabilir — ekosistem tartışmasının kalbi budur.</dd></div>
+</div>
+<p>Doğru zihinsel model ve pratik rehber — <strong>defense in depth</strong>:</p>
+<div class="deflist">
+<div><dt>Yerel tespiti çıtayı yükselten katman olarak kullan</dt><dd>Çok sayıda, çeşitli ve obfuscate edilmiş sinyal + RASP, otomatik/toplu saldırıyı pahalılaştırır. Değerli; ama tek başına güven temeli değil.</dd></div>
+<div><dt>Asıl kararı attestation + sunucuya devret</dt><dd>Kritik işlemleri donanım destekli attestation ve sunucu-taraflı mantıkla kapıla; istemciden gelen "ben temizim" iddiasını asla tek başına kabul etme.</dd></div>
+<div><dt>İstemciye sır koyma</dt><dd>Anahtar, iş kuralı ya da "geçti/kaldı" kararı istemcide gömülüyse, istemciyi elinde tutan onu çıkarır. Sırlar sunucuda ya da güvenli donanımda durur.</dd></div>
+<div><dt>Tespiti "önleme" değil "dayanıklılık" olarak gör</dt><dd>MASVS-RESILIENCE\'ın adı bile bunu söyler: amaç engellemek değil, saldırganın işini zorlaştırıp maliyetini artırmaktır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">OWASP MASVS · RESILIENCE · kapsam</div><p class="orig">Resilience against reverse engineering and tampering.</p><p>Kategorinin adı amacını verir: tersine mühendislik ve kurcalamaya karşı <em>dayanıklılık</em> — "önleme" değil. Bu çerçeveyi kabul etmek, tespiti doğru yere koymak demektir: birincil güvenliğin üstüne eklenen, onu güçlendiren ama yerini almayan bir katman. — OWASP belgesinin kavramsal özeti.</p></div>
+<p class="prose">Özetle: istemci-tarafı tespit "mümkün mü" sorusuyla değil, "ne kadar pahalı ve neyle destekleniyor" sorusuyla değerlendirilir. Yerel tespit, cihazı ele geçirmiş saldırgana karşı yerelde kaybeder; kazanan hamle, güveni cihazdan alıp donanım köküne ve sunucuya taşımaktır. Aynı istemci-tarafı güven problemi ağ katmanında — trafik araya girme ve certificate pinning — bir sonraki modülde incelenir: [[offensive-mobile-app]].</p>
+
+<p class="note"><em>Belirsizlik:</em> Belirli bir uygulamanın tam olarak hangi sinyal sınıflarını birleştirdiği, RASP/attestation ürünlerinin iç mekaniği ve Magisk DenyList/Zygisk gibi gizleme katmanlarının o anki etkinliği sürüme, cihaz nesline ve zamana göre değişir; buradaki anlatım kavramsaldır ve belirli bir aracın güncel durumunu iddia etmez. Vendor API\'lerinin (Play Integrity, App Attest) tam karar şeması da zamanla güncellenir.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: "güvenli cihaz mıyım?" sorusunun yolculuğu',
+    html: `<p class="prose">Tespitin tüm mantığını tek bir soruyla özetleyebiliriz: uygulama "güvenli bir cihazda mıyım?" diye sorar. Aşağıdaki zincir o sorunun izlediği yolu gösterir — yerel kontrollerde başlar, saldırganın bu kontrolleri neden yendiğini geçer ve sorunun doğru yere (donanım kökü + sunucu) nasıl taşındığında yanıtın güvenilir hâle geldiğini anlatır. İki "sınır" satırına dikkat et: dersin tamamı o iki sınırdadır.</p>
+<ol class="chain">
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Uygulama sorar: "güvenli cihaz mı?"</span><span class="where">istemci · uygulama süreci</span><p>Banka/DRM/anti-fraud mantığı, hassas bir işlemden önce ortamın güvenilir olup olmadığını bilmek ister. Meşru bir kaygı — ama yanıtı yine aynı güvenilmez cihazdan arar.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Yerel kontroller koşar</span><span class="where">aynı süreç, aynı bellek</span><p>Artefakt, davranış, syscall anomalisi, bütünlük öz-kontrolü, enstrümantasyon izi ve RASP sinyalleri toplanır. Her biri eforu biraz daha artırır; sinyaller bir karara birleşir.</p></div></li>
+<li class="boundary"><div>istemci sınırı · tüm sinyaller düşmanın kontrol ettiği zeminde ölçüldü</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">On-device saldırgan yanıtları değiştirir</span><span class="where">root/jailbreak → kernel + runtime hakimiyeti</span><p>Dosya gizlenir, syscall yanıtı sahteleştirilir, tespit fonksiyonunun dönüşü hook\'lanır, kontrol kodu yamalanır (kavramsal — [[offensive-instrumentation]]). Kod değişmeden, kodun gördüğü gerçeklik değişir.</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Kedi-fare: gizleme ↔ tespit</span><span class="where">yerel obfuscation yarışı</span><p>Tespit yeni sinyal ekler, gizleme (ör. Magisk DenyList/Zygisk) onu yakalar; döngü sürer. Yerelde kalıcı galip yoktur, çünkü nihai ayrıcalık saldırgandadır ([[android-rooting]]).</p></div></li>
+<li class="boundary"><div>çözüm · güven kökünü cihazdan al → donanım + sunucu</div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Donanım destekli attestation</span><span class="where">TEE / StrongBox / Secure Enclave</span><p>Cihaz durumu (kilit, verified boot) güvenli dünyada, saldırganın çıkaramadığı bir anahtarla imzalanır. On-device saldırgan bu imzayı üretemez: [[android-attestation]], [[android-trustzone]], [[macos-sep]].</p></div></li>
+<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Sunucu kararı verir</span><span class="where">saldırganın erişemediği taraf</span><p>Kritik karar istemcide değil sunucuda; imzalı token / sertifika zinciri doğrulanır ve iş kuralı orada uygulanır. Gerçek güven burada kurulur — tespit yalnızca onu destekleyen bir katmandır.</p></div></li>
+</ol>
+<p class="prose" style="margin-top:14px">İki sınır satırı dersin özetidir: <em>birinci sınırda</em> tüm yerel sinyaller düşmanın zeminindeydi, bu yüzden sahteleştirilebilirdi; <em>ikinci sınırda</em> güven kökü cihazdan alınıp donanıma ve sunucuya taşındı, bu yüzden yalan söylenemez hâle geldi. Jailbreak/root tespiti bu resimde bir duvar değil, çıtayı yükselten bir katmandır: değerli, ama güvenin temeli değil.</p>`
+  },
+  tryIt: {
+    heading: 'Oku ve analiz et (kavramsal · analiz · çalıştırılacak bypass yok)',
+    items: [
+      { h3: '1. Sinyal envanteri çıkar (düşünce deneyi)', p: 'Bu modülde hiçbir tespit atlatılmaz. Bunun yerine, hayali bir banka uygulaması için bir "sinyal envanteri" yaz: altı sinyal sınıfının (artefakt, davranışsal, syscall anomalisi, bütünlük öz-kontrolü, enstrümantasyon izi, RASP) her birine bu uygulamanın bakabileceği 1-2 somut-kavramsal örnek düşür. Amaç, tespitin tek bir numara değil bir sinyal demeti olduğunu görmek.' },
+      { h3: '2. Her sinyalin neden yerelde atlatılabildiğini gerekçelendir (analiz)', p: 'Envanterindeki her maddenin karşısına, "cihazı ele geçirmiş bir saldırgan bunu neden sahteleştirebilir?" sorusunun yanıtını yaz — ama yöntem değil, yalnızca mimari gerekçe (ör. "çünkü bu yanıt aynı süreç belleğinde üretiliyor"). Bütün satırların aynı kök nedene indiğini fark et: client-side trust. Bu, [[offensive-instrumentation]] dersinin tespit tarafındaki yansımasıdır.' },
+      { h3: '3. Yerel kararı attestation verdiktiyle karşılaştır (analiz)', p: 'Aynı uygulama için iki kararı yan yana koy: (a) yerel <code>ortamGuvenilir()</code> çıktısı ve (b) sunucuda doğrulanan bir attestation verdikti (ör. cihaz durumu "kilitli + doğrulanmış" mı). Hangisi saldırgan tarafından sahteleştirilebilir, hangisi değil? Farkın nereden geldiğini tek cümleyle yaz: güven kökünün yeri. Ayrıntı: [[android-attestation]].' },
+      { h3: '4. Her sinyal sınıfını donanım-destekli karşılığıyla eşle (düşünce deneyi)', p: '"Artefakt kontrolü → verified boot durumu", "bütünlük öz-kontrolü → key attestation" gibi, her istemci-tarafı sinyal sınıfını onu <em>gerçekten</em> çözen donanım/sunucu mekanizmasıyla eşleştir. Hangi yerel sinyalin tam bir donanım karşılığı var, hangisinin yok? Bu eşleme, "tespiti at" demez; "tespiti neyle destekle" sorusunu yanıtlar.' },
+      { h3: '5. Kedi-fareyi tarihsel oku (analiz · kavramsal)', p: 'SafetyNet\'in zayıf (yazılım-seviyesi) sinyallerinin bir dönem nasıl atlatılabildiğini, sonra Google\'ın neden donanım destekli Play Integrity\'ye geçtiğini kamuya açık kaynaklardan oku ve bu modülün "yerel tespit yerelde kaybeder" tezine oturt. Burada hiçbir atlatma yöntemi aranmaz; yalnızca yarışın yönü — yazılımdan donanıma — analiz edilir. Bağlam: [[android-rooting]], [[android-attestation]].' }
+    ]
   },
   quiz: {
     questions: [
       { q: 'Jailbreak/root tespiti neden kaçınılmaz olarak atlatılabilir?', opts: ['Kod her zaman hatalıdır', 'Tespit, saldırganın kontrol ettiği ortamın içinde çalışır', 'Şifreleme zayıftır'], answer: 'Tespit, saldırganın kontrol ettiği ortamın içinde çalışır',
         ok: 'Doğru. İstemci-tarafı (client-side) kontrol, korumaya çalıştığı cihazda koşar; saldırgan dosya yanıtlarını, syscall sonuçlarını, hatta fonksiyon dönüşlerini değiştirebilir. Kod değişmese bile gördüğü gerçeklik değişir.', no: 'İpucu: tespit kodu nerede, kimin kontrol ettiği bellekte çalışıyor?' },
+      { q: 'Bir uygulamanın "kendi kod bütünlüğünü istemcide doğrulaması" neden sınırlı bir savunmadır?', opts: ['Hash hesaplamak yavaştır', 'Bütünlüğü, bütünlüğü bozulmuş olabilecek kodun kendisi doğrular; kararın kendisi de saldırganın belleğindedir', 'İmzalar her zaman geçersizdir'], answer: 'Bütünlüğü, bütünlüğü bozulmuş olabilecek kodun kendisi doğrular; kararın kendisi de saldırganın belleğindedir',
+        ok: 'Doğru. Öz-doğrulamanın "eşleşti/eşleşmedi" kararı istemcide hesaplanır; saldırgan bu kararı her zaman "eşleşti" döndürecek şekilde yönlendirebilir. Doğrulamayı istemcide yaparsan doğrulamayı da atlatabilirler.', no: 'İpucu: kontrolün sonucunu kim, nerede hesaplıyor?' },
       { q: 'OWASP MASVS, jailbreak/root tespiti gibi dayanıklılık kontrollerini nasıl konumlar?', opts: ['Birincil güvenlik kontrolü', 'İkinci savunma hattı (eforu artıran katman)', 'Gereksiz ve zararlı'], answer: 'İkinci savunma hattı (eforu artıran katman)',
         ok: 'Doğru. MASVS-RESILIENCE kontrolleri "second line of defense"tir: kimlik doğrulama/şifreleme gibi birincil kontrollerin yerini tutmaz, onları destekleyip saldırının maliyetini artırır.', no: 'İpucu: tespit, şifreleme ve kimlik doğrulamanın yerine mi geçer, üstüne mi eklenir?' },
-      { q: 'İstemci-tarafı tespitin eksiğini kapatan en sağlam yaklaşım hangisidir?', opts: ['Daha fazla dosya kontrolü', 'Donanım destekli attestation + sunucu-tarafı doğrulama', 'Kodu gizlemek (obfuscation)'], answer: 'Donanım destekli attestation + sunucu-tarafı doğrulama',
-        ok: 'Doğru. Güvenin kökünü uygulama belleğinden alıp ayrı bir güven alanına (Secure Enclave/TEE ile App Attest, Play Integrity) ve sunucuya taşımak, basit bir runtime hook ile taklit edilemez; bu yüzden kategorik olarak daha güçlüdür.', no: 'İpucu: güven kökünü saldırganın değiştiremediği bir yere taşımak için ne gerekir?' }
+      { q: 'Donanım destekli attestation, yerel tespitten neden kategorik olarak güçlüdür?', opts: ['Daha fazla dosya kontrolü yaptığı için', 'Cihaz durumunu imzalayan anahtar, saldırganın çıkaramadığı ayrı bir güven alanında (TEE/SEP) yaşar; karar sunucuda doğrulanır', 'Kodu daha iyi gizlediği (obfuscate) için'], answer: 'Cihaz durumunu imzalayan anahtar, saldırganın çıkaramadığı ayrı bir güven alanında (TEE/SEP) yaşar; karar sunucuda doğrulanır',
+        ok: 'Doğru. Güven kökü uygulama belleğinden alınıp ayrı bir güven alanına (Secure Enclave/TEE ile App Attest, Play Integrity/Key Attestation) ve sunucuya taşınır; basit bir runtime hook ile taklit edilemez.', no: 'İpucu: güven kökünü saldırganın değiştiremediği bir yere taşımak için ne gerekir, ve karar nerede verilmeli?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Ofansif Modül 15', title: 'Mobil uygulama katmanı: trafik ve pinning', desc: 'Aynı istemci-tarafı güven problemi ağ katmanında: TLS araya girme, certificate pinning ve neden sunucu güveni esastır.', href: 'offensive-mobile-app.html' },
   sources: [
     { href: 'https://mas.owasp.org/MASVS/11-MASVS-RESILIENCE/', text: 'OWASP MASVS — RESILIENCE', note: 'dayanıklılık kontrolleri = ikinci savunma hattı' },
-    { href: 'https://mas.owasp.org/MASTG/', text: 'OWASP MASTG', note: 'root/jailbreak tespiti ve bypass dirençliliği test rehberi' },
-    { href: 'https://developer.apple.com/documentation/devicecheck', text: 'Apple — DeviceCheck / App Attest', note: 'Secure Enclave destekli cihaz bütünlüğü' },
-    { href: 'https://developer.android.com/google/play/integrity', text: 'Android — Play Integrity API', note: 'donanım destekli cihaz/uygulama attestation' }
+    { href: 'https://mas.owasp.org/MASTG/', text: 'OWASP MASTG', note: 'root/jailbreak tespiti ve anti-tampering dirençliliği (birincil)' },
+    { href: 'https://developer.android.com/google/play/integrity', text: 'Android — Play Integrity API', note: 'donanım destekli cihaz/uygulama attestation' },
+    { href: 'https://source.android.com/docs/security/features/keystore/attestation', text: 'AOSP — Key Attestation', note: 'cihaz durumu TEE/StrongBox\'ta imzalı' },
+    { href: 'https://developer.apple.com/documentation/devicecheck', text: 'Apple — DeviceCheck / App Attest', note: 'Secure Enclave destekli cihaz bütünlüğü' }
   ],
   pageTitle: 'Jailbreak / Root Tespiti'
 };

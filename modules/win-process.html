@@ -1,0 +1,300 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Süreç ve thread iç yapısı</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.obj { display: grid; gap: 10px; }
+.obj .card { border: 1.5px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 10px 13px; opacity: .5; transition: opacity .15s, border-color .15s; }
+.obj .card.on { opacity: 1; border-color: var(--track); }
+.obj .card h4 { margin: 0 0 6px; font-size: 13px; font-family: var(--f-mono); color: var(--track); }
+.obj .card .f { font-family: var(--f-mono); font-size: 12px; display: flex; justify-content: space-between; gap: 10px; padding: 2px 0; border-bottom: 1px dashed var(--line); }
+.obj .card .f:last-child { border-bottom: 0; }
+.obj .card .f span { color: var(--muted); }
+/* PS_PROTECTION bit şeridi — vm modülündeki .bitstrip deseni */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* fork+exec vs CreateProcess yan yana karşılaştırma */
+.vs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 16px 0; }
+@media (max-width: 560px) { .vs { grid-template-columns: 1fr; } }
+.vscol { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 12px 13px; min-width: 0; }
+.vscol.unix { border-color: var(--accent); }
+.vscol.win { border-color: var(--track); }
+.vscol h5 { margin: 0 0 8px; font-family: var(--f-mono); font-size: 12px; letter-spacing: .03em; }
+.vscol.unix h5 { color: var(--accent); } .vscol.win h5 { color: var(--track); }
+.vscol ol { margin: 0; padding-left: 18px; display: grid; gap: 6px; }
+.vscol li { font-size: 12.5px; line-height: 1.4; }
+.vscol li code { font-family: var(--f-mono); font-size: 11.5px; }
+.vscol .note { margin: 9px 0 0; font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'windows',
+  crumbs: 'windows › süreç iç yapısı › modül 9',
+  eyebrow: 'Modül 9 · Windows · Süreç ve thread',
+  titleHTML: 'Bir süreç çekirdekte neye benzer? <code>EPROCESS</code>',
+  lede: 'Windows\'ta "süreç" soyutlaması, çekirdekte somut bir nesneler ağıdır: EPROCESS, ETHREAD, ve kullanıcı tarafındaki PEB/TEB. Bu modül CreateProcess\'in kurduğu bu yapıyı, handle tablosunu ve adres uzayını gösterir; Windows\'un "doğrudan süreç yaratma" modelini Unix\'in fork+exec\'inden ayırır ([[linux-fork]], [[linux-exec]]) ve ileride kimlik/enjeksiyon modülleriyle (token, [[win-injection]], [[win-security-model]]) bağlar.',
+  meta: ['~30 dk', 'ön koşul: süreç kavramı, token modülü', 'kaynak: Microsoft Learn + Windows Internals (Russinovich/Allievi); Forshaw', 'derinlik: spec + kitap + Windows deneyi'],
+  intuition: {
+    paras: [
+      'Linux\'ta sürecin özü <code>task_struct</code>\'tır. Windows\'un karşılığı çekirdek belleğindeki <b><code>EPROCESS</code></b> yapısıdır: sürecin kimliği (PID), sahibini taşıyan <b>token işaretçisi</b>, adres uzayını tanımlayan sayfa tablosu kökü, açık nesneleri tutan <b>handle tablosu</b>, ve ona ait thread\'lerin listesi hep buradan asılıdır. EPROCESS\'in içinde, zamanlayıcının gördüğü çekirdek/dispatcher yarısı ayrı bir yapıdır: <b><code>KPROCESS</code></b> (çekirdekçe "Pcb" olarak gömülür).',
+      'Her thread\'in çekirdekte bir <b><code>ETHREAD</code></b>\'i (ve onun içinde zamanlanabilir yarısı <b><code>KTHREAD</code></b>) vardır. Kullanıcı tarafında ise iki yapı süreç/thread başına bellekte durur: <b>PEB</b> (Process Environment Block — yüklü modüller, komut satırı, heap listesi) ve <b>TEB</b> (Thread Environment Block — son hata kodu, TLS, stack sınırları). Bunlar kullanıcı modundan okunabildiği için hem tanı hem de saldırı araçlarının sık uğradığı yerlerdir.'
+    ],
+    ideas: [
+      { b: 'EPROCESS = çekirdek', span: 'Süreç hakkındaki güvenlik ve bellek gerçeği buradadır: token, adres uzayı, handle tablosu. Yalnızca çekirdek modundan erişilir. Scheduler yarısı KPROCESS\'tir.' },
+      { b: 'PEB/TEB = kullanıcı', span: 'Yüklü modül listesi, komut satırı ve TLS gibi kullanıcı-modu bilgisi burada. Debugger ve araçlar sık okur; malware de buradan gizlenir.' },
+      { b: 'fork yok', span: 'Windows süreci kopyalamaz; CreateProcess sıfırdan taze bir EPROCESS + adres uzayı kurup EXE ve ntdll\'i eşler.' }
+    ]
+  },
+  lab: {
+    heading: 'CreateProcess bir süreci nasıl kurar?',
+    intro: 'Bir süreç yaratıldığında çekirdek hangi nesneleri hangi sırayla kurar? Adımları izle; her adımda ilgili yapı vurgulanır.',
+    codeLabel: 'süreç yaratma',
+    cmd: 'CreateProcess("app.exe", ...)',
+    foot: 'Adresler ve değerler kavramsaldır. ← → tuşlarıyla da ilerleyebilirsin.',
+    code: [
+      { t: '<span class="c">// 1) çekirdek nesnesi</span>' },
+      { t: 'EPROCESS ayrılır (PID atanır)' },
+      { t: '<span class="c">// 2) adres uzayı</span>' },
+      { t: 'yeni sayfa tablosu kökü (CR3)' },
+      { t: '<span class="c">// 3) güvenlik bağlamı</span>' },
+      { t: 'token işaretçisi kurulur (ebeveynden)' },
+      { t: '<span class="c">// 4) ilk thread</span>' },
+      { t: 'ETHREAD + kullanıcı stack + TEB' },
+      { t: '<span class="c">// 5) imaj + kullanıcı yapıları</span>' },
+      { t: 'app.exe + ntdll eşlenir, PEB doldurulur' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'EPROCESS ayrılır', focus: 0,
+        text: 'Çekirdek yeni bir <code>EPROCESS</code> nesnesi yaratır ve benzersiz bir PID atar. Henüz ne thread\'i ne de imajı var — iskelet kuruluyor.',
+        term: ['EPROCESS @ 0xffffc80a… ayrıldı', 'PID = 4820'] },
+      { pc: [3,4], title: 'Adres uzayı kurulur', focus: 0,
+        text: 'Sürece ait boş bir sanal adres uzayı (yeni sayfa tablosu kökü) oluşturulur. Çekirdek bölgesi tüm süreçlerde ortak eşlenir; kullanıcı bölgesi bu sürece özeldir.',
+        term: ['yeni CR3 (sayfa tablosu kökü)', 'kullanıcı adres uzayı: boş'] },
+      { pc: [5,6], title: 'Güvenlik bağlamı', focus: 0,
+        text: 'EPROCESS\'in token işaretçisi kurulur — normalde ebeveynin token\'ı miras alınır. Bu, önceki modüllerdeki access token\'dır; her erişim kararı buradan okunur.',
+        term: ['token: ebeveynden miras', 'SID + gruplar + integrity bağlı'] },
+      { pc: [7,8], title: 'İlk thread', focus: 1,
+        text: 'Bir <code>ETHREAD</code> ve ona ait kullanıcı stack\'i ile <b>TEB</b> yaratılır. Thread henüz başlamadan önce başlangıç bağlamı (giriş noktasına işaret eden) hazırlanır.',
+        term: ['ETHREAD @ … oluştu', 'TEB + kullanıcı stack ayrıldı'] },
+      { pc: [9,10], title: 'İmaj ve PEB', focus: 2,
+        text: 'app.exe ve ntdll.dll adres uzayına eşlenir; <b>PEB</b> yüklü modüller, komut satırı ve ortam değişkenleriyle doldurulur. ntdll ilk kullanıcı kodunu çalıştırıp yükleyiciyi (loader) başlatır. Süreç artık canlı.',
+        term: ['app.exe + ntdll eşlendi', 'PEB: modül listesi dolu', 'thread çalışmaya başladı'] }
+    ],
+    render: function (s, el, u) {
+      var cards = [
+        { h: 'EPROCESS (çekirdek)', fields: [['PID', '4820'], ['Token', 'SID + gruplar'], ['Handle tablosu', '→ açık nesneler'], ['Adres uzayı', 'CR3 kökü']] },
+        { h: 'ETHREAD + stack', fields: [['Giriş', 'ntdll!RtlUserThreadStart'], ['Durum', 'hazır → çalışıyor'], ['Kullanıcı stack', 'ayrıldı']] },
+        { h: 'PEB / TEB (kullanıcı)', fields: [['PEB', 'modül listesi, cmdline'], ['TEB', 'TLS, son hata'], ['Ldr', 'yüklü DLL\'ler']] }
+      ];
+      el.innerHTML = '<p class="lab-label">Süreç nesne ağı</p><div class="obj">' +
+        cards.map(function (c, i) {
+          return '<div class="card' + (i === s.focus ? ' on' : '') + '"><h4>' + c.h + '</h4>' +
+            c.fields.map(function (f) { return '<div class="f"><span>' + f[0] + '</span><b>' + f[1] + '</b></div>'; }).join('') + '</div>';
+        }).join('') + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: süreç/thread nesne modeli',
+    html: `<p class="lead">Süreç/thread nesne modeli, Windows güvenliğinin fiziksel temelidir: token nereye asılı, handle neye çözülüyor, bir süreç başka bir kimliğe nasıl bürünüyor, sistem hangi süreçleri admin\'den bile koruyor — hepsi bu yapılarda. Bu bölüm o katmanı Microsoft Learn ve <em>Windows Internals</em> seviyesinde açar. İç çekirdek fonksiyon/alan adları (<code>Psp…</code>, <code>Ldrp…</code> gibi) belgelenmemiştir ve Windows sürümüne göre değişebilir; aşağıda bunlar kitaba dayanarak, kavramsal olarak verilmiştir. Açıklamalar Türkçe özetlenmiştir; <code>EPROCESS</code>, <code>handle</code>, <code>loader</code> gibi terimler İngilizce bırakılmıştır.</p>
+
+<h3>1. EPROCESS ve KPROCESS: executive ve kernel yarısı</h3>
+<p>Bir süreç çekirdekte tek bir yapı değil, iç içe iki yapıdır. Dıştaki <strong>EPROCESS</strong> (executive process block) sürecin yönetimsel/güvenlik gerçeğini tutar; başında gömülü duran <strong>KPROCESS</strong> (kernel process block, EPROCESS içinde <code>Pcb</code> alanı) ise yalnızca zamanlayıcının ve düşük seviye çekirdeğin ihtiyaç duyduğu alanları taşır. Bu ayrım bilinçlidir: scheduler, güvenlik ayrıntılarını bilmeden KPROCESS üzerinden iş görür.</p>
+<div class="deflist">
+<div><dt>UniqueProcessId</dt><dd>Süreç kimliği (PID). Çekirdekte bir handle değil, PspCidTable adlı genel tablodan verilen bir sayıdır.</dd></div>
+<div><dt>Token</dt><dd>Sürecin primary access token\'ına işaretçi. Önceki modüllerdeki tüm erişim kararları buradan okunur. Bir süreci "yetkisini al/ver" demek, bu işaretçinin gösterdiği token\'ı değiştirmektir ([[win-security-model]]).</dd></div>
+<div><dt>ObjectTable</dt><dd>Handle tablosu (<code>HANDLE_TABLE</code>). Sürecin açtığı her nesne (dosya, anahtar, başka süreç/thread) bir handle numarasıyla burada tutulur (§6).</dd></div>
+<div><dt>DirectoryTableBase (KPROCESS)</dt><dd>Adres uzayının sayfa tablosu kökü — donanımdaki CR3\'e yüklenen değer. Sürecin sanal belleğini tanımlar; paging tarafı için [[linux-vm]].</dd></div>
+<div><dt>Peb</dt><dd>Kullanıcı-modundaki PEB\'in adresi (§3). Çekirdek yapısından kullanıcı yapısına köprü.</dd></div>
+<div><dt>ThreadListHead / ActiveThreads</dt><dd>Sürece ait ETHREAD\'lerin bağlı listesi ve sayısı.</dd></div>
+<div><dt>InheritedFromUniqueProcessId</dt><dd>Oluşturan sürecin PID\'si — ama bu yalnızca bir kayıttır, çekirdek bir hiyerarşi zorlamaz (§9).</dd></div>
+<div><dt>Protection (PS_PROTECTION)</dt><dd>Sürecin korunmuş olup olmadığı ve imzalayan seviyesi (§8).</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Windows Internals · Process internals — EPROCESS/KPROCESS</div><p>Kitap, sürecin çekirdekteki temsilini EPROCESS olarak tarif eder ve bunun ilk alanının, zamanlayıcıya ait KPROCESS (Pcb) olduğunu vurgular. Güvenlikle ilgili alanlar (token, handle tablosu, koruma) EPROCESS tarafında; zamanlama ve bağlam (sayfa tablosu kökü, thread kuyrukları) KPROCESS tarafındadır. Linux\'ta tek bir <code>task_struct</code>\'ın taşıdığı sorumluluk, Windows\'ta bu iki katmana bölünmüştür.</p></div>
+
+<h3>2. ETHREAD, KTHREAD ve zamanlanabilir birim</h3>
+<p>Windows\'ta işi <em>süreç değil, thread</em> yapar: zamanlayıcının planladığı birim bir <strong>thread</strong>\'tir. Her thread\'in çekirdekte bir <strong>ETHREAD</strong>\'i, onun başında gömülü bir <strong>KTHREAD</strong> (<code>Tcb</code>) vardır — tıpkı sürecin EPROCESS/KPROCESS ikilisi gibi. KTHREAD, önceliği (priority), durumu (ready/running/waiting), çekirdek stack\'ini ve bağlam değişiminde kaydedilen register durumunu taşır.</p>
+<div class="deflist">
+<div><dt>Priority (0–31)</dt><dd>Thread önceliği. 0–15 "dynamic" (normal kullanıcı işleri), 16–31 "realtime" aralığıdır. Zamanlayıcı en yüksek öncelikli hazır thread\'i çalıştırır; bekleyen işler önceliğe göre geçici yükseltme (priority boost) alabilir.</dd></div>
+<div><dt>Quantum</dt><dd>Bir thread\'in kesilmeden koşabileceği zaman dilimi. Dolunca zamanlayıcı başka bir hazır thread\'e geçer (preemption). İstemci Windows\'ta quantum kısa ve ön plandaki pencereye uzatılır; sunucuda daha uzundur.</dd></div>
+<div><dt>Teb</dt><dd>Kullanıcı-modundaki TEB\'in adresi (§3).</dd></div>
+<div><dt>StartAddress / Win32StartAddress</dt><dd>Thread\'in çekirdekteki ve kullanıcı-modundaki giriş adresi. İlk thread için bu, dolaylı olarak EXE\'nin giriş noktasına götürür; araçlar bu alanı "bu thread nereden başladı?" (örn. şüpheli bir enjekte thread) sorusu için okur.</dd></div>
+</div>
+<p>İlk thread\'in kullanıcı-modundaki asıl başlangıcı <code>ntdll!RtlUserThreadStart</code>\'tır; o da gerçek giriş noktasını (EXE\'nin <code>main</code>/<code>WinMain</code> öncesi CRT başlangıcı) çağırır. Zamanlama ve IRQL ayrıntısı ayrı modülde: [[win-exec]].</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Thread internals</div><p>Thread, Windows\'ta zamanlamanın temel birimidir; süreç yalnızca thread\'ler için bir kap ve kaynak sınırıdır. ETHREAD executive düzeyi (sahip süreç, başlangıç adresi, bekleme bilgisi), KTHREAD ise çekirdek düzeyi (öncelik, durum, çekirdek stack\'i, bağlam) bilgisini tutar. Bir süreç en az bir thread içerir; thread\'i olmayan (veya tüm thread\'leri sonlanmış) bir süreç ölüdür.</p></div>
+
+<h3>3. PEB ve TEB: kullanıcı tarafındaki ayna</h3>
+<p>EPROCESS/ETHREAD çekirdek belleğindedir ve kullanıcı modundan okunamaz. Ama her sürecin/thread\'in kullanıcı adres uzayında birer kardeş yapısı vardır: <strong>PEB</strong> (süreç başına) ve <strong>TEB</strong> (thread başına). Bunlar kasıtla kullanıcı modundan okunabilir — çünkü libc benzeri runtime (ntdll, CRT) ve program onlara sürekli bakar.</p>
+<div class="deflist">
+<div><dt>PEB.Ldr (PEB_LDR_DATA)</dt><dd>Yüklü modüllerin (EXE + DLL\'ler) üç bağlı listesi: yükleme sırası, bellek sırası, başlatma sırası. "Hangi DLL\'ler yüklü?" sorusunun kullanıcı-modu cevabı buradadır — ve bu, [[win-injection]] tekniklerinin (ve onları yakalayan araçların) beslendiği yerdir.</dd></div>
+<div><dt>PEB.ProcessParameters</dt><dd>Komut satırı (<code>CommandLine</code>), çalışma dizini, ortam değişkenleri, standart handle\'lar. Bir malware\'in komut satırını burada değiştirip (argüman spoofing) araçları yanıltması klasik bir numaradır.</dd></div>
+<div><dt>PEB.BeingDebugged</dt><dd>Bir debugger bağlı mı? Tek baytlık bu bayrak, en bilinen anti-debug kontrolüdür (<code>IsDebuggerPresent</code> aslında bunu okur).</dd></div>
+<div><dt>PEB.ImageBaseAddress</dt><dd>EXE\'nin yüklendiği taban adres (ASLR ile her çalıştırmada değişir).</dd></div>
+<div><dt>TEB.LastErrorValue</dt><dd><code>GetLastError</code>\'ın okuduğu, thread başına son hata kodu.</dd></div>
+<div><dt>TEB.ThreadLocalStoragePointer</dt><dd>TLS slotları — thread başına özel veri.</dd></div>
+<div><dt>TEB.StackBase / StackLimit</dt><dd>Thread\'in kullanıcı stack\'inin sınırları.</dd></div>
+</div>
+<p>TEB\'e erişim çok hızlıdır çünkü segment register ile gösterilir: x64\'te <code>GS:[0x30]</code> o anki thread\'in TEB\'ini, TEB içinden de PEB\'e (<code>GS:[0x60]</code>) ulaşılır. Shellcode\'un "ntdll\'i dışarıdan bir API çağırmadan bulma" hilesi tam olarak budur: GS üzerinden PEB → Ldr → modül listesi gezilip kernel32/ntdll tabanı elle çözülür. Bu yapıların kullanıcı modundan görünür ve <em>yazılabilir</em> olması, hem hata ayıklamayı kolaylaştırır hem de kötü amaçlı kodun kendini gizleyebileceği bir yüzey açar — bu yüzden EDR\'lar PEB modül listesiyle çekirdekteki gerçeği karşılaştırır ([[win-defense]]).</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · PEB structure</div><p>Microsoft, PEB\'i "kısmen belgelenmiş, sürümler arası kararlı olmayan" bir süreç-başına yapı olarak tanımlar ve çoğu alanının yalnızca işletim sistemi tarafından kullanıldığını belirtir. Pratikte <code>Ldr</code> (yüklü modüller) ve <code>ProcessParameters</code> (komut satırı/ortam) alanları tanı ve tersine mühendislikte en çok okunanlardır.</p></div>
+
+<h3>4. CreateProcess fork değildir: taze süreç modeli</h3>
+<p>Unix\'in süreç yaratma yolu iki adımlıdır ve bir <em>kopyalama</em> üstüne kuruludur: <code>fork()</code> çağıran süreci neredeyse birebir çoğaltır (copy-on-write ile), sonra <code>exec()</code> o kopyanın bellek görüntüsünü silip yeni programla doldurur ([[linux-fork]], [[linux-exec]]). Windows\'un modeli tektir ve <em>kopyalama yoktur</em>: <code>CreateProcess</code> sıfırdan taze bir EPROCESS, taze bir boş adres uzayı kurar, hedef EXE\'yi ve ntdll\'i oraya eşler ve ilk thread\'i yaratır. Çağıran sürecin belleği hiç çoğaltılmaz.</p>
+<div class="vs">
+  <div class="vscol unix">
+    <h5>Unix: fork + exec (iki adım, kopya)</h5>
+    <ol>
+      <li><code>fork()</code> → çağıranın tam kopyası (CoW sayfa tabloları)</li>
+      <li>çocukta: fd ayarı, yönlendirme, <code>setuid</code> vb.</li>
+      <li><code>execve("/bin/ls")</code> → bellek görüntüsü silinir, ELF yüklenir</li>
+      <li>PID korunur; ebeveyn <code>wait()</code> ile toplar</li>
+    </ol>
+    <p class="note">Avantaj: exec\'ten önce çocuğu ayarlama penceresi. Bedel: çok-thread\'li süreçte fork tuzakları, CoW maliyeti.</p>
+  </div>
+  <div class="vscol win">
+    <h5>Windows: CreateProcess (tek adım, taze)</h5>
+    <ol>
+      <li><code>CreateProcess("app.exe", …)</code> tek çağrı</li>
+      <li>çekirdek: yeni EPROCESS + boş adres uzayı</li>
+      <li>EXE + ntdll eşlenir, PEB doldurulur</li>
+      <li>ilk thread + TEB yaratılır, loader çalışır</li>
+    </ol>
+    <p class="note">Ayar, yaratmadan önce ~10 parametre ve <code>STARTUPINFO</code>/attribute listesiyle verilir (fd/handle devri, ebeveyn seçimi, mitigation politikaları). "fork sonrası ayar" penceresi yoktur.</p>
+  </div>
+</div>
+<p>Pratik sonuç: Unix\'te "önce çatalla, sonra dönüştür" mantığı araya ince ayar sokmaya izin verirken, Windows\'ta tüm ayarlar çağrı anında verilmek zorundadır. Bu yüzden Windows\'ta handle devri (inherit) ve ebeveyn seçimi gibi şeyler <code>STARTUPINFOEX</code> içindeki bir <strong>attribute list</strong> ile yapılır. Windows\'ta gerçek bir <code>fork</code> yoktur; POSIX altsistemi ve WSL gibi katmanlar bunu çekirdeğin <code>NtCreateUserProcess</code> esnekliği üstünde taklit eder.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · CreateProcessW</div><p>Belge, <code>CreateProcessW</code>\'nin yeni bir süreç ve onun birincil thread\'ini oluşturduğunu, yeni sürecin <em>belirtilen çalıştırılabilir dosyayı</em> çalıştırdığını anlatır — yani çağıran sürecin bir kopyası değildir. Handle devri, pencere/konsol ayarı ve öncelik gibi davranışlar <code>STARTUPINFO</code>/bayraklar üzerinden, süreç yaratılırken verilir.</p></div>
+
+<h3>5. ntdll loader ve DLL arama sırası</h3>
+<p>EXE belleğe eşlendiğinde iş bitmez: çalıştırılabilir, içe aktardığı (<em>import</em>) DLL\'lere bağımlıdır. Bu bağlamayı, çekirdek değil, kullanıcı modunda <strong>ntdll\'in loader\'ı</strong> (Ldr fonksiyonları) yapar. İlk thread çekirdekten kullanıcı moduna ilk kez döndüğünde <code>ntdll!LdrInitializeThunk</code> çalışır; loader EXE\'nin import tablosunu gezer, gereken her DLL\'i bulup eşler, onların da importlarını özyinelemeli çözer, sonra her modülün giriş noktasını (<code>DllMain</code>) çağırır.</p>
+<p>"Gereken DLL nerede?" sorusunun cevabı <strong>DLL search order</strong>\'dır ve güvenlik açısından kritiktir. Kabaca sıra: önce zaten yüklü/known-DLL\'ler, sonra uygulamanın dizini, sistem dizinleri (<code>System32</code>), ardından <code>PATH</code>. Buradaki boşluklar iki klasik saldırıya kapı açar:</p>
+<div class="deflist">
+<div><dt>DLL hijacking / planting</dt><dd>Uygulama tam yol vermeden bir DLL isterse ve saldırgan uygulama dizinine (arama sırasında System32\'den önce gelen bir yere) aynı adlı sahte bir DLL koyabilirse, meşru süreç saldırganın kodunu yükler. Kavramsal bağ: [[win-injection]].</dd></div>
+<div><dt>Side-loading</dt><dd>İmzalı, güvenilir bir EXE\'nin yanına sahte bir bağımlı DLL konur; EXE imzalı olduğu için güvenilir görünür ama yüklediği DLL saldırganındır.</dd></div>
+</div>
+<p>Savunma tarafı bu yüzden <code>LoadLibraryEx</code>\'in güvenli arama bayraklarını, tam-yol yüklemeyi ve imza/politika denetimlerini önerir. Loader\'ın modül listeleri aynı zamanda §3\'teki PEB.Ldr\'dir — yani "hangi DLL yüklü" bilgisi hem loader\'ın işi hem de tespit/gizlenme yüzeyidir.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Dynamic-link library search order</div><p>Belge, bir DLL tam yol olmadan istendiğinde sistemin sabit bir sırayla (known DLLs, uygulama dizini, sistem dizinleri, ardından PATH) arama yaptığını anlatır ve güvenli yükleme için tam yol kullanmayı veya <code>LoadLibraryEx</code>\'in arama-dizini bayraklarını önerir — çünkü arama sırasındaki bir boşluk, yanlış (kötü amaçlı) bir DLL\'in yüklenmesine yol açabilir.</p></div>
+
+<h3>6. Handle\'lar ve handle tablosu</h3>
+<p>Bir süreç bir nesneyi açtığında (ör. <code>CreateFile</code>), <strong>access check</strong> bir kez çalışır ve verilen erişim bir <b>handle</b>\'a gömülür. Handle, o sürecin handle tablosundaki bir indekstir; çekirdekteki gerçek nesne işaretçisine + o anda verilmiş erişim maskesine çözülür. Tablo süreç başınadır (EPROCESS.ObjectTable): bir süreçteki 0x1A4 handle\'ı ile başka süreçteki 0x1A4 tamamen farklı nesnelerdir.</p>
+<p>Bu yüzden handle\'lar güvenlik açısından kritiktir: fazla geniş erişimle açılmış ya da dikkatsizce başka sürece <b>duplicate</b> edilmiş (<code>DuplicateHandle</code>) bir handle, access check\'i hiç tekrar çalıştırmadan yetki sızdırabilir. Forshaw\'ın kitabı handle duplication\'ı ayrı bir erişim-denetimi başlığı olarak ele alır — çünkü bir handle paylaşımı, dolaylı bir "erişim verme" işlemidir. Bir süreci ele geçirmenin pratik yollarından biri, zaten açık güçlü bir handle\'ı (ör. yüksek ayrıcalıklı bir sürece <code>PROCESS_ALL_ACCESS</code> handle\'ı) bulup kullanmaktır.</p>
+<div class="manpage src-book"><div class="ref">Forshaw · Handle Duplication Access Checks</div><p>Bir handle\'ın başka bir sürece kopyalanmasının kendi başına bir access check gerektirdiğini vurgular: aksi halde düşük ayrıcalıklı bir süreç, yüksek ayrıcalıklı bir handle\'ı ele geçirip taşıdığı erişimi miras alabilir. Bu, "nesneyi değil, nesneye açılmış kapıyı çalmak"tır — ve bu yüzden savunmada handle sızıntıları ciddiye alınır. Temel kavramlar: [[win-fundamentals]].</p></div>
+
+<h3>7. Job nesneleri: süreç gruplama ve konteynerlerin atası</h3>
+<p>Tek bir süreç her zaman yeterli sınır değildir; birden çok süreci <em>tek bir birim</em> olarak yönetmek gerekir. Windows\'ta bunun yolu <strong>job</strong> nesnesidir (<code>CreateJobObject</code>). Bir veya daha çok süreç bir job\'a atanır ve job üstlerine ortak limitler ve politikalar uygular:</p>
+<div class="deflist">
+<div><dt>Kaynak limitleri</dt><dd>Toplam/süreç başına bellek, CPU zamanı/oranı, aktif süreç sayısı, öncelik sınıfı.</dd></div>
+<div><dt>Güvenlik/UI kısıtları</dt><dd>Pano erişimi, sistem ayarlarını değiştirme, belirli handle\'ları kullanma gibi kısıtlamalar.</dd></div>
+<div><dt>Toplu sonlandırma</dt><dd>Job kapatılınca (veya "kill on job close") içindeki tüm süreçler birlikte sonlanır — "süreç ağacını temiz öldür" sorununun çözümü. Alt süreçler job\'ı miras alır.</dd></div>
+</div>
+<p>Job\'lar iç içe geçebilir (nested jobs) ve modern Windows\'ta bu mekanizma <strong>silo</strong>\'lara genişletildi: bir "server silo", kendi nesne-dizini, ağ ve kayıt defteri görünümüyle neredeyse ayrı bir makine gibi davranır. <strong>Windows container</strong>\'ları tam olarak bunun üstüne kurulur — yani job/silo, Windows tarafında Linux namespace+cgroup ikilisinin kavramsal karşılığıdır (konteyner izolasyonunun atası). Tarayıcıların ve <code>AppContainer</code>\'ların sandbox\'ları da job limitlerinden yararlanır.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Job Objects</div><p>Belge, job nesnesinin bir grup süreci tek birim olarak yönetmeye yaradığını; atanabilir limitler (bellek, CPU, aktif süreç sayısı) ve job kapandığında süreçleri topluca sonlandırma gibi davranışlar sunduğunu anlatır. Süreçler job\'a atanır ve alt süreçler onu devralabilir.</p></div>
+
+<h3>8. Protected Process ve PPL: admin\'in bile dokunamadığı süreçler</h3>
+<p>Normalde yeterli ayrıcalıkla (örn. SYSTEM/admin) bir sürece <code>PROCESS_ALL_ACCESS</code> handle\'ı açıp belleğini okuyabilir/yazabilirsin. Ama bazı süreçleri sistem <em>kendi yöneticisinden bile</em> korumak ister: DRM\'li medya süreçleri, anti-malware motoru, ve kimlik bilgisi tutan <code>lsass.exe</code>. Bunun için her EPROCESS\'te tek baytlık bir <strong>PS_PROTECTION</strong> alanı vardır. Bir süreç korunmuşsa, daha az korunan (veya korunmasız) bir süreç ona yalnızca çok kısıtlı erişim handle\'ı açabilir — bellek okuma/yazma, thread enjekte etme engellenir.</p>
+<p>PS_PROTECTION baytının yapısı: bir <strong>Type</strong> (koruma türü), bir <strong>Audit</strong> biti ve bir <strong>Signer</strong> (hangi imzalayan seviyesinin bu süreci yaptığı) alanı:</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">7:4</span><span class="nm">Signer — imzalayan seviye</span></div>
+  <div class="bitcell"><span class="r">3</span><span class="nm">Audit</span></div>
+  <div class="bitcell wide sec"><span class="r">2:0</span><span class="nm">Type — koruma türü</span></div>
+  <span class="legend">Type: 0=None, 1=ProtectedLight (PPL), 2=Protected (tam). Signer örnekleri (artan güçte): Authenticode &lt; Antimalware &lt; Lsa &lt; Windows &lt; WinTcb. Erişim kuralı: bir süreç, kendinden daha yüksek Type/Signer seviyeli bir sürece güçlü handle açamaz.</span>
+</div>
+<p><strong>Protected Process (PP)</strong> ilk olarak medya DRM\'i için geldi; katıdır ama esnek değildi. <strong>Protected Process Light (PPL)</strong> daha ince tanelidir ve bir "signer" hiyerarşisi getirir: yalnızca Microsoft tarafından uygun seviyede imzalanmış kod PPL süreci olabilir. İki büyük kullanım alanı:</p>
+<ul>
+<li><strong>Anti-malware (ELAM)</strong>: imzalı anti-malware hizmeti PPL olarak koşar, böylece bir malware admin olsa bile AV motorunu sonlandıramaz/manipüle edemez ([[win-defense]]).</li>
+<li><strong>LSASS koruması (RunAsPPL)</strong>: <code>lsass.exe</code> PPL yapılırsa, kimlik bilgisi çalan araçlar (ör. bellekten parola/hash dökme) ona enjekte olamaz veya belleğini okuyamaz — meşhur bir savunma sertleştirmesidir. (Not: BYOVD gibi çekirdek-seviyesi yollarla bu koruma hâlâ aşılabilmiştir; kesin bir sınır değil, bir yükseltmedir.)</li>
+</ul>
+<p>Bu model doğrudan güvenlik mimarisine bağlanır: koruma, token\'dan bağımsız ikinci bir erişim sınırıdır — "yeterli ayrıcalığın olsa bile imzalanman gerekir" ([[win-security-model]]).</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Protected Processes / PPL</div><p>Kitap, korunmuş süreç modelinin amacını "yüksek ayrıcalıklı (hatta SYSTEM) kodun bile belirli süreçlerin belleğine/thread\'lerine müdahale etmesini engellemek" olarak açıklar. PPL\'de erişim, açan ve hedef süreçlerin koruma türü ve imzalayan seviyesinin karşılaştırılmasıyla belirlenir; daha düşük seviyeli bir süreç daha yüksek seviyeliye yalnızca sınırlı haklar (ör. sorgulama) alabilir. LSASS\'ın PPL ile çalıştırılması, kimlik-bilgisi hırsızlığına karşı önerilen bir sertleştirmedir.</p></div>
+
+<h3>9. Süreç ağacı: kayıt var, hiyerarşi yok</h3>
+<p>Unix\'te süreç hiyerarşisi <em>gerçektir</em>: ebeveyn ölürse çocuk <code>init</code>/PID 1 tarafından evlat edinilir (re-parenting) ve çıkış durumu mutlaka bir ebeveyn tarafından toplanır. Windows farklıdır. EPROCESS yalnızca oluşturan sürecin PID\'sini bir <em>kayıt</em> olarak tutar (<code>InheritedFromUniqueProcessId</code>), ama çekirdek bir ağaç zorlamaz:</p>
+<ul>
+<li>Ebeveyn ölünce çocuk <strong>yeniden-ebeveynlenmez</strong>; "öksüz" diye bir durum da yoktur — çocuk kendi başına yaşamaya devam eder. Bu yüzden Görev Yöneticisi\'ndeki ağaç görünümü bazen koparak düzleşir (ebeveyn PID\'si artık var olmayan/yeniden kullanılmış bir süreci gösterebilir).</li>
+<li>PID\'ler yeniden kullanılır; "ebeveyn PID\'si" eski bir süreci işaret edip yanıltabilir.</li>
+<li><strong>Parent PID spoofing</strong>: <code>STARTUPINFOEX</code> içindeki <code>PROC_THREAD_ATTRIBUTE_PARENT_PROCESS</code> attribute\'u ile bir süreç, başka bir süreci "ebeveyn" olarak gösterebilir. Saldırganlar bunu, kendi süreçlerini meşru bir ebeveynin (ör. <code>explorer.exe</code>) altında doğmuş gibi göstermek için kullanır; savunma bu uyumsuzluğu (process lineage) tespit sinyali olarak izler ([[win-defense]]).</li>
+</ul>
+<p>Yani Windows\'ta "süreç ağacı" bir izleme/tanı kolaylığıdır, bir güvenlik sınırı değil. Gerçek birim ve sınır, job nesnesidir (§7).</p>
+
+<h3>10. Minimal ve Pico süreçler: boş kabuklar ve WSL1</h3>
+<p>Her EPROCESS\'in arkasında bir EXE + ntdll + PEB olmak zorunda değildir. Windows iki özel, "hafif" süreç türü tanır:</p>
+<div class="deflist">
+<div><dt>Minimal process</dt><dd>Boş bir kullanıcı adres uzayına sahip, ntdll/PEB eşlenmemiş süreç. Kullanıcı-modu imajı yoktur; sistem onu bir kap olarak kullanır. Örnekler: <code>System</code>, bellek sıkıştırma süreci, ve VBS\'in "Secure System" süreci.</dd></div>
+<div><dt>Pico process</dt><dd>Bir minimal sürecin üstüne, tüm system call\'ları ve istisnalarını yakalayan bir çekirdek-modu <strong>pico provider</strong> sürücüsünün bağlandığı süreç. Böylece süreç, Windows yerine tamamen başka bir OS kişiliğiyle (örn. Linux) davranabilir.</dd></div>
+</div>
+<p>Pico süreçler, <strong>WSL 1</strong>\'in temelidir: <code>lxcore.sys</code> pico provider\'ı, bir Linux çalıştırılabilirinin yaptığı Linux syscall\'larını yakalayıp Windows çekirdeği üstünde hizmet verir — yani gerçek bir Linux çekirdeği olmadan Linux ikilileri koşar. (WSL 2 bu yaklaşımı bırakıp gerçek bir Linux çekirdeğini bir hafif VM\'de çalıştırır.) Bu, EPROCESS soyutlamasının ne kadar esnek olduğunu gösterir: aynı çekirdek yapısı, bir Win32 uygulamasını da, kişiliği dışarıdan verilen bir Linux sürecini de taşıyabilir.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Minimal and Pico processes</div><p>Kitap, minimal süreçlerin boş bir adres uzayına sahip olduğunu ve normal kullanıcı-modu başlatma yapılarını (ntdll, PEB) taşımadığını; pico süreçlerin ise bir pico provider sürücüsüyle eşleşerek kendi syscall/exception işleyişine sahip olduğunu anlatır. WSL 1\'in Linux ikililerini bu pico süreç mekanizmasıyla çalıştırdığını belirtir.</p></div>`
+  },
+  underHood: {
+    html: '<p class="prose">Yazdığın <code>CreateProcess</code> bir Win32 API\'sidir; gerçek iş, bir dizi katman inip çekirdeğe geçer. Aşağıdaki zincir <em>Windows Internals</em>\'a dayanır. Kullanıcı-modu adımları (kernel32/kernelbase, ntdll) belgelidir; <code>Psp…</code> ile başlayan çekirdek fonksiyonları <strong>belgelenmemiştir ve sürüme göre değişebilir</strong> — burada kavramsal olarak, kitaptaki akışı izleyerek verilmiştir. Unix karşılaştırması için [[linux-fork]] + [[linux-exec]].</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw" target="_blank" rel="noopener">CreateProcessW()</a><span class="where">kernel32.dll</span><p>Win32 giriş noktası. Çoğu iş için doğrudan <code>CreateProcessInternalW</code>\'ye devreder; EXE yolunu, komut satırını, <code>STARTUPINFO</code>/attribute listesini toplar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CreateProcessInternalW()</span><span class="where">kernelbase.dll</span><p>Asıl hazırlık: EXE\'yi açar, imaj türünü/alt sistemini çözer, token ve attribute\'ları (ebeveyn seçimi, handle devri, mitigation politikaları) derler, sonra tek çekirdek çağrısını yapar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NtCreateUserProcess()</span><span class="where">ntdll.dll → syscall</span><p>Tek, birleşik çağrı (Vista öncesi iki ayrı çağrı — süreç + thread — yerine geçti). Parametreleri çekirdeğe taşıyıp syscall yapar.</p></div></li>' +
+      '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PspCreateUserProcess → PspAllocateProcess</span><span class="where">ntoskrnl.exe (belgelenmemiş)</span><p>EPROCESS/KPROCESS ayrılır, PID verilir, yeni adres uzayı kurulur (<code>MmCreateProcessAddressSpace</code>), token ebeveynden miras alınır/ayarlanır. Hedef EXE imajı ve ntdll bu yeni uzaya eşlenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PspAllocateThread (ilk thread)</span><span class="where">ntoskrnl.exe (belgelenmemiş)</span><p>Birincil thread için ETHREAD/KTHREAD, kullanıcı stack\'i ve TEB kurulur; başlangıç bağlamı <code>ntdll!RtlUserThreadStart</code>\'ı gösterir. Thread henüz askıdadır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PspInsertProcess + süreç-oluşturma callback\'leri</span><span class="where">ntoskrnl.exe</span><p>Süreç genel listeye eklenir; kayıtlı çekirdek callback\'leri (<code>PsSetCreateProcessNotifyRoutineEx</code>) tetiklenir — EDR\'ların ve koruma araçlarının süreç doğumunu gördüğü yer budur ([[win-callbacks]], [[win-defense]]). Win32 süreçleri için <code>csrss.exe</code> de haberdar edilir.</p></div></li>' +
+      '<li class="boundary"><div>dönüş · çekirdek → yeni sürecin kullanıcı modu</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">LdrInitializeThunk → loader</span><span class="where">ntdll.dll (yeni süreçte)</span><p>İlk thread kullanıcı moduna ilk kez dönünce ntdll loader\'ı çalışır: import tablosu gezildi, bağımlı DLL\'ler (DLL search order ile) eşlendi, <code>DllMain</code>\'ler çağrıldı, PEB.Ldr dolduruldu; ardından EXE\'nin giriş noktasına atlanır. Süreç artık canlı.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (Windows)',
+    items: [
+      { h3: '1. Süreçleri ve handle sayılarını listele', p: 'Windows · PowerShell. Her süreç için açık handle sayısını gör — handle sayısı, sürecin tuttuğu açık nesne (dosya, anahtar, thread…) miktarının kaba bir ölçüsüdür. Sürekli artan handle sayısı bir handle sızıntısına işaret edebilir.',
+        shells: [{ label: 'PowerShell · Windows deneyi', copy: 'Get-Process | Select-Object Name, Id, Handles | Sort-Object Handles -Descending | Select-Object -First 5', pre: '<span class="c">PS&gt;</span> Get-Process | Select Name,Id,Handles |\n     Sort Handles -Descending | Select -First 5\n\nName          Id   Handles\n----          --   -------\nexplorer    4820      2314\nsvchost     1180      1876\nMsMpEng     2960      1402   <span class="c"># Defender (PPL olarak koşar)</span>\n...' }] },
+      { h3: '2. Ebeveyn–çocuk ilişkisini (süreç ağacı) oku', p: 'Windows · PowerShell. WMI/CIM üzerinden her sürecin ParentProcessId alanı. Hiyerarşinin bir güvenlik sınırı değil, sadece bir kayıt olduğunu unutma (§9): ebeveyn PID\'si var olmayan bir süreci gösterebilir veya spoof edilmiş olabilir.',
+        shells: [{ label: 'PowerShell · Windows deneyi', copy: 'Get-CimInstance Win32_Process | Select-Object Name, ProcessId, ParentProcessId | Where-Object Name -eq "notepad.exe"', pre: '<span class="c">PS&gt;</span> Get-CimInstance Win32_Process |\n     Select Name,ProcessId,ParentProcessId |\n     Where Name -eq "notepad.exe"\n\nName         ProcessId  ParentProcessId\n----         ---------  ---------------\nnotepad.exe       7332             4820   <span class="c"># 4820 = explorer</span>' }] },
+      { h3: '3. Bir sürecin thread\'lerini say', p: 'Windows · PowerShell. İş parçacığı zamanlamanın birimidir (§2). Kendi PowerShell sürecinin thread listesini ve önceliklerini oku; her thread ayrı bir ETHREAD\'tir.',
+        shells: [{ label: 'PowerShell · Windows deneyi', copy: '(Get-Process -Id $PID).Threads | Select-Object Id, BasePriority, ThreadState -First 5', pre: '<span class="c">PS&gt;</span> (Get-Process -Id $PID).Threads |\n     Select Id,BasePriority,ThreadState -First 5\n\n   Id  BasePriority  ThreadState\n   --  ------------  -----------\n 6120             8  Wait\n 6124             8  Wait\n ...' }] },
+      { h3: '4. Komut satırını ve detayları gör (tasklist / Process Explorer)', p: 'Windows. tasklist /v ayrıntılı bir süreç tablosu verir. Daha derin inceleme için Sysinternals Process Explorer: üst panelde ağaç görünümü, alt panelde (Ctrl+H) sürecin açık handle\'ları; bir sürecin özelliklerinde "Protection" alanı PP/PPL durumunu (§8) gösterir.',
+        shells: [{ label: 'cmd · Windows deneyi', copy: 'tasklist /v /fi "imagename eq explorer.exe"', pre: '<span class="c">&gt;</span> tasklist /v /fi "imagename eq explorer.exe"\n\nImage Name     PID  Session#  Mem Usage  Status   User Name    ...\n===========    ===  ========  =========  =======  =========\nexplorer.exe  4820         1    98,220 K  Running  DESKTOP\\ka1 ...' }] },
+      { h3: '5. PEB\'i debugger\'da oku', p: 'Windows · WinDbg (kullanıcı modu). !peb komutu yüklü modülleri (PEB.Ldr), komut satırını ve ImageBaseAddress\'i gösterir — §3\'teki yapının canlı hali.',
+        shells: [{ label: 'WinDbg · Windows deneyi', copy: '!peb', pre: '<span class="c">0:000&gt;</span> !peb\nPEB at 00007ff7...\n    InheritedAddressSpace:    No\n    ImageBaseAddress:         00007ff6a1230000\n    Ldr.InLoadOrderModuleList: ...   <span class="c"># yüklü DLL zinciri</span>\n    ProcessParameters:        ...\n      CommandLine:  \'app.exe\'' }] },
+      { h3: '6. EPROCESS alanlarına bak (çekirdek hata ayıklama)', p: 'Windows · WinDbg (KD/LiveKD). Çekirdek hata ayıklamada bir EPROCESS\'in token, handle tablosu ve koruma alanlarını incele. !process 0 0 tüm süreçleri özetler.',
+        shells: [{ label: 'WinDbg (KD) · Windows deneyi', copy: '!process 0 0', pre: '<span class="c">kd&gt;</span> !process 0 0\nPROCESS ffffc80a12d4...\n    Cid: 12d4    Peb: 7ff7...   ParentCid: 0b40\n    Token: ffff...\n    ObjectTable: ffff...   HandleCount: ...\n<span class="c">kd&gt;</span> dt nt!_EPROCESS Protection ffffc80a12d4...   <span class="c"># PS_PROTECTION baytı</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Bir sürecin access token\'ına işaretçi hangi yapıda tutulur?', opts: ['PEB', 'EPROCESS', 'TEB'], answer: 'EPROCESS',
+        ok: 'Doğru. Token çekirdekteki EPROCESS\'e asılıdır; erişim kararları buradan okunur. PEB/TEB kullanıcı-modu yapılarıdır.', no: 'İpucu: güvenlik gerçeği çekirdekte tutulur.' },
+      { q: 'CreateProcess, Unix\'in fork+exec\'inden nasıl ayrılır?', opts: ['Çağıran süreci kopyalar, sonra imajı değiştirir', 'Kopyalama yapmadan sıfırdan taze bir EPROCESS ve adres uzayı kurar', 'Yalnızca yeni bir thread açar, süreç aynı kalır'], answer: 'Kopyalama yapmadan sıfırdan taze bir EPROCESS ve adres uzayı kurar',
+        ok: 'Doğru. Windows\'ta fork yoktur; CreateProcess taze bir süreç + boş adres uzayı kurup EXE ve ntdll\'i eşler. fork+exec ise önce kopyalayıp sonra bellek görüntüsünü değiştirir.', no: 'İpucu: Windows çağıran sürecin belleğini çoğaltmaz.' },
+      { q: 'Bir handle neye çözülür?', opts: ['Yalnızca bir dosya adına', 'Çekirdekteki nesne işaretçisine + verilmiş erişim maskesine', 'Bir PID\'ye'], answer: 'Çekirdekteki nesne işaretçisine + verilmiş erişim maskesine',
+        ok: 'Doğru. Handle, açılışta verilen erişimi taşır; bu yüzden sızan/duplicate edilen bir handle, access check tekrar çalışmadan yetki sızdırabilir.', no: 'Tekrar dene. Handle hem nesneyi hem de verilen erişimi temsil eder.' },
+      { q: 'Protected Process Light (PPL) ne sağlar?', opts: ['Süreci diskte şifreler', 'Yüksek ayrıcalıklı (admin/SYSTEM) kodun bile korunan sürecin belleğine/thread\'ine müdahalesini engeller', 'Sürece daha yüksek CPU önceliği verir'], answer: 'Yüksek ayrıcalıklı (admin/SYSTEM) kodun bile korunan sürecin belleğine/thread\'ine müdahalesini engeller',
+        ok: 'Doğru. PS_PROTECTION ile süreç korunur; daha düşük tür/imzalayan seviyeli bir süreç yalnızca kısıtlı erişim alır. LSASS ve anti-malware motorları böyle korunur (kesin değil, bir sertleştirmedir).', no: 'İpucu: PPL token/ayrıcalıktan bağımsız ikinci bir sınırdır — mesele "imza seviyesi".' },
+      { q: 'WSL 1\'in Linux ikililerini çalıştırmasını sağlayan süreç türü hangisidir?', opts: ['Minimal process', 'Pico process', 'Protected process'], answer: 'Pico process',
+        ok: 'Doğru. Pico süreçler bir pico provider sürücüsüne (lxcore.sys) bağlanır; o, Linux syscall\'larını Windows çekirdeği üstünde karşılar. WSL 2 ise gerçek bir Linux çekirdeğini hafif VM\'de koşar.', no: 'İpucu: syscall\'ları bir çekirdek sürücüsünün yakaladığı, kişiliği dışarıdan verilen süreç.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Windows Modül 10', title: 'Process injection teknikleri (kavramsal)', href: 'win-injection.html', desc: 'PEB/loader ve handle modeli üstüne kurulu teknikler: DLL injection, process hollowing, APC — ve her birinin tespiti.' },
+  sources: [
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createprocessw', text: 'Microsoft Learn — CreateProcessW', note: 'süreç yaratma API\'si, parametreler' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/dlls/dynamic-link-library-search-order', text: 'Microsoft Learn — DLL search order', note: 'loader arama sırası, hijacking riski' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects', text: 'Microsoft Learn — Job Objects', note: 'süreç gruplama ve limitler' },
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/-process', text: 'Microsoft Docs — !process / EPROCESS', note: 'çekirdek yapıları' },
+    { href: 'https://www.microsoftpressstore.com/store/windows-internals-part-1-9780135462409', text: 'Windows Internals, Part 1 (Russinovich, Allievi et al.)', note: 'süreç/thread, PPL, pico — birincil' },
+    { href: 'https://nostarch.com/windows-security-internals', text: 'Forshaw — Windows Security Internals', note: 'handle, token, erişim denetimi' },
+    { href: 'https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer', text: 'Sysinternals Process Explorer', note: 'süreç ağacı, handle ve koruma inceleme' }
+  ],
+  pageTitle: 'Süreç ve thread iç yapısı'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

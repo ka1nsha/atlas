@@ -17,8 +17,18 @@
 .slot.evicted { opacity: .45; text-decoration: line-through; }
 .slot .lv { font-weight: 700; margin-right: 6px; }
 .slot .lv.D { color: var(--accent); } .slot .lv.I { color: var(--ok); } .slot .lv.W { color: var(--warn); } .slot .lv.E { color: var(--bad); }
+/* log kaydı (logger_entry) alan şeridi — kavramsal */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -27,7 +37,7 @@ var MODULE = {
   eyebrow: 'Modül 7 · Android · Gözlem',
   titleHTML: 'Bir log satırının <code>logcat</code>\'e yolculuğu',
   lede: 'Android\'de loglama masaüstü Linux\'tan farklı çalışır: merkezî bir daemon (logd) logları türlerine göre halka tamponlarında (ring buffer) tutar. Bu modülde Log.d()\'den logcat\'e giden yolu izleyecek, logd/statsd/eBPF üçlüsünü tanıyacaksın.',
-  meta: ['~12 dk', 'ön koşul: Android mimarisi', 'bağlam: AOSP'],
+  meta: ['~30 dk', 'ön koşul: Android mimarisi, Binder, sinyaller', 'bağlam: AOSP (system/logging, system/core/debuggerd)', 'derinlik: kaynak + docs + kitap + deney'],
   intuition: {
     paras: [
       'Linux\'ta bir program genelde stderr\'e ya da syslog\'a yazar. Android ise yüzlerce uygulama ve servisin ürettiği logu tek bir yerde, hızlı ve sınırlı bellekte toplamak zorundadır. Çözüm: <strong>logd</strong> adlı bir daemon ve türlere ayrılmış <strong>halka tamponları (ring buffer)</strong>.',
@@ -106,81 +116,153 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: bir log satırı nereye gider?",
-    html: `<p class="lead">Android'in loglama sistemi masaüstü Linux'un syslog'undan tamamen farklıdır: merkezde logd daemon'ı ve bir dizi circular buffer vardır. Bir log satırı, üretildiği andan logcat'te görünene kadar liblog, bir socket ve bir ring buffer'dan geçer.</p>
+    heading: "Derinlemesine: log, çökme ve tanılama yığını",
+    html: `<p class="lead">Lab bir <code>Log.d()</code>'nin logcat'e yolculuğunu gösterdi; asıl ayrıntı logd'nin halka tamponlarının ardında, log kaydının ikili biçiminde, loglara sızan gizli verinin erişim denetiminde, bir native çöküşün tombstone'a dönüşmesinde ve bir ANR'nin tüm thread'leri nasıl döktürdüğünde saklı. Bu bölüm o katmanı AOSP kaynağı, source.android.com belgeleri ve Levin'in <em>Android Internals</em>'ı seviyesinde açar. Loglama ve tanılama bir savunma aracıdır: aynı mekanizmalar hem hatayı bulmaya hem de gizliliği korumaya hizmet eder.</p>
 
-<h3>1. logd ve circular buffer'lar</h3>
-<p>Loglar diske değil, bellekte tutulan sabit boyutlu circular buffer'lara yazılır ve bu buffer'ları logd adlı sistem process'i yönetir. Buffer dolunca en eski satırlar düşer (eviction) — yani log geçmişi sınırlıdır, kalıcı değildir. Loglar kategoriye göre ayrı buffer'lara gider.</p>
-<div class="manpage src-docs"><div class="ref">logcat · buffers</div><p class="orig">The Android logging system is a set of structured circular buffers maintained by the system process logd.</p><p>Sistemin kalbi logd'dir; her buffer yapısal (structured) ve dairesel (circular) bir kuyruktur ve diske değil belleğe yazar. Bu yüzden logcat anlık bir pencere gösterir, tam bir tarih değil.</p></div>
+<h3>1. logd: userspace daemon ve neden kernel logger'ın yerini aldı</h3>
+<p>Android 4.x'e kadar loglama bir <em>çekirdek sürücüsüyle</em> yapılırdı: <code>/dev/log/main</code>, <code>/dev/log/system</code> gibi aygıtlar çekirdek belleğinde halka tamponları tutardı. Android 5.0 (Lollipop) bunu tamamen userspace'e taşıdı: artık <strong>logd</strong> adlı bir native daemon (init tarafından açılışta başlatılır) tüm logları toplar. Çekirdekten userspace'e taşımanın üç gerekçesi vardır: (1) <em>erişim denetimi</em> — hangi okuyucunun hangi logu görebileceğine userspace karar verebilir; (2) <em>budama (pruning)</em> — bir uygulama logu sele verdiğinde logd akıllıca kırpabilir; (3) çekirdek belleğini kalıcı olarak tutmaz. logd logları <strong>diske değil, RAM'de</strong> saklar — yani loglar her açılışta sıfırlanır, kalıcı değildir.</p>
+<div class="manpage src-aosp"><div class="ref">system/logging · logd</div><p>logd, init'in <code>logd.rc</code> ile başlattığı bir native servistir; <code>LogBuffer</code> sınıfı tür başına bir halka tamponu tutar, <code>LogListener</code> yazma soketini (<code>/dev/socket/logdw</code>) dinler, <code>LogReader</code> ise okuyuculara (<code>/dev/socket/logdr</code>) hizmet verir. Kritik tasarım: veri bellekte durur, çekirdek yalnızca soketi taşır.</p></div>
+
+<h3>2. Halka tamponları: main, system, radio, events, crash, kernel</h3>
+<p>logd tek bir tampon değil, kategoriye göre ayrılmış bir dizi <strong>circular buffer</strong> tutar. Ayrı tutmanın anlamı şudur: gürültülü bir kaynak (ör. radio) sessiz ama kritik bir kaynağı (ör. crash) tamponundan atmasın. Her tampon sabit boyutludur; dolunca en eski satır düşer (eviction).</p>
 <div class="deflist">
-<div><dt>main</dt><dd>Uygulama logları (Log.d/i/w/e). Varsayılan buffer.</dd></div>
-<div><dt>system</dt><dd>Android OS / framework mesajları.</dd></div>
-<div><dt>crash</dt><dd>Çökme (crash) logları — ayrı tutulur ki kaybolmasın.</dd></div>
-<div><dt>radio</dt><dd>Telefon/radyo (RIL) mesajları.</dd></div>
-<div><dt>events</dt><dd>İkili sistem olayları (binary event); event.logtags ile çözülür.</dd></div>
+<div><dt>main</dt><dd>Uygulama logları (<code>Log.d/i/w/e</code>). Varsayılan tampon, en yoğunu.</dd></div>
+<div><dt>system</dt><dd>Framework / OS bileşenlerinin logları (<code>android.util.Slog</code>). Uygulama gürültüsünden ayrı tutulur.</dd></div>
+<div><dt>radio</dt><dd>Telefon/modem (RIL) mesajları. Çok yüksek hacimli olduğu için ayrı; logcat varsayılan olarak göstermez.</dd></div>
+<div><dt>events</dt><dd>İkili (binary), yapısal sistem olayları. Serbest metin değil; <code>event-log-tags</code> ile çözülür (bkz. §5).</dd></div>
+<div><dt>crash</dt><dd>Çökme özetleri. Ayrı tutulur ki bir uygulamanın log seli onu atmadan önce toplanabilsin.</dd></div>
+<div><dt>kernel</dt><dd>Çekirdek halka tamponu (<code>dmesg</code>). logd'nin <code>LogKlog</code> okuyucusu <code>/proc/kmsg</code>'i köprüler; böylece çekirdek ve userspace logları tek araçtan görülebilir.</dd></div>
 </div>
-<div class="manpage src-docs"><div class="ref">logcat · -b</div><p class="orig">To see additional log messages, run the logcat command with the -b option to request viewing of an alternate circular buffer.</p><p>logcat varsayılan olarak main, system ve crash'i birlikte gösterir; radio veya events gibi diğer buffer'ları görmek için <code>logcat -b radio</code> şeklinde -b ile seçersin.</p></div>
+<p>Kimi yapılarda ayrıca <strong>stats</strong> (statsd için) ve <strong>security</strong> (yalnızca ayrıcalıklı okuyuculara açık denetim olayları) tamponları bulunur. Tampon boyutu <code>ro.logd.size</code> / <code>persist.logd.size</code> özellikleriyle ayarlanır; tipik değer tampon başına 256 KiB ila birkaç MiB arasıdır (cihaza ve sürüme göre değişir — temsilî). logd bir uygulama tamponu sele verdiğinde <strong>chatty budaması</strong> yapar: aynı satırı tekrarlayan bir UID'i kırpıp yerine <code>chatty: ... expire N lines</code> özeti bırakır, böylece bir gürültülü süreç tamponu tek başına doldurmaz.</p>
+<div class="manpage src-docs"><div class="ref">logcat · buffers</div><p class="orig">The Android logging system is a set of structured circular buffers maintained by the system process logd.</p><p>Belge sistemi "logd tarafından tutulan bir dizi yapısal halka tamponu" diye tanımlar. Dairesel (circular): dolunca baştan yazar; yapısal (structured): her kayıt zaman damgası, PID/TID, UID ve tampon kimliğiyle birlikte saklanır — düz bir metin dosyası değil.</p></div>
 
-<h3>2. liblog ve yazma yolu</h3>
-<p>Bir uygulama <code>Log.d()</code> çağırdığında, çağrı liblog üzerinden bir socket ile logd'ye iletilir ve log satırı ilgili buffer'a eklenir. Native kod <code>__android_log_print</code>, Java tarafı <code>android.util.Log</code> kullanır — ikisi de aynı liblog'a iner, yani format ve buffer seçimi tek yerden yönetilir.</p>
-<div class="manpage src-aosp"><div class="ref">logging · liblog</div><p class="orig">Android uses the liblog library for general system logging.</p><p>Tüm log üreticileri (Java framework, native kod, kernel köprüsü) tek bir ortak kütüphaneden, liblog'dan geçer. Bu, Android'i bir dosyaya append eden klasik syslog'dan ayıran temel tasarım kararıdır.</p></div>
+<h3>3. liblog ve yazma yolu: __android_log_write, logdw soketi, logger_entry</h3>
+<p>Her log üreticisi — Java framework, native C/C++ kod, çekirdek köprüsü — tek bir ortak kütüphaneden, <strong>liblog</strong>'dan geçer. Java tarafı <code>android.util.Log</code>, native taraf <code>__android_log_print</code> / <code>__android_log_write</code> çağırır; ikisi de kaydı ikili biçime koyup bir <strong>datagram soketine</strong> (<code>/dev/socket/logdw</code>, <code>SOCK_DGRAM</code>) yazar. Soket uygulama ile log deposunu ayırır: uygulama çökse bile kaydı zaten logd'de güvendedir. Bir kaydın başlığı kavramsal olarak <code>struct logger_entry</code> biçimindedir:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">u16</span><span class="nm">len</span></div>
+  <div class="bitcell k"><span class="r">u16</span><span class="nm">hdr_size</span></div>
+  <div class="bitcell"><span class="r">i32</span><span class="nm">pid</span></div>
+  <div class="bitcell"><span class="r">u32</span><span class="nm">tid</span></div>
+  <div class="bitcell"><span class="r">u32</span><span class="nm">sec</span></div>
+  <div class="bitcell"><span class="r">u32</span><span class="nm">nsec</span></div>
+  <div class="bitcell sec"><span class="r">u32</span><span class="nm">lid</span></div>
+  <div class="bitcell sec"><span class="r">u32</span><span class="nm">uid</span></div>
+  <div class="bitcell wide"><span class="r">payload</span><span class="nm">priority (1B) · tag\\0 · mesaj\\0</span></div>
+  <span class="legend">Başlık: len = yük uzunluğu · hdr_size = başlık boyutu (k) · pid/tid/sec/nsec = kim, ne zaman · lid = hangi tampon · uid (sec) = üreten sürecin kimliği; erişim denetiminin dayanağı budur. Metin tamponlarında yük = öncelik baytı + tag + mesaj; events tamponunda ise ikili kodlanmış tipli değerler.</span>
+</div>
+<p>Dikkat edilecek nokta: <code>uid</code> alanını <em>uygulama değil çekirdek/soket katmanı</em> doldurur (<code>SO_PASSCRED</code> ile gelen kimlik). Böylece bir uygulama başka bir UID adına log üretemez — tıpkı Binder'ın çağıran UID'ini güvenle eklemesi gibi (bkz. [[android-services]]).</p>
+<div class="manpage src-aosp"><div class="ref">system/logging · liblog</div><p class="orig">Android uses the liblog library for general system logging.</p><p>Tüm log yolları liblog'da birleşir; format, öncelik ve tampon seçimi tek yerden yönetilir. Native <code>__android_log_buf_write</code> ile doğrudan belirli bir tampona (ör. events) da yazılabilir. Bu merkezîlik, Android'i bir dosyaya <em>append</em> eden klasik syslog'dan ayıran temel karardır.</p></div>
 
-<h3>3. Priority ve tag ile filtreleme</h3>
-<p>Her log satırının bir priority seviyesi ve bir tag'i vardır. Priority sıralaması düşükten yükseğe: V (Verbose), D (Debug), I (Info), W (Warn), E (Error), F (Fatal). logcat'te <code>ActivityManager:I *:S</code> gibi tag:priority filtreleriyle gürültüyü kısarsın — buradaki <code>*:S</code> "diğer her şeyi sustur (Silent)" demektir.</p>
+<h3>4. Priority, tag ve logcat biçimi</h3>
+<p>Her kaydın bir <strong>priority</strong> (öncelik) seviyesi ve bir <strong>tag</strong>'i vardır. Öncelik düşükten yükseğe: V (Verbose), D (Debug), I (Info), W (Warn), E (Error), F (Fatal) — artı yalnızca filtrede kullanılan S (Silent). <code>&lt;android/log.h&gt;</code>'de bunlar sayısaldır: <code>ANDROID_LOG_VERBOSE=2</code> … <code>FATAL=7</code>, <code>SILENT=8</code>. logcat her satırı tarih, PID/TID, öncelik, tag ve mesaj alanlarıyla gösterir; biçim <code>-v</code> ile seçilir (<code>brief</code>, <code>time</code>, <code>threadtime</code> — PID ve TID'i birlikte veren varsayılan).</p>
 <div class="deflist">
-<div><dt>V / D</dt><dd>Verbose / Debug — geliştirme sırasında; release build'de genelde kapalı.</dd></div>
-<div><dt>I</dt><dd>Info — normal çalışma bilgisi.</dd></div>
-<div><dt>W / E</dt><dd>Warn / Error — beklenmeyen ama kurtarılabilir / gerçek hata.</dd></div>
-<div><dt>F</dt><dd>Fatal — ölümcül; genelde bir çökme (crash) eşlik eder.</dd></div>
+<div><dt>Filtre sözdizimi</dt><dd><code>logcat ActivityManager:I *:S</code> → "ActivityManager tag'inden I ve üstü, diğer her şey sessiz". <code>*:S</code> = gürültüyü tümüyle sustur; önce susturup sonra ilgilendiğin tag'i açmak en temiz filtredir.</dd></div>
+<div><dt>Çevre / özellik</dt><dd><code>ANDROID_LOG_TAGS</code> ortam değişkeni ve <code>log.tag.&lt;TAG&gt;</code> özellikleri, bir tag'in hangi öncelikten itibaren üretileceğini çalışma anında ayarlar — <code>Log.isLoggable()</code> bunu sınar.</dd></div>
+<div><dt>Zaman damgası</dt><dd>Varsayılan <code>-v threadtime</code> cihazın yerel saatini verir; dağıtık analiz için <code>-v epoch</code> / <code>-v UTC</code> daha güvenlidir.</dd></div>
 </div>
+<div class="manpage src-docs"><div class="ref">logcat · filtre ve biçim</div><p class="orig">A filter expression follows this format tag:priority ..., where tag indicates the tag of interest and priority indicates the minimum level of priority to report for that tag.</p><p>Her filtre bir <code>tag:priority</code> çiftidir ve o tag için <em>asgari</em> önceliği belirtir; birden çok çift zincirlenir. Bu, binlerce satırlık bir akışta yalnızca ilgili bileşeni görmenin yoludur.</p></div>
 
-<h3>4. statsd ve metrikler</h3>
-<p>Log satırları insan okuması içindir; sistem geneli ölçümler için <strong>statsd</strong> kullanılır. statsd, atom adı verilen yapısal olayları toplar — pushed atom olay olduğu anda gönderilir, pulled atom'u ise statsd periyodik olarak çeker. Bir config'e göre bunları birleştirir ve metrik üretir; pil, performans ve kullanım telemetrisi bunun üstüne kuruludur. Ham log'un aksine statsd verisi yapısaldır ve toplu analiz için uygundur.</p>
+<h3>5. events buffer: yapısal (binary) loglar ve event-log-tags</h3>
+<p>main/system tamponları serbest metindir; <strong>events</strong> tamponu ise farklıdır: insan için değil, <em>makine</em> için yazılır. Her olay sayısal bir tag kimliğiyle ve tipli ikili değerlerle (int, long, float, string, list) kodlanır. Bu kimlikleri okunur adlara ve alan şemalarına <code>event-log-tags</code> kayıt dosyası eşler (ör. <code>30023 am_proc_start (User|1|5),(PID|1|5),...</code>). logcat bu dosyayı kullanarak ikili kaydı çözüp gösterir. Java tarafı <code>android.util.EventLog</code>, native taraf <code>&lt;log/log_event_list.h&gt;</code> ile yazılır.</p>
+<p>Neden yapısal? Çünkü <code>am_proc_start</code>, <code>am_anr</code>, <code>sysui_action</code> gibi olaylar sonradan toplu olarak ayrıştırılacaktır; serbest metin ayrıştırma kırılgandır, oysa tipli alanlar deterministiktir. Aynı felsefe bir üst katmanda <strong>statsd</strong>'ye uzanır: statsd "atom" adı verilen yapısal olayları (bir config'e göre, kimi olay anında <em>push</em>, kimi periyodik <em>pull</em>) toplar; pil, performans ve kullanım telemetrisi ham logun değil bu yapısal akışın üstüne kurulur.</p>
+<div class="manpage src-aosp"><div class="ref">system/logging · event.logtags</div><p>Her satır bir olay: <code>&lt;tag-no&gt; &lt;ad&gt; (&lt;alan&gt;|&lt;tip&gt;|&lt;birim&gt;)...</code>. Derleme bu tanımları toplar; üretici sayısal tag ile yazar, okuyucu adla çözer. Böylece ikili kayıt hem kompakt hem de şema sahibidir — serbest metnin aksine alanları isimlidir.</p></div>
 
-<h3>5. Sistem izleme: atrace, Perfetto, eBPF</h3>
-<p>Tek tek log satırlarının ötesinde, zaman içindeki davranışı görmek için tracing araçları vardır. atrace/ftrace, kernel ve framework olaylarını bir zaman çizelgesine yazar; Perfetto bunları toplayıp görselleştirir (CPU, scheduling, binder transaction'ları, frame kaçakları/jank). Android ayrıca ağ ve I/O sayaçları için eBPF kullanır; ptrace tabanlı araçlar (debuggerd, strace) tek bir process'i yakından izler. Loglama "ne oldu"yu, tracing ise "ne zaman ve ne kadar sürdü"yü yanıtlar.</p>`
+<h3>6. Gizlilik: READ_LOGS, loglardaki PII ve uygulama başına yalıtım (savunma)</h3>
+<p>Loglar düşünüldüğünden çok daha fazla <strong>kişisel veri (PII)</strong> sızdırabilir: oturum token'ları, konum, telefon numarası, dosya yolları, hatta kazara basılmış parolalar. Bu yüzden Android, "herkes tüm logu okuyabilir" modelini terk etmiştir. İki katmanlı savunma vardır:</p>
+<div class="deflist">
+<div><dt>UID'e göre filtreleme</dt><dd>logd, bir okuyucuya yalnızca <em>kendi UID'ine ait</em> kayıtları verir. logcat'in gördüğü akış, logger_entry'deki <code>uid</code> alanına göre okuyucunun kimliğiyle eşleşenlerle sınırlanır (okuyucu ayrıcalıklı değilse).</dd></div>
+<div><dt>READ_LOGS ayrıcalıklı izindir</dt><dd>Tüm cihaz logunu okumak <code>READ_LOGS</code> iznini gerektirir ve bu izin üçüncü-taraf uygulamalara <em>verilmez</em> (<code>signature|privileged|development</code> seviyesi). Android 4.1 (Jelly Bean)'den beri sıradan bir uygulama <code>logcat</code> çağırsa bile yalnızca kendi loglarını görür.</dd></div>
+</div>
+<p>Bu kısıtın anlamı, her uygulamanın ayrı bir UID altında koştuğu sandbox modeliyle doğrudan bağlıdır: UID yalıtımı olmasaydı "yalnızca kendi logunu gör" kuralının bir dayanağı olmazdı (bkz. [[android-sandbox]]). Savunma dersi geliştirici için nettir: hassas veriyi hiç loglamamak en güvenli yoldur, çünkü bir ADB oturumu (shell UID'i geniş okuma hakkına sahiptir) ya da bir bugreport, loglanan her şeyi dışarı taşır.</p>
+<div class="manpage src-docs"><div class="ref">Gizlilik · uygulama logları</div><p>Belgeler, bir uygulamanın yalnızca kendi loglarına erişebildiğini ve tüm sistem logunu okumanın ayrıcalıklı bir izin istediğini vurgular. Pratik sonuç: logcat'e PII basmak, onu cihazdaki ayrıcalıklı bileşenlere ve her tanılama anlık görüntüsüne açmak demektir.</p></div>
+
+<h3>7. Native çöküş: debuggerd, crash_dump ve tombstone</h3>
+<p>Java istisnaları ART tarafından yakalanıp yığın izi loglanır; ama bir <em>native</em> çöküş (C/C++ kodunda SIGSEGV, SIGABRT, SIGBUS, SIGILL…) çekirdekten bir sinyal olarak gelir. Bunu <strong>debuggerd</strong> yakalar. Her sürecin başında bionic libc, <code>debuggerd_init</code> ile ölümcül sinyaller için bir <strong>sinyal işleyici</strong> kurar (bkz. [[android-bionic]] — linker/libc süreç başlarken bu kancayı yerleştirir). Çöküş anında:</p>
+<ul>
+<li>Çekirdek ölümcül sinyali teslim eder; bionic'in debuggerd işleyicisi devreye girer ve hatalı adres/sinyal bilgisini (<code>siginfo</code>) saklar.</li>
+<li>İşleyici, çöken sürecin kendi belleğine fazla dokunmadan ayrı bir yardımcıyı — <code>crash_dump64</code> / <code>crash_dump32</code> — başlatır (çöken süreç güvenilmezdir; analizi dışarıdan yapmak daha sağlamdır).</li>
+<li><code>crash_dump</code>, çöken sürece <strong>PTRACE_SEIZE</strong> ile bağlanır (bkz. [[reverse-dynamic]] — ptrace aynı ilkel), register'ları okur, <code>libunwindstack</code> ile yığını geri izler (unwind), <code>/proc/&lt;pid&gt;/maps</code>'i okuyarak adresleri kütüphane+ofset'e çevirir.</li>
+<li>Sonucu bir metin olarak <strong>tombstoned</strong> daemon'ına iletir; o da bunu <code>/data/tombstones/</code> altına kalıcılaştırır.</li>
+</ul>
+<p>Kavramsal olarak bir <strong>tombstone</strong>, native bir çöküş için ne ise, bir macOS crash report'u (ReportCrash'in ürettiği) bir Mac uygulama çöküşü için odur: çöküş anının ayrıntılı, insan-okunur bir raporu. (Çekirdek düzeyindeki karşılığı ise bir panik günlüğüdür — süreç değil tüm sistem çöker.)</p>
+<div class="manpage src-aosp"><div class="ref">system/core · debuggerd</div><p>Modern Android'de merkezî tek bir debuggerd yoktur; çöküş başına bir <code>crash_dump</code> süreci çalışır ve kalıcılaştırmayı <code>tombstoned</code> yapar. Ayrıştırma dışarıdan (ptrace ile) yapılır, çünkü çöken sürecin yığını/heap'i bozuk olabilir. (Android 7 öncesinde tek bir debuggerd daemon'ına bağlanma modeli kullanılırdı.)</p></div>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals</div><p>Levin tombstone'u bir sürecin "ölüm tutanağı" diye tanımlar: sinyal, register'lar ve geri izlenmiş yığın, çöküşün nedenini sonradan okunabilir kılar. Vurguladığı ders, crash analizinin canlı süreç yerine bu dondurulmuş kayıt üzerinde (post-mortem) yapılabilmesidir. (Paraphrase; ayrıntı için ilgili cilde bakın.)</p></div>
+
+<h3>8. Tombstone anatomisi: bir çöküşün donmuş fotoğrafı</h3>
+<p>Bir tombstone düz metindir ama zengindir; başlıca bölümleri:</p>
+<div class="deflist">
+<div><dt>Başlık</dt><dd>Build fingerprint, ABI (arm64/arm), <code>Timestamp</code>, <code>pid</code>/<code>tid</code>/süreç adı/thread adı. "Hangi sürümde, hangi süreç, hangi thread çöktü."</dd></div>
+<div><dt>Sinyal satırı</dt><dd><code>signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x...</code> — hangi sinyal, alt kodu ve <strong>hatalı adres</strong>. Bir <code>abort message</code> varsa (ör. <code>CHECK</code> başarısızlığı, <code>fortify</code> yakalaması) hemen altında görünür.</dd></div>
+<div><dt>Register'lar</dt><dd>Çöküş anındaki tüm register seti (x0–x30, sp, pc…). <code>pc</code> hatanın hangi komutta olduğunu söyler.</dd></div>
+<div><dt>backtrace</dt><dd>Geri izlenmiş çağrı yığını; her kare <code>#NN pc OFFSET  libkütüphane.so (fonksiyon+ofset) (BuildId: ...)</code>. BuildId, kareyi doğru sembol dosyasıyla eşleştirmeyi (symbolication) sağlar.</dd></div>
+<div><dt>memory near registers</dt><dd>Her register'ın gösterdiği adresin çevresindeki bellek dökümü — işaretçinin neyi gösterdiğini anlamaya yarar.</dd></div>
+<div><dt>memory map + open files</dt><dd><code>/proc/&lt;pid&gt;/maps</code>'in anlık kopyası ve açık dosya tanıtıcıları; hatalı adresin hangi bölgeye düştüğünü bulmak için.</dd></div>
+<div><dt>logcat kuyruğu</dt><dd>Çöküş anından hemen önceki log satırları — bağlamı tamamlar.</dd></div>
+</div>
+<p>tombstoned, dosyaları <code>tombstone_00</code> … <code>tombstone_09</code> olarak halka biçiminde tutar (varsayılan ~10 kayıt); en eskinin üstüne yazar. Ayrıntılı bir çöküş fotoğrafı gerekiyorsa çekirdek ayrıca bir <strong>core dump</strong> (ELF <code>ET_CORE</code>) üretebilir; tombstone insan-okunur özet, core ise gdb/lldb ile açılabilen tam bellek görüntüsüdür (bkz. [[android-bionic]] — tombstone ve core dump birlikte anlatılır).</p>
+
+<h3>9. ANR: Application Not Responding, SIGQUIT ve thread dökümü</h3>
+<p>Çöküş sürecin <em>ölmesidir</em>; <strong>ANR</strong> ise sürecin <em>donmasıdır</em> — ana (UI) thread'i bir işte takılıp olayları zamanında işleyemez. Bir ANR, çeşitli zaman aşımı sınırlarıyla saptanır (tipik/varsayılan değerler, sürüme göre değişir): girdi (input dispatch) ~5 sn, foreground broadcast ~10 sn / background ~60 sn, foreground service ~20 sn, ContentProvider yayınlama. Zaman aşımını <code>system_server</code>'daki ActivityManager (modern sürümde <code>AnrHelper</code>) yakalar.</p>
+<p>Donmuş süreçten bilgi almak için çekirdek araçları yetmez — süreç çalışıyor ama ana thread bloke. Çözüm zarif: ActivityManager, donan sürece bir <strong>SIGQUIT</strong> (sinyal 3) gönderir. ART çalışma zamanının özel bir thread'i, <strong>SignalCatcher</strong>, bu sinyali bekler ve tüm thread'lerin yığın izini (Java + native) bir trace dosyasına döker (<code>/data/anr/</code> altında). Bu döküm "ana thread tam olarak nerede, hangi kilidi bekliyor" sorusunu yanıtlar — tipik suçlular main thread'de ağ/IO, bir binder çağrısında kilitlenme ya da deadlock'tur. Uygulamanın ana thread'ini neyin bloke ettiği, uygulama anatomisiyle (Looper/Handler/MessageQueue) doğrudan bağlıdır (bkz. [[android-app]]).</p>
+<p>Bunu <code>system_server</code>'ın kendi <strong>Watchdog</strong>'uyla karıştırmamak gerekir: Watchdog <em>uygulamaları</em> değil, system_server'ın kendi kilit kuyruklarını yoklar; ana işleyiciler onlarca saniye yanıt vermezse Watchdog system_server'ı bilerek öldürür (donmuş bir system_server kullanılamaz cihaz demektir) ve Zygote onu yeniden doğurur (soft reboot).</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · ANR</div><p>ANR, bir uygulamanın ana thread'i çok uzun süre engellendiğinde tetiklenir; sistem, tanı için SIGQUIT ile tüm thread yığınlarını döktürür. Döküm, hangi thread'in neyi beklediğini gösterir — çözümün başlangıç noktası ana thread'deki uzun işi bulmaktır.</p></div>
+
+<h3>10. Cihaz tanılama: bugreport/dumpstate, DropBox ve tracing</h3>
+<p>Tek bir log ya da tombstone bazen yetmez; bir hatayı anlamak için cihazın tüm durumunun anlık görüntüsü gerekir. Bunu <strong>dumpstate</strong> üretir (<code>adb bugreport</code> onu tetikler): tüm log tamponları, <code>dmesg</code>, her servisin <code>dumpsys</code> dökümü, tombstone'lar, ANR trace'leri, <code>/proc</code> bilgileri tek bir zip'te toplanır. Bir <strong>bugreport</strong>, cihazın o andaki tanısal fotoğrafıdır — ve tam da bu yüzden loglanan her PII'yi içinde taşır.</p>
+<p>Geçici halka tamponlarının aksine bazı olaylar <em>kalıcı</em> saklanmalıdır: çökmeler, ANR'ler, system_server yeniden başlatmaları. Bunun için <strong>DropBoxManager</strong> vardır: ActivityManager önemli sistem olaylarını <code>/data/system/dropbox</code> altında, hız ve boyut sınırlı biçimde saklar; <code>dumpsys dropbox</code> ile okunur. Böylece cihaz yeniden başlasa bile "ne zaman ne çöktü" kaydı kalır.</p>
+<p>Loglama "ne oldu"yu yanıtlar; <strong>tracing</strong> ise "ne zaman ve ne kadar sürdü"yü. <code>atrace</code> userspace olaylarını (<code>android.os.Trace</code> / <code>ATRACE_*</code>), <code>ftrace</code> ise çekirdek olaylarını bir zaman çizelgesine yazar; <strong>Perfetto</strong> (eski systrace'in yerine) bunları toplayıp birleşik bir zaman çizelgesinde görselleştirir (CPU, scheduling, binder transaction'ları, frame kaçakları/jank). Çekirdeği daha düşük maliyetle, programlanabilir biçimde örneklemek gerektiğinde ise eBPF devreye girer; aynı çekirdek-içi gözlem felsefesi [[linux-ebpf]] modülünün konusudur.</p>`
   },
   underHood: {
-    html: '<p class="prose">Bir log satırının çekirdeğe kadar inmeden kat ettiği yol kısadır ama birkaç bileşenden geçer:</p>' +
+    heading: 'Kaputun altında: bir native çöküşün tombstone\'a yolculuğu',
+    html: '<p class="prose">Lab bir log satırının yazma yolunu (app → liblog → logdw soketi → logd → logcat) gösterdi. Burada ise diğer uçtaki zinciri açıyoruz: bir native süreç SIGSEGV ile çöktüğünde, çekirdeğin sinyal teslim etmesinden <code>/data/tombstones/</code>\'a bir tombstone düşmesine kadarki yol (AOSP dosyaları cs.android.com\'da okunabilir):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Log.d() / Log.i()</span><span class="where">android.util.Log</span><p>Java API; seviye, etiket ve mesajı alır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">__android_log_write</span><span class="where">liblog</span><p>Native katman; kaydı ikili biçime koyar ve soket üzerinden gönderir.</p></div></li>' +
-      '<li class="boundary"><div>yerel soket · /dev/socket/logdw</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">logd (LogBuffer)</span><span class="where">system/logging/logd</span><p>Kaydı türüne göre ilgili halka tamponuna ekler; dolunca en eskiyi atar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">logcat / logdr soketi</span><span class="where">system/logging</span><p>Okuyucular logd\'ye bağlanıp tamponu ve canlı akışı alır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CPU + MMU</span><span class="where">donanım</span><p>Süreç geçersiz bir adrese erişir; MMU bir sayfa hatası üretir, çekirdek bunu çözülemez bulup ölümcül bir sinyale (SIGSEGV) çevirir. Hatalı adres <code>siginfo</code>\'ya yazılır.</p></div></li>' +
+      '<li class="boundary"><div>sinyal sınırı · çekirdek → süreç</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:system/core/debuggerd/handler/debuggerd_handler.cpp" target="_blank" rel="noopener">debuggerd signal handler</a><span class="where">bionic + system/core/debuggerd/handler</span><p>Süreç başlarken <code>debuggerd_init</code> ile kurulan işleyici ölümcül sinyali yakalar; sinyali, hatalı adresi ve register durumunu toplar. Çöken sürecin kendisine güvenilmez, bu yüzden analizi dışarıya devreder.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:system/core/debuggerd/crash_dump.cpp" target="_blank" rel="noopener">crash_dump64 / crash_dump32</a><span class="where">system/core/debuggerd</span><p>İşleyici bu yardımcıyı başlatır. crash_dump, çöken sürece <code>PTRACE_SEIZE</code> ile bağlanır — ptrace burada da debugger ile aynı ilkeldir (bkz. [[reverse-dynamic]]).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">register oku · unwind · /proc/pid/maps</span><span class="where">libdebuggerd + libunwindstack</span><p>crash_dump register\'ları okur, <code>libunwindstack</code> ile yığını geri izler ve <code>/proc/&lt;pid&gt;/maps</code>\'i okuyup her adresi kütüphane+ofset\'e çevirir (symbolication). Tombstone metni burada oluşur.</p></div></li>' +
+      '<li class="boundary"><div>kalıcılaştırma sınırı · crash_dump → tombstoned</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:system/core/debuggerd/tombstoned/tombstoned.cpp" target="_blank" rel="noopener">tombstoned</a><span class="where">system/core/debuggerd/tombstoned</span><p>crash_dump\'ın ürettiği raporu alır ve <code>/data/tombstones/tombstone_NN</code> olarak yazar (halka, varsayılan ~10 kayıt). Ayrıca kısa bir özeti <code>crash</code> log tamponuna düşürür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ActivityManager → DropBox + diyalog</span><span class="where">frameworks/base · system_server</span><p>AMS çöküşü fark eder: kalıcı kayıt için <code>DropBoxManager</code>\'a yazar (<code>data_app_crash</code>) ve kullanıcıya "uygulama durdu" diyaloğunu gösterir. Tanılamanın kalıcı izi böyle oluşur.</p></div></li>' +
       '</ol>' +
-      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Araç</th><th>Ne toplar</th><th>Nasıl</th></tr></thead><tbody>' +
-      '<tr><td><b>logd / logcat</b></td><td>Metin logları</td><td>Halka tamponları, türlere ayrık</td></tr>' +
-      '<tr><td><b>statsd</b></td><td>Sayısal metrikler (pil, ağ, kullanım)</td><td>Atom\'lar + yapılandırma; pull/push</td></tr>' +
-      '<tr><td><b>eBPF</b></td><td>Çekirdek olayları (I/O, ağ, zamanlama)</td><td>Çekirdekte program, düşük maliyet</td></tr>' +
-      '<tr><td><b>ptrace / inotify</b></td><td>Süreç izleme / dosya değişimi</td><td>Hata ayıklama ve dosya olayları</td></tr>' +
-      '</tbody></table></div>'
+      '<p class="prose" style="margin-top:14px">Dikkat: bu yol yalnızca <strong>ölümcül sinyaller</strong> içindir. Bir <strong>ANR</strong> farklı akar — süreç çökmez, donar; ActivityManager donan sürece <code>SIGQUIT</code> (sinyal 3) gönderir, ART\'ın <code>SignalCatcher</code> thread\'i tüm thread yığınlarını <code>/data/anr/</code>\'a döker. İkisinin ortak noktası, tanının <em>sürecin dışından</em> ve <em>sinyal protokolüyle</em> yürütülmesidir.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Belirli bir tamponu oku', p: 'logcat türe göre ayrı tamponlardan okur. Yalnızca uygulama loglarını (main) ya da sistem loglarını (system) seçebilirsin (temsilî çıktı).',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb logcat -b main -v time', pre: '<span class="c">$</span> adb logcat -b main -v time\n10-19 01:40:12.221 D/MainActivity( 4120): onCreate basladi\n10-19 01:40:12.233 I/ActivityManager(  712): START u0 {act=MAIN}\n10-19 01:40:12.419 <span class="hi">E/OkHttp( 4120): baglanti zaman asimi</span>' }] },
-      { h3: '2. Tampon boyutlarını gör / büyüt', p: 'Halka tamponu dolunca log kaybı yaşarsın. Boyutları listeleyip büyütebilirsin.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb logcat -g; adb logcat -G 1M', pre: '<span class="c">$</span> adb logcat -g\nmain: ring buffer is 256 KiB (max 2 MiB)\nsystem: ring buffer is 256 KiB\n<span class="c">$</span> adb logcat -G 1M   # main tamponunu 1 MiB yap</span>' }] },
-      { h3: '3. Metrikler: statsd', p: 'Sayısal sistem metrikleri logcat\'te değil statsd\'de toplanır; dumpsys ile özetine bakabilirsin.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell dumpsys stats', pre: '<span class="c">$</span> adb shell dumpsys stats\n<span class="c"># kayıtlı atom\'lar, metrik yapılandırmaları (config)</span>' }] }
+      { h3: '1. events tamponunu oku (yapısal/ikili)', p: 'events tamponu serbest metin değildir; ikili kodlanmış olaylar event-log-tags ile çözülerek gösterilir. -d "dump edip çık", canlı akmaz. Her satır bir sistem olayıdır; köşeli parantez içindeki tipli alanlara dikkat et.',
+        shells: [{ label: 'adb · deney (cihaz gerekir) · temsilî çıktı', copy: 'adb logcat -b events -d | head', pre: '<span class="c">$</span> adb logcat -b events -d | head\n10-19 01:40:12.102 I/am_proc_start(  712): [0,4120,10234,com.ornek.app,activity,...]\n10-19 01:40:12.455 I/am_pss        (  712): [4120,10234,com.ornek.app,...]\n10-19 01:40:13.001 I/sysui_action (  980): [321,0]\n<span class="c"># alanlar event-log-tags şemasına göre adlandırılır; serbest metin değil</span>' }] },
+      { h3: '2. Yalnızca hataları süz', p: 'Filtre sözdizimi tag:priority. Burada *:E "her tag\'den yalnızca Error ve üstü" demektir; gürültüyü tek hamlede keser. Bir sorunu kovalarken ilk refleks budur.',
+        shells: [{ label: 'adb · deney (cihaz gerekir) · temsilî çıktı', copy: 'adb logcat *:E -d', pre: '<span class="c">$</span> adb logcat *:E -d\n10-19 01:40:12.419 <span class="hi">E/OkHttp  ( 4120): baglanti zaman asimi</span>\n10-19 01:40:14.882 <span class="hi">E/AndroidRuntime( 4120): FATAL EXCEPTION: main</span>\n<span class="c"># yalnızca E/F öncelikli satırlar; V/D/I/W elenir</span>' }] },
+      { h3: '3. Bir tombstone\'u oku (root gerekir)', p: 'Native bir çöküş /data/tombstones/ altına ayrıntılı bir rapor bırakır. Bu dizin yalnızca ayrıcalıklı okunur (root). Başlıktaki signal/fault addr ve backtrace, çöküşün nedenini verir.',
+        shells: [{ label: 'adb · deney (root\'lu cihaz) · temsilî çıktı', copy: 'adb shell su 0 cat /data/tombstones/tombstone_00', pre: '<span class="c">$</span> adb shell su 0 cat /data/tombstones/tombstone_00\n*** *** *** *** *** *** *** *** *** *** *** *** ***\nBuild fingerprint: \'Android/...\'\npid: 4120, tid: 4120, name: com.ornek.app\n<span class="hi">signal 11 (SIGSEGV), code 1 (SEGV_MAPERR), fault addr 0x0</span>\n    x0  0000000000000000  x1  ...\nbacktrace:\n      #00 pc 0001a2b4  libornek.so (hesapla+36) (BuildId: ab12...)\n      #01 pc 0003f0c8  libornek.so (main+120)\n<span class="c"># fault addr 0x0 → null pointer dereference</span>' }] },
+      { h3: '4. Tüm cihazın tanısal anlık görüntüsü (bugreport)', p: 'dumpstate tüm log tamponlarını, dmesg\'i, her servisin dumpsys\'ini, tombstone ve ANR trace\'lerini tek bir zip\'te toplar. Büyük ve yavaştır; içinde loglanan her PII bulunur, dikkatli paylaş.',
+        shells: [{ label: 'adb · deney (cihaz gerekir) · temsilî çıktı', copy: 'adb bugreport bugreport.zip', pre: '<span class="c">$</span> adb bugreport bugreport.zip\n[=========          ] 45% ...\nwrote bugreport.zip\n<span class="c"># içerik: log tamponları + dmesg + dumpsys + tombstones + ANR traces</span>' }] },
+      { h3: '5. Kalıcı sistem olayları (DropBox)', p: 'Halka tamponları uçucudur; çökme/ANR gibi olaylar DropBoxManager ile /data/system/dropbox altında kalıcı saklanır. dumpsys ile etiketlerini listeleyebilirsin.',
+        shells: [{ label: 'adb · deney (cihaz gerekir) · temsilî çıktı', copy: 'adb shell dumpsys dropbox --print', pre: '<span class="c">$</span> adb shell dumpsys dropbox --print | head\nDrop box contents: 128 entries\n2026-11-20 ... <span class="hi">data_app_crash</span> (text, 8.2 KB)\n2026-11-20 ... <span class="hi">system_server_anr</span> (text, 41 KB)\n<span class="c"># yeniden başlatma sonrası da kalır; "ne zaman ne çöktü" kaydı</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'logcat\'te çok eski loglar neden görünmez?', opts: ['Şifrelenir', 'Halka tamponu dolunca en eski satır silinir', 'logcat sadece hataları tutar'], answer: 'Halka tamponu dolunca en eski satır silinir',
-        ok: 'Doğru. Tampon sabit boyutludur; dolduğunda yeni satır için en eski satır atılır (ring buffer). Daha fazlası için -G ile büyütülür.', no: 'İpucu: tampon sabit boyutlu bir ring buffer. Dolunca ne olur?' },
       { q: 'Bir uygulama çöktüğünde logları neden yine de görülebilir?', opts: ['Loglar uygulama belleğinde durur', 'Loglar ayrı bir daemon\'da (logd) tutulur', 'logcat uygulamayı yeniden başlatır'], answer: 'Loglar ayrı bir daemon\'da (logd) tutulur',
-        ok: 'Doğru. liblog kaydı sokete yazar, logd ayrı bir süreçte saklar. Uygulama çökse de log logd\'de kalır.', no: 'İpucu: log, uygulamanın kendi belleğinde mi yoksa ayrı bir yerde mi tutuluyor?' },
-      { q: 'Çekirdek olaylarını (I/O, ağ) düşük maliyetle örneklemek için hangisi kullanılır?', opts: ['logcat', 'statsd', 'eBPF'], answer: 'eBPF',
-        ok: 'Doğru. eBPF çekirdekte çalışan küçük programlarla olayları düşük maliyetle toplar; logcat metin logu, statsd ise üst düzey metrik içindir.', no: 'İpucu: çekirdek içinde çalışan, düşük maliyetli gözlem teknolojisi hangisiydi?' }
+        ok: 'Doğru. liblog kaydı /dev/socket/logdw soketine yazar, logd ayrı bir süreçte saklar. Uygulama çökse de log logd\'de kalır.', no: 'İpucu: log, uygulamanın kendi belleğinde mi yoksa ayrı bir yerde mi tutuluyor?' },
+      { q: 'Native bir çöküşte tombstone\'u fiilen kim yazar?', opts: ['Çöken sürecin kendisi devam ederek', 'crash_dump/debuggerd, çöken sürece ptrace ile bağlanıp', 'logd, tamponu diske dökerek'], answer: 'crash_dump/debuggerd, çöken sürece ptrace ile bağlanıp',
+        ok: 'Doğru. bionic\'in sinyal işleyicisi crash_dump\'ı başlatır; o PTRACE_SEIZE ile bağlanır, register + unwind + /proc/maps okur, tombstoned de /data/tombstones/\'a yazar. Analiz sürecin dışından yapılır.', no: 'İpucu: çöken sürece güvenilmez; analizi dışarıdan yapan yardımcı hangi ilkelle bağlanır?' },
+      { q: 'Bir ANR\'de tüm thread yığınları hangi mekanizmayla dökülür?', opts: ['SIGSEGV ile çöküp tombstone', 'SIGQUIT (sinyal 3) → ART SignalCatcher thread dökümü', 'logcat -b crash'], answer: 'SIGQUIT (sinyal 3) → ART SignalCatcher thread dökümü',
+        ok: 'Doğru. ActivityManager donan sürece SIGQUIT yollar; ART\'ın SignalCatcher thread\'i tüm thread yığınlarını /data/anr/\'a döker. ANR çöküş değil donmadır; süreç yaşamaya devam eder.', no: 'İpucu: süreç çökmez, donar. Thread dökümünü tetikleyen özel sinyal hangisiydi?' },
+      { q: 'Sıradan bir uygulama neden diğer uygulamaların loglarını okuyamaz?', opts: ['Loglar şifrelidir', 'READ_LOGS ayrıcalıklı izindir; logd kayıtları UID\'e göre filtreler', 'logcat yalnızca root\'ta çalışır'], answer: 'READ_LOGS ayrıcalıklı izindir; logd kayıtları UID\'e göre filtreler',
+        ok: 'Doğru. Loglar PII sızdırabilir; bu yüzden logd okuyucuya yalnızca kendi UID\'ine ait satırları verir ve tüm logu okumak üçüncü-taraf uygulamalara verilmeyen READ_LOGS iznini gerektirir (Jelly Bean 4.1\'den beri). Sandbox\'taki ayrı UID bunu anlamlı kılar.', no: 'İpucu: loglar kişisel veri sızdırabilir. Hangi izin gerekir ve logd neye göre filtreler?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 8', title: 'Güç yönetimi', desc: 'PowerManagerService, wakelock, thermal ve Power HAL: Android pili nasıl korur?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I, Bölüm 12' },
-    { href: 'https://source.android.com/docs/core/tests/debug/understanding-logging', text: 'AOSP — Logging' },
-    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/logging/logd/', text: 'logd kaynağı', note: 'AOSP' }
+    { href: 'https://source.android.com/docs/core/tests/debug/understanding-logging', text: 'AOSP — Logging', note: 'logd, buffer\'lar, liblog' },
+    { href: 'https://source.android.com/docs/core/tests/debug/native-crash', text: 'AOSP — Native crash', note: 'debuggerd, tombstone' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/logging/logd/', text: 'logd kaynağı', note: 'LogBuffer, halka tamponları' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/logging/liblog/', text: 'liblog kaynağı', note: '__android_log_write, logger_entry' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/core/debuggerd/', text: 'debuggerd kaynağı', note: 'crash_dump, tombstoned' },
+    { href: 'https://developer.android.com/tools/logcat', text: 'logcat — komut satırı', note: 'filtre, öncelik, biçim' },
+    { href: 'https://perfetto.dev/docs/', text: 'Perfetto', note: 'atrace/ftrace tabanlı tracing' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'loglama + tombstone (paraphrase)' }
   ],
   pageTitle: 'Android Loglama'
 };

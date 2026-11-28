@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Verifier ve güvenli yürütme</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.chk { display: grid; gap: 7px; }
+.chk .c { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 12px; opacity: .45; transition: opacity .15s, border-color .15s, background .15s; }
+.chk .c.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.chk .c.fail.on { border-color: var(--bad); background: color-mix(in srgb, var(--bad) 12%, transparent); }
+.chk .c b { font-size: 13px; }
+.chk .c .v { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+.chk .c.on .v { color: var(--ink); }
+.chk .c .pass { color: var(--ok); } .chk .c .no { color: var(--bad); }
+/* tnum bit şeridi — linux-vm'den uyarlandı: bilinen/bilinmeyen bitler */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; text-align: center; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 13px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.u { border-color: var(--bad); background: var(--bad-soft); } .bitcell.u .nm { color: var(--bad); }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'ebpf',
+  crumbs: 'eBPF › verifier › modül 2',
+  eyebrow: 'Modül 2 · eBPF',
+  titleHTML: 'Verifier: çekirdeğe güvenli kodu nasıl kanıtlar?',
+  lede: 'eBPF\'in tüm güvenlik vaadi tek bir bileşene dayanır: verifier. Bir program çekirdekte çalışmadan önce, verifier onun güvenli olduğunu — sonlanacağını ve geçersiz bir şey yapmayacağını — statik olarak kanıtlamak zorundadır. Bu modül verifier\'ın nasıl düşündüğünü, neyi kanıtladığını ve neyi reddettiğini gösterir.',
+  meta: ['~30 dk', 'ön koşul: eBPF mimari modülü', 'çekirdek: Linux 5.3+', 'derinlik: docs + çekirdek kaynağı + deney'],
+  intuition: {
+    paras: [
+      'Bir çekirdek modülü yüklediğinde çekirdeğe "bana güven" dersin — hata yaparsan tüm sistem çöker. eBPF\'te bu güven ilişkisi tersine çevrilir: çekirdek sana güvenmez, bunun yerine programının güvenli olduğunu <b>kanıtlamanı</b> ister. Bu kanıtı yapan bileşen <b>verifier</b>\'dır ve <code>bpf()</code> yükleme çağrısının içinde, program daha hiç çalışmadan önce devreye girer.',
+      'Verifier programı çalıştırmaz; onu <b>statik olarak analiz eder</b>. Programın komut grafiğindeki tüm olası yolları simüle eder ve her adımda her register ve stack hücresinin ne tür bir değer tuttuğunu (bilinen bir sayı mı, bir map işaretçisi mi, bir paket işaretçisi mi, sınırları ne) takip eder. Eğer herhangi bir yolda güvensiz bir şey olabiliyorsa — sınır dışı erişim, başlatılmamış değer okuma, sonsuz döngü — <b>yükleme reddedilir</b>. Geçen programlar güvenlidir; bu yüzden eBPF üretim çekirdeğinde güvenle çalışır.'
+    ],
+    ideas: [
+      { b: 'Kanıt, güven değil', span: 'Çekirdek koda güvenmez; verifier güvenliği kanıtlar. Kanıtlanamayan her şey reddedilir (muhafazakâr/conservative).' },
+      { b: 'Tüm yolları simüle eder', span: 'Verifier olası dallanmaları dolaşıp her register\'ın tipini ve değer aralığını izler; soyut yorumlama (abstract interpretation) yapar.' },
+      { b: 'Reddetmek = güvende olmak', span: 'Verifier kararsızsa reddeder. Bu yüzden geçerli bir programın bile reddedilmesi olabilir; güvenlik tarafında yanılır.' }
+    ]
+  },
+  lab: {
+    heading: 'Verifier bir programı nasıl denetler?',
+    intro: 'Bir map\'ten okuyan basit bir programı verifier\'ın gözünden izle. Her adımda neyi kanıtladığını gör; sonra bir bug eklenince neden reddettiğini.',
+    codeLabel: 'denetlenen program',
+    cmd: '(verifier analizi)',
+    foot: 'Kavramsal. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: 'int prog(void *ctx) {' },
+      { t: '  int anahtar = 0;' },
+      { t: '  u64 *v = bpf_map_lookup_elem(&m, &anahtar);' },
+      { t: '  if (!v) return 0;        <span class="c">// NULL kontrolü</span>' },
+      { t: '  *v += 1;                 <span class="c">// güvenli: kontrol edildi</span>' },
+      { t: '  return 0;' },
+      { t: '}' },
+      { t: '<span class="c">// bug: if(!v) satırını sil → red</span>' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Giriş durumu', ci: 0, fail: false,
+        text: 'Verifier program girişinde register durumunu bilir: <code>ctx</code> geçerli bir bağlam işaretçisidir, diğer register\'lar başlatılmamıştır. Her adımda bu "soyut durumu" güncelleyecek.',
+        term: ['R1 = ctx (geçerli)', 'diğer register: başlatılmamış'] },
+      { pc: [3], title: 'Helper çağrısı: dönüş tipi', ci: 1, fail: false,
+        text: '<code>bpf_map_lookup_elem</code> çağrılır. Verifier bu helper\'ın dönüş tipini bilir: <b>"map değeri işaretçisi VEYA NULL"</b>. Yani <code>v</code> ya geçerli bir işaretçidir ya da NULL — henüz hangisi olduğu belli değil.',
+        term: ['v = PTR_TO_MAP_VALUE_OR_NULL', 'henüz dereference edilemez!'] },
+      { pc: [4], title: 'NULL kontrolü yolları ayırır', ci: 2, fail: false,
+        text: '<code>if (!v) return 0;</code> satırı verifier için kritiktir: iki yola ayrılır. "v NULL" yolunda fonksiyon döner (güvenli). "v NULL değil" yolunda ise verifier artık <code>v</code>\'nin <b>geçerli bir map işaretçisi</b> olduğunu <b>kanıtlamış</b> olur.',
+        term: ['yol A (v==NULL): return → güvenli', 'yol B (v!=NULL): v artık PTR_TO_MAP_VALUE'] },
+      { pc: [5,6], title: 'Güvenli dereference', ci: 3, fail: false,
+        text: 'Yalnızca "v geçerli" yolunda <code>*v += 1</code> çalışır. Verifier bu erişimin map değerinin sınırları içinde olduğunu bildiği için <b>izin verir</b>. Program tüm yollarda sonlanıyor ve her erişim güvenli — <b>kabul edildi.</b>',
+        term: ['*v: sınır içi map erişimi ✓', 'tüm yollar sonlanıyor ✓', 'VERIFIER: KABUL'] },
+      { pc: [8], title: 'Bug: kontrolü silersen', ci: 4, fail: true,
+        text: 'Şimdi <code>if (!v) return 0;</code> satırını silelim. Verifier <code>*v</code>\'ye geldiğinde <code>v</code> hâlâ <b>"işaretçi VEYA NULL"</b> durumundadır — NULL olabilir. NULL dereference çökme demektir. Verifier bunu kanıtlayamadığı için <b>yüklemeyi reddeder</b> ve genelde açıklayıcı bir hata verir. Hata çalışmadan önce, yükleme anında yakalanır.',
+        term: ['*v: v hâlâ MAP_VALUE_OR_NULL', 'NULL olabilir → güvensiz', 'VERIFIER: RED — "invalid mem access ... _or_null"'] }
+    ],
+    render: function (s, el, u) {
+      var checks = [
+        { b: 'Sonlanma (termination)', v: 'Tüm döngüler sınırlı mı? Program kesin bitiyor mu?', ok: true },
+        { b: 'Bellek güvenliği', v: 'Her okuma/yazma geçerli ve sınır içinde mi?', ok: !s.fail },
+        { b: 'Başlatılmış değer', v: 'Okunan her register/stack yazılmış mı?', ok: true },
+        { b: 'İzinli helper/erişim', v: 'Yalnızca bu program türüne izinli çağrılar mı?', ok: true },
+        { b: 'İşaretçi vs NULL', v: s.fail ? 'map işaretçisi NULL kontrolü OLMADAN dereference edildi' : 'NULL kontrolünden sonra güvenli dereference', ok: !s.fail }
+      ];
+      el.innerHTML = '<p class="lab-label">Verifier\'ın kanıtladıkları</p><div class="chk">' +
+        checks.map(function (c, i) {
+          var active = (i <= s.ci) || (s.fail && i === 4);
+          var failed = s.fail && (i === 1 || i === 4);
+          return '<div class="c' + (active ? ' on' : '') + (failed ? ' fail' : '') + '"><b>' + c.b +
+            '</b><div class="v">' + u.esc(c.v) + ' <span class="' + (failed ? 'no">✕ red' : 'pass">✓') + '</span></div></div>';
+        }).join('') + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: verifier güvenliği nasıl kanıtlar?',
+    html:
+      '<p class="lead">Laboratuvardaki NULL kontrolü hikâyenin yalnızca bir kesiti. Asıl mühendislik, verifier\'ın programı bir <b>yönlü grafik</b> olarak görüp tüm yolları gezmesinde, her register\'ın tipini ve değer aralığını (tnum) izlemesinde, sonlanmayı kanıtlamasında ve bütün bunları bir çökme ya da sızıntı olmadan yapmasında. Açıklamalar Türkçe özetlendi; çekirdek BPF dokümantasyonu ve <code>kernel/bpf/verifier.c</code> esas alındı, Learning eBPF yalnızca paraphrase edildi.</p>' +
+
+      '<h3>1. Verifier nerede ve nasıl devreye girer?</h3>' +
+      '<p>Bir eBPF programı çekirdeğe <code>bpf()</code> sistem çağrısının <code>BPF_PROG_LOAD</code> komutuyla girer; <code>bpftool</code> ve <code>libbpf</code> bu çağrıyı senin için sarmalar. Çekirdek tarafında yol <code>bpf_prog_load()</code> → <code>bpf_check()</code> şeklindedir: program <b>bir kez bile çalışmadan</b>, yükleme bağlamında verifier tüm analizi yapar. Analiz başarısızsa yükleme negatif bir hata döner (güvenlik ihlallerinde tipik olarak <code>-EACCES</code>, bozuk/biçimsiz programda <code>-EINVAL</code>) ve program hiç kurulmaz.</p>' +
+      '<p>Yükleme çağrısında kullanıcı alanı isteğe bağlı bir <b>log tamponu</b> (<code>log_buf</code>, <code>log_level</code>) geçer. Verifier analizini insan-okur biçimde buraya yazar: hangi komutta hangi register ne tutuyordu, nerede ve neden takıldı. Reddedilen bir programın neden "verifier log\'u bastığı" budur — hata mesajı, soyut yorumun o anki durumudur.</p>' +
+      '<div class="manpage src-docs"><div class="ref">docs.kernel.org/bpf/verifier</div><p>Belge verifier\'ı iki aşamalı anlatır: önce komut akış grafiğinin geçerliliği denetlenir, sonra her komut, tüm erişilebilir yollar boyunca, register durumları izlenerek yürütülürmüş gibi analiz edilir. <code>log_level</code> yükseldikçe her adımın register durumu da log\'a yazılır; bu, bir programın neden reddedildiğini okumanın birincil yoludur.</p></div>' +
+
+      '<h3>2. Program bir yönlü grafiktir: CFG ve DFS</h3>' +
+      '<p>Verifier ilk adımda programı bir <b>kontrol akış grafiğine</b> (control-flow graph) çevirir: düğümler komutlar, kenarlar dallanmalardır. <code>check_cfg()</code> bu grafı bir <b>derinlik öncelikli arama</b> (DFS) ile dolaşır; kenarları sınıflandırır ve iki şeyi arar: erişilemeyen (unreachable) kod ve <b>geri kenarlar</b> (back-edge) — yani bir komuta geri sıçrayan, döngü oluşturan kenarlar. Tarihsel olarak bir geri kenar görmek doğrudan reddetme sebebiydi: döngü yok demek, sonlanmayı kanıtlamanın en basit yoluydu.</p>' +
+      '<div class="manpage src-code"><div class="ref">kernel/bpf · verifier.c — check_cfg()</div><p><code>check_cfg()</code> her komutu DFS ile ziyaret eder, komutları <code>DISCOVERED</code>/<code>EXPLORED</code> olarak etiketler ve hâlâ keşif yığınındaki bir komuta dönen kenarı geri kenar olarak işaretler. Erişilemeyen komut ve grafiğin dışına sıçrayan atlama da burada yakalanır — asıl değer analizine başlamadan önce grafiğin sağlamlığı garanti edilir.</p></div>' +
+
+      '<h3>3. Sonlanma: döngü yasağından sınırlı döngülere</h3>' +
+      '<p>Genel halde bir programın sonlanıp sonlanmayacağına karar vermek imkânsızdır (durma problemi). Verifier bu yüzden pragmatik davranır. Eskiden kural keskin basitti: geri kenar = red, yani döngü yok. Linux 5.3\'ten beri <b>sınırlı döngüler</b> (bounded loops) kabul edilir: verifier döngüyü gerçekten tur tur simüle eder ve değer aralığı takibiyle döngü değişkeninin bir üst sınıra ulaştığını, yani döngünün biteceğini kanıtlayabilirse geçirir.</p>' +
+      '<p>İki modern kolaylaştırıcı var: <code>bpf_loop()</code> yardımcısı (5.17) döngüyü, gövdesi tek sefer doğrulanan bir helper çağrısına taşır; <b>açık-kodlu yineleyiciler</b> (open-coded iterators, <code>bpf_for_each</code> / <code>bpf_iter_num</code>, 6.4) verifier\'ın kolayca kanıtlayabildiği bir döngü deyimi sunar. Hepsinin üstünde bir emniyet sübabı daha var: <b>karmaşıklık limiti</b>. Verifier tüm yollar boyunca gezebileceği toplam komut sayısını <code>BPF_COMPLEXITY_LIMIT_INSNS</code> (1.000.000) ile sınırlar; bu aşılırsa program "çok büyük/karmaşık" diye reddedilir. Böylece doğrulamanın kendisi de sonlu zamanda biter.</p>' +
+      '<div class="manpage src-code"><div class="ref">kernel/bpf · verifier.c — BPF_COMPLEXITY_LIMIT_INSNS</div><p>Verifier işlediği her komutu sayar; toplam, bir milyonluk karmaşıklık limitini aşarsa analizi durdurup reddeder. Log\'daki <code>processed N insns</code> satırı bu sayacı gösterir — bir programı verifier için "ucuzlatmak", çoğu zaman bu sayıyı düşürmek demektir.</p></div>' +
+
+      '<h3>4. Verifier ne kanıtlar? (dört güvence)</h3>' +
+      '<div class="deflist">' +
+      '<div><dt>Sonlanma</dt><dd>Program kesinlikle biter. Eskiden hiç döngü yoktu; modern çekirdeklerde yalnızca verifier\'ın üst sınırını kanıtlayabildiği <b>sınırlı döngüler</b> (bounded loops) kabul edilir. Komut sayısı da üst sınırlıdır.</dd></div>' +
+      '<div><dt>Bellek güvenliği</dt><dd>Her stack/map/paket erişimi, verifier\'ın o an için kanıtladığı sınırlar içinde olmalı. İşaretçi aritmetiği sıkı izlenir; sınırsız bir işaretçiyle erişim reddedilir.</dd></div>' +
+      '<div><dt>Başlatılmış değerler</dt><dd>Okunan her şey önce yazılmış olmalı; başlatılmamış stack okuması çekirdek belleği sızdırabileceği için yasaktır.</dd></div>' +
+      '<div><dt>Tip ve bağlam uyumu</dt><dd>Her register bir tiple izlenir (skaler, map işaretçisi, paket işaretçisi, ctx…). Bir helper yalnızca beklediği tipte argümanla çağrılabilir; program yalnızca türüne izinli helper\'ları çağırabilir.</dd></div>' +
+      '</div>' +
+
+      '<div class="manpage src-book"><div class="ref">Learning eBPF · Verifier</div>' +
+      '<p>Kitabın vurgusu, verifier\'ın bir <b>soyut yorumlayıcı</b> olduğudur: programı çalıştırmadan, her register\'ın olası değer aralığını (min/max) ve tipini her yolda izler. "v bir map değeri işaretçisi VEYA NULL" gibi bir durum, ancak bir NULL kontrolünden sonra "kesin geçerli işaretçi"ye daralır — ve ancak o zaman dereference\'e izin verilir. Bu daraltma (narrowing) mantığı, verifier\'ın neden belirli kod kalıplarını zorunlu kıldığını (ör. her map lookup\'tan sonra NULL kontrolü) açıklar.</p></div>' +
+
+      '<h3>5. Durum budama (state pruning): yol patlamasıyla savaş</h3>' +
+      '<p>Tüm yolları naif şekilde gezmek üstel patlamaya yol açar: her dallanma olası durumları ikiye katlar. Verifier bunu <b>durum budamayla</b> çözer. Belirli noktalarda (prune point) o ana kadar <i>kanıtladığı</i> register/stack durumunu kaydeder. Aynı komuta, daha önce doğrulanmış bir durumdan "daha dar ya da eşit" (yani hiçbir yeni belirsizlik getirmeyen) bir durumla tekrar geldiğinde, o yolu yeniden analiz etmez — çünkü sonuç zaten kanıtlanmıştır.</p>' +
+      '<p>Pratikte verifier\'ı milyonlarca komutu sonlu sürede analiz edebilir kılan şey budur; log\'daki <code>processed N insns</code> yanında görünen budama/durum sayıları bu mekanizmanın ne kadar iş kurtardığını gösterir.</p>' +
+      '<div class="manpage src-code"><div class="ref">kernel/bpf · verifier.c — is_state_visited()</div><p><code>is_state_visited()</code> her komut için önceden doğrulanmış durumların listesini tutar; <code>states_equal()</code>/<code>regsafe()</code> yeni durumun eskisinin kapsamına girip girmediğini karşılaştırır. Girer ise yol budanır. Bu karşılaştırmanın <i>fazla gevşek</i> olması tarihsel olarak verifier zafiyetlerinin bir kaynağı olmuştur — budama, güvenliğin kör noktasıdır.</p></div>' +
+
+      '<h3>6. Register tipleri ve değer aralığı: tnum</h3>' +
+      '<p>Verifier\'ın kalbinde her register için tutulan <b>soyut durum</b> yatar. İki parçası vardır. Birincisi <b>tip</b>: <code>NOT_INIT</code> (başlatılmamış), <code>SCALAR_VALUE</code> (işaretçi olmayan sayı), <code>PTR_TO_CTX</code>, <code>PTR_TO_MAP_VALUE</code>, <code>PTR_TO_STACK</code>, <code>PTR_TO_PACKET</code>/<code>PTR_TO_PACKET_END</code>, <code>PTR_TO_SOCKET</code>, <code>PTR_TO_BTF_ID</code>… "işaretçi VEYA NULL" durumu bir <code>PTR_MAYBE_NULL</code> bayrağıyla işaretlenir. Kural katıdır: bir skaleri işaretçi gibi kullanamazsın, işaretçi üzerinde keyfi aritmetik yapamazsın, başlatılmamış bir register\'ı okuyamazsın.</p>' +
+      '<p>İkincisi, bir skalerin <b>değer aralığı</b>. Verifier bunu iki biçimde taşır: işaretli/işaretsiz <b>min/max</b> sınırlar (<code>smin/smax/umin/umax</code>) ve bir <b>tnum</b> — "tracked number", yani hangi bitlerin kesin bilindiğini (0/1) hangilerinin bilinmediğini (x) kodlayan bir <code>value/mask</code> çifti. Her ALU işleminden sonra bunlar yeniden hesaplanır. Örneğin <code>r2 = r1 &amp; 0xff</code> sonrası üst bitlerin kesin 0, alt 8 bitin bilinmez olduğunu bilir:</p>' +
+      '<div class="bitstrip">' +
+      '<div class="bitcell k"><span class="r">b7..</span><span class="nm">0</span></div>' +
+      '<div class="bitcell k"><span class="r">..</span><span class="nm">0</span></div>' +
+      '<div class="bitcell u"><span class="r">b7</span><span class="nm">x</span></div>' +
+      '<div class="bitcell u"><span class="r">b6</span><span class="nm">x</span></div>' +
+      '<div class="bitcell u"><span class="r">b5</span><span class="nm">x</span></div>' +
+      '<div class="bitcell u"><span class="r">b4</span><span class="nm">x</span></div>' +
+      '<div class="bitcell u"><span class="r">b3</span><span class="nm">x</span></div>' +
+      '<div class="bitcell u"><span class="r">b2</span><span class="nm">x</span></div>' +
+      '<div class="bitcell u"><span class="r">b1</span><span class="nm">x</span></div>' +
+      '<div class="bitcell u"><span class="r">b0</span><span class="nm">x</span></div>' +
+      '<span class="legend">tnum = var_off=(0x0; 0xff) · umin=0, umax=255 — mavi: kesin bilinen bit, kırmızı: bilinmeyen (x). Verifier bu aralıkla "r2 en fazla 255" diye akıl yürütür.</span>' +
+      '</div>' +
+      '<p>Bu aralık takibi, bellek güvenliğinin temelidir: eğer <code>r2 ∈ [0,255]</code> ve map değeri 256 bayt ise, <code>deger + r2</code> erişimi kanıtlanabilir biçimde sınır içidir. Aralık bilinmezse (örn. kullanıcıdan gelen sınırsız bir değer) erişim reddedilir.</p>' +
+      '<div class="manpage src-code"><div class="ref">kernel/bpf · verifier.c — adjust_reg_min_max_vals(), tnum.c</div><p>Her register <code>struct bpf_reg_state</code> ile izlenir: <code>type</code>, <code>var_off</code> (tnum), <code>smin_value/smax_value/umin_value/umax_value</code>. <code>adjust_reg_min_max_vals()</code> her ALU işleminden sonra bu alanları günceller; tnum aritmetiği (<code>tnum_add</code>, <code>tnum_and</code>…) <code>kernel/bpf/tnum.c</code> içindedir. Bu takipteki bir hata = yanlış sınır = potansiyel çekirdek zafiyeti.</p></div>' +
+
+      '<h3>7. Bellek güvenliği ve işaretçi aritmetiği</h3>' +
+      '<p>Her bellek erişimi <code>check_mem_access()</code> ile denetlenir. Hedef ne olursa olsun — map değeri, stack, paket, ctx — <b>erişilen ofset + boyut, o an kanıtlanmış sınırlar içinde</b> olmalıdır. Değişken ofsetler yukarıdaki aralık takibiyle sınanır; aralık sınırsızsa erişim reddedilir. Stack özel olarak slot slot izlenir: <code>STACK_INVALID</code> (hiç yazılmamış), <code>STACK_MISC</code>, <code>STACK_SPILL</code> (register taşması), <code>STACK_ZERO</code>. Hiç yazılmamış bir slotu okumak ("invalid read from stack") yasaktır — çünkü o bayt çekirdek stack\'inden kalma veri olabilir, yani bir <b>bilgi sızıntısı</b>.</p>' +
+      '<p>Paket erişimi ayrı bir disiplin ister: bir paket işaretçisini kullanmadan önce <code>PTR_TO_PACKET_END</code> ile açık bir sınır kontrolü yapılmalıdır; verifier bu kontrolü görmeden paket okumasına izin vermez. İşaretçi aritmetiği de sıkı sınırlanır; yetkisiz programlarda spekülatif saldırılara karşı index\'ler ayrıca maskelenir (Spectre bölümüne bakın).</p>' +
+      '<div class="manpage src-code"><div class="ref">kernel/bpf · verifier.c — check_mem_access()</div><p><code>check_mem_access()</code> erişilen işaretçinin tipine göre dallanır ve her biri için sınır kanıtı arar: map değeri için map\'in değer boyutu, stack için çerçeve, paket için <code>data..data_end</code> penceresi. Sınır kanıtlanamıyorsa <code>-EACCES</code> ile red. Başlatılmamış stack okuması da burada yakalanır.</p></div>' +
+
+      '<h3>8. İşaretçi sızıntısı, bağlam ve helper erişim kuralları</h3>' +
+      '<p>Verifier yalnızca çökmeyi değil, <b>bilgi sızıntısını</b> da engeller. Yetkisiz bir program ham bir çekirdek işaretçisini bir map\'e yazamaz ya da döndüremez — bu, KASLR\'ı bozacak bir adres sızıntısı olurdu. Bu kısıt <code>allow_ptr_leaks</code> (ayrıcalıklı: <code>CAP_PERFMON</code>/<code>CAP_SYS_ADMIN</code>) ile gevşetilir. <b>Bağlam erişimi</b> program türüne bağlıdır: her tür hangi <code>ctx</code> alanlarının okunup yazılabileceğini <code>is_valid_access</code> ile tanımlar; verifier yükleme anında bu alan erişimlerini gerçek struct ofsetlerine <code>convert_ctx_accesses()</code> ile yeniden yazar. <b>Helper çağrıları</b> da filtrelenir: <code>check_helper_call()</code> argüman tiplerini doğrular ve her program türü yalnızca kendi izin listesindeki helper\'ları çağırabilir — bir izleme (tracing) programıyla bir XDP programının çağırabilecekleri farklıdır (bkz. [[ebpf-arch]], [[ebpf-maps]]).</p>' +
+      '<div class="manpage src-code"><div class="ref">kernel/bpf · verifier.c — check_helper_call(), convert_ctx_accesses()</div><p><code>check_helper_call()</code> helper\'ın beklediği argüman tiplerini (<code>ARG_PTR_TO_MAP_KEY</code>, <code>ARG_CONST_SIZE</code>…) register durumlarıyla eşler; program türünün <code>get_func_proto</code>\'su izinli helper kümesini belirler. <code>convert_ctx_accesses()</code> doğrulama bittikten sonra ctx alan erişimlerini gerçek offsetlere çevirir — böylece program yalnızca türüne ait bağlamı görebilir.</p></div>' +
+
+      '<h3>9. Neden geçerli programlar bile reddedilebilir?</h3>' +
+      '<p>Verifier <b>muhafazakârdır (conservative)</b>: bir şeyin güvenli olduğunu kanıtlayamıyorsa, güvensiz varsayıp reddeder. Bu, gerçekten güvenli ama verifier\'ın analiz edemediği programların da reddedilmesi anlamına gelir — eBPF yazımının meşhur zorluğu budur ("verifier ile güreşmek"). Bu bilinçli bir ödündür: <b>yanlış-negatif (güvensiz bir programı kabul etmek) felakettir</b> çünkü çekirdek çöker veya ele geçirilir; <b>yanlış-pozitif (güvenli bir programı reddetmek) sadece can sıkıcıdır</b>. Güvenlik tarafında yanılmak doğru tercihtir. Zamanla verifier akıllandıkça daha fazla meşru kalıp kabul edilir hâle geliyor.</p>' +
+
+      '<h3>10. Verifier bir saldırı yüzeyidir (ve bir sertleştirme katmanı)</h3>' +
+      '<p>Verifier\'ın gücü aynı zamanda sorumluluğudur: eğer verifier\'ın kendisinde bir mantık hatası varsa, güvensiz bir program güvenli sanılarak kabul edilebilir — ve bu program çekirdekte çalıştığı için sonuç doğrudan <b>yerel yetki yükseltme (LPE)</b> olabilir. Tarihsel olarak birkaç ciddi Linux zafiyeti tam olarak verifier mantık hatalarından, özellikle <b>değer aralığı takibindeki</b> (tnum/min-max) kusurlardan doğmuştur: yanlış hesaplanan bir sınır, verifier\'a "sınır içi" gibi görünen sınır-dışı bir erişimi geçirtir. Bu atlasta ayrıntısı kavramsal/savunmacı tutulur; sömürü mekaniği için [[offensive-kernel]] ve ilkel kavramlar için [[ebpf-security]].</p>' +
+      '<p>Bu yüzden birçok dağıtım <b>yetkisiz (unprivileged) eBPF\'i kapatır</b> (<code>kernel.unprivileged_bpf_disabled</code>): saldırı yüzeyini yalnızca ayrıcalıklı kullanıcılarla sınırlamak için. Verifier\'ı sadece bir güvenlik denetçisi değil, aynı zamanda bir <b>sertleştirme katmanı</b> yapan bir boyut daha var: <b>spekülatif yürütme</b>. Verifier, bir sınır kontrolünün spekülatif olarak atlanabileceği Spectre v1 türü saldırılara karşı spekülatif yolları da simüle eder, işaretçi aritmetiğini maskeler ve gerektiğinde <code>nospec</code> bariyerleri ekler. Yani verifier, donanım yan-kanallarına karşı çekirdeği de korur (bkz. [[offensive-mitigations]], [[linux-hardening]]). Tüm bu güç, eBPF\'i bir güvenlik aracı olarak da (LSM-BPF) besler: [[linux-lsm]]. Çıkarım tek cümlede: <i>en güçlü güvenlik bileşeni, aynı zamanda en dikkatle korunması gereken bileşendir.</i></p>'
+  },
+  underHood: {
+    heading: 'Kaputun altında: verifier geçiş zinciri',
+    html: '<p class="prose">Verifier tek bir fonksiyon değil, <code>bpf()</code> yükleme yolunda sırayla çalışan bir geçiş (pass) zinciridir. Bir program yüklenirken izlenen gerçek yol (Linux, <code>kernel/bpf/</code>):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bpftool / libbpf</span><span class="where">kullanıcı alanı</span><p><code>bpf(BPF_PROG_LOAD, &amp;attr)</code> çağrısını yapar; komutları, program türünü ve bir <code>log_buf</code> tamponunu çekirdeğe geçer.</p></div></li>' +
+      '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_prog_load" target="_blank" rel="noopener">bpf_prog_load()</a><span class="where">kernel/bpf/syscall.c</span><p>Komutları kullanıcıdan kopyalar, program nesnesini kurar ve asıl doğrulayıcıyı çağırır. Verifier geçmeden program JIT\'e ya da yürütmeye asla ulaşmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_check" target="_blank" rel="noopener">bpf_check()</a><span class="where">kernel/bpf/verifier.c</span><p>Verifier\'ın ana orkestratörü. Alt programları çözer, CFG denetimini ve değer analizini sırayla çağırır, sonunda kabul/red kararını verir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/check_cfg" target="_blank" rel="noopener">check_cfg()</a><span class="where">kernel/bpf/verifier.c</span><p>Programı bir kontrol akış grafiği olarak DFS ile dolaşır; erişilemeyen kodu ve geri kenarları (döngü) saptar. Grafik sağlam değilse analiz hiç başlamaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_check" target="_blank" rel="noopener">do_check()</a><span class="where">kernel/bpf/verifier.c</span><p>Asıl soyut yorum: her komut, tüm erişilebilir yollar boyunca register/stack durumu izlenerek yürütülürmüş gibi analiz edilir. Burada <a href="https://elixir.bootlin.com/linux/latest/C/ident/check_mem_access" target="_blank" rel="noopener">check_mem_access()</a>, <a href="https://elixir.bootlin.com/linux/latest/C/ident/check_helper_call" target="_blank" rel="noopener">check_helper_call()</a>, <code>adjust_reg_min_max_vals()</code> ve <a href="https://elixir.bootlin.com/linux/latest/C/ident/is_state_visited" target="_blank" rel="noopener">is_state_visited()</a> (budama) çağrılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/convert_ctx_accesses" target="_blank" rel="noopener">convert_ctx_accesses() / do_misc_fixups()</a><span class="where">kernel/bpf/verifier.c</span><p>Kabulden sonra: ctx alan erişimlerini gerçek struct ofsetlerine yeniden yazar, bazı helper\'ları satır içi açar ve Spectre için gereken <code>nospec</code> bariyerlerini ekler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sonuç</span><span class="where">dönüş değeri + log</span><p><b>0</b> → program kabul, JIT\'e gider; <b>-EACCES</b> → güvenlik ihlali, <code>log_buf</code>\'ta gerekçe. Bozuk/biçimsiz programda <b>-EINVAL</b>.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Ortamı ve saldırı yüzeyini gör', p: 'Verifier her eBPF yüklemesinde çalışır; ama yetkisiz kullanıcıların eBPF yükleyip yükleyemeyeceği bir saldırı-yüzeyi kararıdır. Önce onu, sonra çekirdeğin desteklediği program türlerini kontrol et.',
+        shells: [
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sysctl kernel.unprivileged_bpf_disabled', pre: '<span class="c">$</span> sysctl kernel.unprivileged_bpf_disabled\nkernel.unprivileged_bpf_disabled = <span class="y">2</span>   <span class="c"># 1/2 = yetkisiz eBPF kapalı (daha güvenli)</span>' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool feature probe | grep -i program_type', pre: '<span class="c">#</span> bpftool feature probe   <span class="c"># çekirdeğin desteklediği eBPF özellikleri</span>\neBPF program_type xdp is <span class="g">available</span>\neBPF program_type kprobe is <span class="g">available</span>\n<span class="c"># ... her tür için izinli helper listesi de bu çıktıda</span>' }
+        ] },
+      { h3: '2. Kasıtlı hatalı bir program yaz, verifier\'a reddettir', p: 'Lab\'daki bug\'ı gerçek çekirdekte dene: NULL kontrolü olmayan bir map lookup. Kaydet, derle, yükle; verifier\'ın reddini oku. (root + clang + libbpf başlıkları gerekir.)',
+        shells: [
+          { label: 'bad.bpf.c', copy: '#include <linux/bpf.h>\n#include <bpf/bpf_helpers.h>\n\nstruct {\n    __uint(type, BPF_MAP_TYPE_ARRAY);\n    __uint(max_entries, 1);\n    __type(key, __u32);\n    __type(value, __u64);\n} m SEC(".maps");\n\nSEC("xdp")\nint handle(struct xdp_md *ctx) {\n    __u32 key = 0;\n    __u64 *v = bpf_map_lookup_elem(&m, &key);\n    /* NULL kontrolu YOK — kasitli bug */\n    *v += 1;\n    return 0;\n}\nchar _license[] SEC("license") = "GPL";',
+            pre: '<span class="pa">#include</span> &lt;linux/bpf.h&gt;\n<span class="pa">#include</span> &lt;bpf/bpf_helpers.h&gt;\n\n<span class="y">struct</span> {\n    __uint(type, BPF_MAP_TYPE_ARRAY);\n    __uint(max_entries, <span class="y">1</span>);\n    __type(key, __u32);  __type(value, __u64);\n} m SEC(<span class="g">".maps"</span>);\n\nSEC(<span class="g">"xdp"</span>)\n<span class="y">int</span> handle(<span class="y">struct</span> xdp_md *ctx) {\n    __u32 key = <span class="y">0</span>;\n    __u64 *v = bpf_map_lookup_elem(&amp;m, &amp;key);\n    <span class="c">/* NULL kontrolü YOK — kasıtlı bug */</span>\n    *v += <span class="y">1</span>;            <span class="c">// verifier burada reddeder</span>\n    <span class="y">return</span> <span class="y">0</span>;\n}\nchar _license[] SEC(<span class="g">"license"</span>) = <span class="g">"GPL"</span>;' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'clang -O2 -g -target bpf -c bad.bpf.c -o bad.bpf.o && sudo bpftool prog load bad.bpf.o /sys/fs/bpf/bad', pre: '<span class="c">$</span> clang -O2 -g -target bpf -c bad.bpf.c -o bad.bpf.o\n<span class="c">#</span> bpftool prog load bad.bpf.o /sys/fs/bpf/bad\nlibbpf: prog <span class="g">\'handle\'</span>: BPF program load failed: Permission denied\nlibbpf: prog <span class="g">\'handle\'</span>: -- BEGIN PROG LOAD LOG --\n...\n; *v += 1;\n<span class="y">5</span>: (79) r1 = *(u64 *)(r0 +0)\n<span class="hi">R0 invalid mem access \'map_value_or_null\'</span>\n...\n-- END PROG LOAD LOG --\nlibbpf: prog <span class="g">\'handle\'</span>: failed to load: <span class="hi">-13</span>   <span class="c"># -EACCES: verifier reddetti</span>\nError: failed to load object file' }
+        ] },
+      { h3: '3. Verifier log\'unu ve işlenen komut sayısını oku', p: 'Red gerekçesi log\'un son satırlarındadır (hangi register, hangi erişim). Geçen programlarda ise -d ile tam log basılır ve "processed N insns" satırı verifier\'ın kaç komut gezdiğini, 1M karmaşıklık limitine ne kadar yaklaştığını gösterir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool prog load good.bpf.o /sys/fs/bpf/good -d 2>&1 | tail -n 2', pre: '<span class="c">#</span> -d: geçen programda da tam verifier log\'u basılır\n<span class="hi">processed 18 insns</span> (limit <span class="y">1000000</span>) max_states_per_insn 0 total_states 1 peak_states 1\n<span class="c"># 18 komut gezildi; karmaşıklık limitinin çok altında</span>' }] },
+      { h3: '4. dmesg ve yüklü programlar', p: 'Önemli ayrım: verifier\'ın red gerekçesi dmesg\'e değil, yükleme çağrısının log_buf tamponuna yazılır. dmesg daha çok çekirdek-içi uyarılar içindir; kabul edilen programları ise bpftool listeler.',
+        shells: [
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo dmesg | grep -i bpf | tail', pre: '<span class="c">$</span> sudo dmesg | grep -i bpf\n<span class="c"># çıktı çekirdek sürümüne göre değişir, çoğu sistemde boş olabilir</span>\n<span class="c"># verifier reddi burada DEĞİL, yükleme çağrısının log_buf\'ındadır</span>' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool prog show', pre: '<span class="c">#</span> yüklü (kabul edilmiş) programlar\n<span class="y">42</span>: xdp  name handle  tag a1b2c3...  gpl\n        xlated 112B  jited 98B  memlock 4096B' }
+        ] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Verifier bir programı nasıl denetler?', opts: ['Programı bir sandbox\'ta çalıştırıp gözlemleyerek', 'Çalıştırmadan, tüm olası yolları statik olarak simüle edip her register\'ın tip ve değer aralığını izleyerek', 'Yalnızca imzasını kontrol ederek'], answer: 'Çalıştırmadan, tüm olası yolları statik olarak simüle edip her register\'ın tip ve değer aralığını izleyerek',
+        ok: 'Doğru. Verifier bir soyut yorumlayıcıdır; programı yüklemeden önce statik olarak kanıtlar.', no: 'İpucu: verifier program çalışmadan ÖNCE devreye girer.' },
+      { q: 'Bir map lookup\'tan sonra neden NULL kontrolü zorunludur?', opts: ['Performans için', 'Helper\'ın dönüşü "işaretçi VEYA NULL"dur; verifier ancak NULL kontrolünden sonra değeri "kesin geçerli işaretçi"ye daraltıp dereference\'e izin verir', 'Stil kuralı olduğu için'], answer: 'Helper\'ın dönüşü "işaretçi VEYA NULL"dur; verifier ancak NULL kontrolünden sonra değeri "kesin geçerli işaretçi"ye daraltıp dereference\'e izin verir',
+        ok: 'Doğru. Daraltma (narrowing) olmadan NULL dereference olasıdır; verifier bunu reddeder.', no: 'İpucu: lookup\'ın dönüş tipi ne? Kontrol onu neye daraltır?' },
+      { q: 'Verifier neden bazen gerçekten güvenli programları bile reddeder?', opts: ['Rastgele', 'Muhafazakâr olduğu için: güvenliği kanıtlayamadığında güvensiz varsayar, çünkü güvensiz programı kabul etmek felakettir', 'Yalnızca Rust\'ı sevdiği için'], answer: 'Muhafazakâr olduğu için: güvenliği kanıtlayamadığında güvensiz varsayar, çünkü güvensiz programı kabul etmek felakettir',
+        ok: 'Doğru. Yanlış-negatif çekirdeği çökertir/ele geçirir; yanlış-pozitif sadece can sıkar. Güvenlik tarafında yanılmak doğrudur.', no: 'İpucu: iki tür hatanın (güvensizi kabul vs güvenliyi red) sonuçlarını karşılaştır.' },
+      { q: 'Verifier bir programın sonlanacağını (sonsuz döngüye girmeyeceğini) nasıl güvence altına alır?', opts: ['Programı kısa süre çalıştırıp gözlemleyerek', 'Grafikte geri kenar (döngü) analizi yaparak: yalnızca üst sınırı kanıtlanabilen sınırlı döngülere izin verir ve işlediği toplam komutu ~1M karmaşıklık limitiyle sınırlar', 'Her döngüye otomatik bir kesme ekleyerek'], answer: 'Grafikte geri kenar (döngü) analizi yaparak: yalnızca üst sınırı kanıtlanabilen sınırlı döngülere izin verir ve işlediği toplam komutu ~1M karmaşıklık limitiyle sınırlar',
+        ok: 'Doğru. Eskiden döngü tümden yasaktı; bugün sınırlı döngüler (bounded loops / bpf_loop) kabul edilir, ayrıca BPF_COMPLEXITY_LIMIT_INSNS doğrulamanın kendisini de sonlandırır.', no: 'İpucu: verifier programı çalıştırmaz; geri kenarları ve bir komut bütçesini kullanır.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · eBPF Modül 3', title: 'Maps ve veri paylaşımı', desc: 'eBPF programı ile kullanıcı alanı veriyi nasıl paylaşır? Map türleri ve ring buffer.' },
+  sources: [
+    { href: 'https://docs.kernel.org/bpf/verifier.html', text: 'Kernel: eBPF verifier', note: 'resmi referans (birincil)' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/verifier.c', text: 'kernel/bpf/verifier.c', note: 'bpf_check, do_check, check_cfg' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/include/linux/bpf_verifier.h', text: 'bpf_verifier.h', note: 'bpf_reg_state, tip ve aralık alanları' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/tnum.c', text: 'kernel/bpf/tnum.c', note: 'tnum: bilinen/bilinmeyen bit takibi' },
+    { href: 'https://isovalent.com/books/learning-ebpf/', text: 'Liz Rice — Learning eBPF', note: 'verifier bölümü (paraphrase)' },
+    { href: 'https://www.kernel.org/doc/html/latest/bpf/bpf_design_QA.html', text: 'BPF tasarım SSS', note: 'neden bu kısıtlar' },
+    { href: 'https://ebpf.io/what-is-ebpf/#verification', text: 'ebpf.io: verification', note: 'genel bakış' }
+  ],
+  pageTitle: 'Verifier ve güvenli yürütme'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

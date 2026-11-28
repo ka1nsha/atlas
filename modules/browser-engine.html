@@ -1,0 +1,257 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>JS motoru ve render saldırı yüzeyi (kavramsal)</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* lab görseli (koru) */
+.layers { display: grid; gap: 7px; margin-top: 4px; }
+.layers .l { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.layers .l.hot { border-color: var(--track); background: var(--track-soft); }
+.layers .l b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.layers .l span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.mit { margin-top: 10px; display: grid; gap: 5px; font-family: var(--f-mono); font-size: 11.5px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.mit .m { color: var(--muted); } .mit .m b { color: var(--track); }
+/* bu modüle özel: tip karışıklığı ofset karşılaştırması + değer etiketi bit şeridi */
+.shapecmp { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; }
+@media (max-width: 520px) { .shapecmp { grid-template-columns: 1fr; } }
+.shapebox { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); overflow: hidden; min-width: 0; }
+.shapebox > .hd { font-family: var(--f-mono); font-size: 11px; letter-spacing: .03em; text-transform: uppercase; color: var(--track); padding: 7px 10px; border-bottom: 1px solid var(--line); background: var(--track-soft); }
+.shapebox.bad > .hd { color: var(--bad); background: var(--bad-soft); }
+.shaperow { display: grid; grid-template-columns: 54px 1fr; gap: 8px; padding: 6px 10px; font-size: 12.5px; color: var(--fg); border-top: 1px solid var(--line); min-width: 0; }
+.shaperow .ofs { font-family: var(--f-mono); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.shaperow.hit { background: var(--bad-soft); }
+.shaperow.hit .ofs { color: var(--bad); }
+.shaperow.hit b { color: var(--bad); }
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'browser',
+  crumbs: 'tarayıcı › JS motoru › modül 4',
+  eyebrow: 'Modül 4 · Tarayıcı güvenliği',
+  titleHTML: 'JS motoru ve render saldırı yüzeyi (kavramsal)',
+  lede: 'Tarayıcının en değerli ve en zorlu saldırı yüzeyi, güvenilmeyen JavaScript\'i yüksek hızda çalıştıran JS motorudur. Bu modül, JIT derlemenin neden yeni bir bellek güvenliği riski doğurduğunu, "tip karışıklığı" (type confusion) fikrini, bir bug\'ın nasıl bir primitife dönüştüğünü ve bu katmanı kuşatan savunmaları — mekanizma düzeyinde, çalışır exploit vermeden — açıklar.',
+  meta: ['~30 dk', 'ön koşul: tarayıcı mimarisi', 'motor: V8 (kavramsal)', 'derinlik: v8.dev + Chromium security + deney'],
+  ethic: 'Bu sayfa JS motoru zafiyetlerini yalnızca kavramsal olarak, savunma ve sandbox tasarımını anlamak için ele alır. Çalışır exploit, bellek adresi, shellcode, ROP zinciri veya örnek payload içermez; "primitif" başlığı bir tarifi değil, savunmanın neyi engellemeye çalıştığını anlatır. Motor iç yapısı araştırması yalnızca açık kaynaklı motorlar üzerinde, kendi laboratuvarında ve sorumlu açıklama (responsible disclosure) ilkesiyle yapılmalıdır.',
+  intuition: {
+    paras: [
+      'Bir JS motoru (V8, SpiderMonkey, JavaScriptCore) güvenilmeyen kodu hızlı çalıştırmak için onu <b>makine koduna derler</b> (JIT). Hız için motor, çalışma anında varsayımlar yapar: "bu değişken hep sayı", "bu nesnenin şekli hep aynı". Bu varsayımlara göre optimize edilmiş makine kodu üretir. Sorun şu: eğer saldırgan bu varsayımı — motorun fark etmeyeceği bir anda — <b>ihlal edebilirse</b>, optimize kod artık yanlış bir bellek düzeni üzerinde çalışır. İşte bellek güvenliği hataları bu boşlukta doğar.',
+      '<b>Type confusion</b> bunun tipik örneğidir: motor bir bellek bölgesini "A tipi nesne" sanarak erişir, ama orası aslında "B tipi"dir. Alanların ofsetleri uyuşmaz; saldırgan bir alanı veri sanıp okuduğunda aslında bir işaretçi okur ya da tersi. Bu, bellek içinde keyfi okuma/yazma primitifine giden klasik yoldur. Bütün bu risk, motorun <i>güvenilmeyen</i> girdiyi <i>yüksek ayrıcalıkla hızlı</i> çalıştırma zorunluluğundan kaynaklanır — ve tam da bu yüzden motor, renderer sandbox\'ının en içine kapatılır.'
+    ],
+    ideas: [
+      { b: 'JIT = varsayım + makine kodu', span: 'Hız için motor tiplerin sabit kalacağını varsayar ve bu varsayımla optimize eder. Varsayım bozulursa (deoptimize edilmeden), bellek güvenliği bozulur.' },
+      { b: 'Type confusion', span: 'Motor belleği yanlış tip olarak yorumlar; alan ofsetleri kayar, okuma/yazma kontrol dışına çıkar.' },
+      { b: 'Sandbox son savunma', span: 'Motor ele geçse bile renderer sandbox saldırganı kutuda tutar; dışarı çıkmak için ayrı bir escape gerekir.' }
+    ]
+  },
+  lab: {
+    heading: 'JIT varsayımının kırılması (kavramsal)',
+    intro: 'Bir fonksiyon önce yorumlanır, sonra "hep sayı alıyor" varsayımıyla JIT edilir. Adımla: varsayımın nasıl kurulduğunu, saldırganın onu nasıl ihlal etmeye çalıştığını ve savunmanın (deopt kontrolü) nerede devreye girdiğini gör.',
+    codeLabel: 'motor yaşam döngüsü',
+    cmd: 'JS → bytecode → JIT',
+    foot: 'Soyut model; gerçek motor çok daha karmaşıktır. ← → ile ilerle.',
+    code: [
+      { t: 'function f(o){ return o.x + 1; }' },
+      { t: '<span class="c">// faz 1: yorumlayıcı, tipleri gözler</span>' },
+      { t: 'f(obj)  // o.x hep sayı görülüyor' },
+      { t: '<span class="c">// faz 2: JIT "x sayıdır" varsayar</span>' },
+      { t: '→ optimize makine kodu üretilir' },
+      { t: '<span class="c">// saldırgan varsayımı ihlal eder</span>' },
+      { t: 'f(farklıŞekilliNesne)' },
+      { t: '<span class="c">// savunma: guard/deopt kontrolü</span>' },
+      { t: '→ şekil uymuyor → yavaş yola düş' }
+    ],
+    steps: [
+      { pc: [1,2,3], title: 'Yorumlayıcı tipleri öğrenir', hot: ['interp'], state: 'gözlem',
+        text: 'Fonksiyon ilk kez yorumlayıcıda (Ignition benzeri) çalışır. Motor, <code>o.x</code>\'in hep sayı (ve <code>o</code>\'nun hep aynı "şekilde" / Map\'te) olduğunu gözleyerek tip geri-bildirimi (feedback) toplar.',
+        term: ['yorumlayıcı: o.x → hep sayı', 'şekil (Map) kaydedildi'] },
+      { pc: [4,5], title: 'JIT varsayımla optimize eder', hot: ['jit','code'], state: 'optimize',
+        text: 'Geri-bildirime dayanarak JIT (TurboFan benzeri) <b>varsayarak</b> hızlı makine kodu üretir: "o\'nun şekli şu, x sayı; o hâlde sınır/tip kontrolü atlanabilir". Bu atlama hızı getirir ama bir söz verir: varsayım doğru kaldığı sürece güvenli.',
+        term: ['JIT: tip kontrolü eleme', 'hızlı kod = varsayıma bağlı'] },
+      { pc: [6,7], title: 'Saldırgan varsayımı ihlal eder', hot: ['attack'], state: 'tehlike',
+        text: 'Saldırgan, motorun deopt etmeyi unuttuğu bir yol bulursa fonksiyona <b>farklı şekilli</b> bir nesne geçirir. Optimize kod hâlâ "eski şekle" göre ofset hesaplar — işte <b>type confusion</b>: bir alan yanlış tip olarak yorumlanır. Bu, bir bug olmadan değil; motordaki bir <i>mantık hatası</i> deopt\'u atlattığında olur.',
+        term: ['beklenmeyen şekil geçti', 'ofsetler kayar → type confusion riski'] },
+      { pc: [8,9], title: 'Savunma: guard ve deoptimizasyon', hot: ['guard'], state: 'savunma',
+        text: 'Doğru çalışan motorda optimize kodun başında bir <b>guard</b> vardır: gelen nesnenin şekli varsayımla uyuşmazsa kod <b>deoptimize</b> edilir — güvenli yavaş yola düşülür, bellek bozulmaz. Motor güvenliği, bu guard\'ların her yolda eksiksiz olmasına dayanır. Bir guard eksikliği, ciddi bir motor zafiyetidir ve derhal yamalanır.',
+        term: ['guard: şekil uyuşmuyor', '→ deopt: güvenli yola düş'] }
+    ],
+    render: function (s, el, u) {
+      var layers = [
+        { id: 'interp', b: 'yorumlayıcı', s: 'tip geri-bildirimi toplar (şekil, sayı?)' },
+        { id: 'jit', b: 'JIT derleyici', s: 'varsayımla optimize makine kodu üretir' },
+        { id: 'code', b: 'optimize kod', s: 'tip/sınır kontrolü elenmiş — hızlı ama koşullu' },
+        { id: 'attack', b: 'ihlal denemesi', s: 'farklı şekilli nesne → type confusion riski' },
+        { id: 'guard', b: 'guard + deopt', s: 'şekil uyuşmazsa güvenli yavaş yola düşer' }
+      ];
+      var hot = s.hot || [];
+      var html = layers.map(function (l) {
+        return '<div class="l' + (hot.indexOf(l.id) >= 0 ? ' hot' : '') + '"><b>' + l.b + '</b><span>' + u.esc(l.s) + '</span></div>';
+      }).join('');
+      el.innerHTML = '<div class="layers">' + html + '</div>' +
+        '<div class="mit">' +
+        '<div class="m"><b>durum:</b> ' + u.esc(s.state || '—') + '</div>' +
+        '<div class="m">savunma zinciri: guard/deopt → renderer sandbox → site isolation → ayrı escape gerektir</div>' +
+        '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: motor nasıl bir saldırı yüzeyine dönüşür?',
+    html: `<p class="lead">Lab\'daki dört adım hikâyenin iskeleti; asıl ayrıntı, motorun boru hattında (parse → bytecode → JIT → deopt), nesne modelindeki "şekil" (Map) varsayımında, type confusion\'ın tam olarak hangi anda doğduğunda ve bu katmanı kuşatan savunma zincirinde saklı. Bu bölüm o katmanı v8.dev ve Chromium güvenlik belgelerinin kavramsal yapısıyla, hiçbir exploit ayrıntısı vermeden açar.</p>
+
+<h3>1. Neden JS motoru en değerli hedef?</h3>
+<p>JS motoru üç özelliği aynı anda taşır: (1) <b>tümüyle saldırgan kontrolünde</b> girdi işler — herhangi bir web sitesinin JavaScript\'i ayrıştırılıp çalıştırılır; (2) bunu <b>uzaktan, tıklama gerektirmeden</b> yapar — sayfayı açmak bile yeter; (3) performans için milyonlarca satır <b>düşük seviyeli, bellek-güvensiz C++</b> içerir (optimizing JIT, garbage collector, nesne modeli). Bu birleşim onu, bir renderer\'ı ele geçirmek isteyen saldırgan için birincil kapı yapar. Ayrıştırıcı (parser) yalnızca sözdizimini okurken bile hata yapabilir, ama asıl risk <b>optimizing JIT</b>\'tedir: çünkü orada motor, hız uğruna bellek güvenliği kontrollerini <i>kasıtlı olarak</i> eler. Bu yüzden motor güvenliği, tarayıcı güvenliğinin kalbindedir.</p>
+
+<h3>2. Motorun boru hattı: parse → bytecode → JIT → deopt</h3>
+<p>Bir JS fonksiyonu tek bir yoldan geçmez; motor onu "ne kadar sıcak" (hot) olduğuna göre giderek daha agresif derler. V8\'de kademeler kabaca şöyledir:</p>
+<ul>
+<li><b>Parser:</b> kaynak metni soyut sözdizimi ağacına (AST) çevirir; güvenilmeyen metnin ilk dokunduğu yer.</li>
+<li><b>Ignition (yorumlayıcı):</b> AST\'den bytecode üretir ve yorumlar. Aynı anda <i>type feedback</i> toplar: hangi şekil, hangi tip görüldü.</li>
+<li><b>Sparkplug / Maglev (ara kademeler):</b> sıcaklaşan kod için hızlı, orta seviye makine kodu — tam optimizasyon ile yorumlayıcı arasında denge.</li>
+<li><b>TurboFan (optimizing JIT):</b> en sıcak kodu, toplanan varsayımlara göre agresif biçimde optimize eder; tip ve sınır kontrollerini eler.</li>
+<li><b>Deoptimization:</b> varsayım bozulursa optimize kod terk edilir, yürütme güvenli yorumlayıcıya geri döner. Güvenliğin bel kemiği budur.</li>
+</ul>
+<p>Bu modül boru hattını <i>saldırı yüzeyi</i> açısından ele alır; kademelerin iç yapısını (Ignition bytecode, TurboFan sea-of-nodes, Map geçişleri) somutlaştıran modül ayrıdır: [[browser-v8]].</p>
+<div class="manpage src-docs"><div class="ref">v8.dev/docs · TurboFan — docs</div><p>TurboFan, V8\'in optimize eden derleyicisidir; yorumlayıcının topladığı tip geri-bildirimini (type feedback) kullanarak "speculative optimization" yapar: değerlerin tiplerinin ve nesne şekillerinin sabit kalacağını <i>varsayar</i> ve bu varsayımla kontrol eleyerek hızlı kod üretir. Varsayımın yanlış çıkması durumunda kod "deoptimize" edilir. Güvenlik açısından kritik nokta budur: hız, bir varsayımın doğruluğuna bağlanır; varsayımı koruyan guard eksikse hız bellek güvenliğine mal olur.</p></div>
+
+<h3>3. Nesne modeli ve varsayımların kaynağı</h3>
+<p>JIT\'in neden varsayım yapabildiğini anlamak için motorun nesneleri nasıl temsil ettiğine bakmak gerekir. V8\'de her nesnenin bir <b>Map</b>\'i (gizli sınıf / hidden class / shape) vardır: alanların adlarını, tiplerini ve bellek içindeki <i>ofsetlerini</i> tanımlar. Aynı yapıda nesneler aynı Map\'i paylaşır. Bir nesneye yeni alan eklendiğinde yeni bir Map\'e "geçiş" (transition) olur. Yorumlayıcı bir erişim noktasında "burada hep şu Map görüldü, <code>x</code> hep şu ofsette ve sayı" bilgisini <i>inline cache</i> olarak biriktirir; TurboFan bu geri-bildirimi doğrudan varsayıma çevirir.</p>
+<p>İkinci temel, <b>değer temsili</b>dir: motor küçük tamsayıları (Smi) ve nesne işaretçilerini aynı 64-bit yuvada taşır, aralarını en düşük bir-iki bitlik bir <i>etiket</i> (tag) ile ayırır. Bu, "bu yuva bir sayı mı, yoksa bir işaretçi mi?" sorusunu ucuzlatır — ama aynı zamanda tip karışıklığının neden bu kadar yıkıcı olduğunu da açıklar: etiketi yanlış yorumlanan bir sayı, geçerli bir işaretçi gibi işlenebilir.</p>
+<div class="manpage src-docs"><div class="ref">v8.dev · nesne modeli (Map / hidden class)</div><p>V8\'de her nesnenin bir Map\'i vardır; Map alan adlarını, tiplerini ve ofsetlerini tutar. Aynı şekle sahip nesneler aynı Map\'i paylaşır; bu, alan erişimini hızlandırır ve JIT\'in "bu nesne şu şekilde" varsayımını mümkün kılar. Optimize kod bu Map varsayımına dayanır: varsayım geçerli kaldığı sürece erişim güvenlidir; bir mantık hatası varsayımı ihlal edilmiş bir nesneye optimize yolu uygulatırsa, alan ofsetleri yanlış yorumlanır.</p></div>
+
+<h3>4. JIT type confusion tam olarak nasıl doğar?</h3>
+<p>Type confusion bir anda, çoğu zaman bir <b>yan etki</b> (side effect) yüzünden doğar. Klasik kavramsal senaryo şudur: optimize kod bir nesne üzerinde işlem yaparken, aradaki bir adımda <b>saldırgan kontrollü bir JS geri çağrısı</b> (callback) çalışır — örneğin bir <code>valueOf</code>, <code>toString</code>, proxy tuzağı ya da getter. Bu geri çağrı, optimize edilen fonksiyonun üzerinde çalıştığı nesnenin <i>şeklini değiştirir</i> (bir alan ekler, tipini değiştirir, diziyi kısaltır). Eğer derleyici, geri çağrıdan <b>sonra</b> Map/sınır kontrolünü yeniden yapmayı atlamışsa, optimize kod hâlâ <i>eski</i> şekle göre ofset hesaplar. Alttaki iki "şekil" aynı ofsette farklı anlam taşır:</p>
+<div class="shapecmp">
+  <div class="shapebox"><div class="hd">JIT\'in varsaydığı şekil</div>
+    <div class="shaperow"><span class="ofs">+0</span><span>Map (şekil işaretçisi)</span></div>
+    <div class="shaperow"><span class="ofs">+8</span><span>length — tamsayı</span></div>
+    <div class="shaperow hit"><span class="ofs">+16</span><span><b>x — sayı (ham veri)</b></span></div>
+  </div>
+  <div class="shapebox bad"><div class="hd">callback sonrası gerçek şekil</div>
+    <div class="shaperow"><span class="ofs">+0</span><span>Map (artık farklı)</span></div>
+    <div class="shaperow"><span class="ofs">+8</span><span>length — tamsayı</span></div>
+    <div class="shaperow hit"><span class="ofs">+16</span><span><b>x — nesne işaretçisi</b></span></div>
+  </div>
+</div>
+<p>+16 ofsetinde motor bir <i>sayı</i> okuyacağını sanar; orada artık bir <i>işaretçi</i> vardır (ya da tam tersi). Saldırgan bu kaymayı kullanarak bir işaretçiyi sayı gibi okuyabilir (adres sızıntısı) veya bir sayıyı işaretçi gibi yazdırabilir. Benzer bir durum <b>sınır kontrolü (bounds check) eleme</b>yle de olur: TurboFan bir dizi erişiminin sınır içinde kalacağını "kanıtlar" ve kontrolü siler; eğer bir ara adım dizinin uzunluğunu değiştirir ve bu derleyicinin modeline yansımazsa, elenmiş kontrol artık yanlıştır ve erişim diziden taşar (out-of-bounds). Her iki durumda da ortak sebep aynıdır: <b>optimize kodun dünya modeli ile belleğin gerçek hâli arasındaki tutarsızlık</b>. Doğru motorda guard/deopt bu tutarsızlığı yakalar; bir mantık hatası guard\'ı atlatırsa zafiyet doğar. Bu hata sınıfının genel çerçevesi: [[offensive-bugclasses]].</p>
+
+<h3>5. Smi ve işaretçi: bir bitin taşıdığı yük</h3>
+<p>Değer etiketlemenin (value tagging) neden hem bir savunma hem de bir hedef olduğunu bit düzeyinde görmek aydınlatıcıdır. V8\'de bir 64-bit yuvanın en düşük biti kabaca "bu bir küçük tamsayı mı (Smi), yoksa bir heap nesnesine işaretçi mi?" sorusunu yanıtlar:</p>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">üst bitler</span><span class="nm">yük: tamsayı değeri ya da işaretçi adresi</span></div>
+  <div class="bitcell sec"><span class="r">bit 0 (kavramsal)</span><span class="nm">tag: 0 = Smi · 1 = işaretçi</span></div>
+  <span class="legend">Kesin kodlama mimariye ve pointer-compression\'a göre değişir; buradaki amaç fikri göstermektir: tek bir etiket biti, "ham veri" ile "adres"i ayırır.</span>
+</div>
+<p>Bu şema erişimi hızlandırır ve kaza eseri bir sayının işaretçi yerine geçmesini zorlaştırır. Ama type confusion tam da bu ayrımı kırmayı hedefler: eğer saldırgan motora bir Smi\'yi işaretçi olarak (veya tersi) yorumlatabilirse, kontrollü bir sayıyı "adres" hâline getirerek belleğin istediği yerine bakabilir. Bu yüzden modern motorlar etiketlemeyi tek başına bir savunma saymaz; onu pointer compression cage ve V8 Sandbox gibi kuşatma katmanlarıyla destekler (bkz. bölüm 8).</p>
+
+<h3>6. Diğer bug sınıfları: yalnızca type confusion değil</h3>
+<p>Type confusion en çok konuşulanıdır ama motorun saldırı yüzeyi daha geniştir:</p>
+<div class="deflist">
+<div><dt>Typed array / ArrayBuffer OOB</dt><dd><code>Uint8Array</code> gibi tipli diziler, arka planda bir uzunluk + ham bellek tamponu tutar. Uzunluk ile tampon arasındaki tutarlılık bozulursa (ör. detach edilmiş bir buffer\'a erişim, yanlış hesaplanmış length), motor tamponun dışını okur/yazar — güçlü ve "temiz" bir okuma/yazma yüzeyi.</dd></div>
+<div><dt>DOM bağlamalarında use-after-free</dt><dd>JS nesneleri, Blink\'teki C++ DOM nesnelerine köprülenir. JS tarafı serbest bırakılmış bir C++ nesnesine hâlâ referans tutarsa, yeniden tahsis edilen bellek yanlış tiple kullanılır. UAF\'in genel mekaniği: [[offensive-uaf]].</dd></div>
+<div><dt>Tamsayı sorunları</dt><dd>Uzunluk/ofset/boyut hesaplarındaki taşma (overflow) ya da işaret (signedness) hataları, sonradan bir sınır kontrolünü ya da tahsis boyutunu yanlışlar; çoğu OOB\'nin kökeninde bir tamsayı hatası yatar.</dd></div>
+</div>
+<p>Ortak nokta: hepsi motorun <i>iç değişmezlerini</i> (invariant) — "bu uzunluk bu tamponla tutarlı", "bu nesne bu tipte" — bir biçimde bozar. Savunma da buna göre kurulur: değişmezleri doğrulayan kontroller, bellek-güvenli yeniden yazımlar ve kuşatma.</p>
+
+<h3>7. Bug\'tan primitife: kavram, tarif değil</h3>
+<p>Tek bir bellek hatası genelde doğrudan "sistem ele geçirme" demek değildir; saldırgan onu adım adım daha genel bir yeteneğe (primitif) çevirmeye çalışır. Kavramsal merdiven şöyledir — ve burada <b>yalnızca savunmanın neyi kırmaya çalıştığını</b> anlamak için adlandırıyoruz, hiçbir tarif vermiyoruz:</p>
+<ul>
+<li><b>addrof (kavram):</b> bir JS nesnesinin bellekteki adresini öğrenebilme yeteneği — yani bir nesneyi "sayıya" okutabilmek. ASLR\'yi delen bilgi sızıntısı budur.</li>
+<li><b>fakeobj (kavram):</b> saldırganın seçtiği bir adreste sahte bir nesne "varmış gibi" motora davrandırabilme yeteneği.</li>
+<li><b>keyfi okuma/yazma:</b> bu ikisi birleşince saldırgan belleğin istediği yerini okuyup yazabilir hâle gelir.</li>
+</ul>
+<p>Bu kademeleri ve her birini kesen savunmaları (ASLR, CFI, pointer authentication, kuşatma) ayrı modül mekanizma düzeyinde ele alır: [[offensive-primitives]]. Buradaki amacımız merdiveni <i>tırmanmak</i> değil, her basamağın neden bir savunma fırsatı olduğunu görmek.</p>
+
+<h3>8. Neden renderer sandbox şart? Kuşatmanın mantığı</h3>
+<p>Diyelim ki motorda keyfi okuma/yazma elde edildi. Bu, otomatik olarak "işletim sistemi ele geçti" demek değildir — çünkü motor <b>yalıtılmış bir renderer sürecinin</b> içinde çalışır. Kuşatma iki katmanlıdır. İçeride <b>V8 Sandbox</b> ve <b>pointer compression cage</b>: motorun heap\'i sınırlı bir sanal adres penceresine hapsedilir ve dışarıya çıkan işaretçiler doğrudan ham adres yerine bir tablo (external pointer table) üzerinden geçer; amaç, V8 içindeki bir bellek bozulmasının V8 heap\'inin dışına taşmasını zorlaştırmaktır. Dışarıda <b>renderer süreç sandbox\'ı</b> ve <b>site isolation</b>: süreç OS kaynaklarına doğrudan erişemez ve her site ayrı bir süreçte çalışır.</p>
+<p>Sonuç: motoru tümüyle ele geçiren saldırganın bile hâlâ <i>ayrı bir sandbox escape\'e</i> ihtiyacı vardır; aksi hâlde zafiyet o renderer kutusunda kalır. Tarayıcı süreç mimarisi ve site isolation: [[browser-arch]]. Sandbox ve ondan kaçışın mekaniği: [[offensive-sandbox]].</p>
+<div class="manpage src-docs"><div class="ref">v8.dev/blog · The V8 Sandbox</div><p>V8 Sandbox, V8 heap\'ini belirli bir sanal adres bölgesine kuşatıp, bu bölgeden dışarıya olan erişimleri (harici işaretçiler, tamponlar) dolaylı hâle getirerek, V8 içindeki bir bellek bozulmasının süreç içindeki başka belleğe yayılmasını engellemeyi hedefler. Tasarım kabulü gerçekçidir: motorda ara sıra bug bulunacağı varsayılır; amaç tek bir bug\'ın doğrudan süreç ele geçirmesine dönüşmesini zorlaştırmaktır. Bu, "exploit\'i imkânsız kıl" değil, "exploit maliyetini katla" felsefesidir.</p></div>
+
+<h3>9. Motor içi azaltmalar ve "Rule of Two"</h3>
+<p>Savunma tek bir duvar değil, üst üste binen katmanlardır:</p>
+<div class="deflist">
+<div><dt>Guard + deoptimizasyon</dt><dd>Optimize kod, varsayımı doğrular; uyuşmazlıkta güvenli yavaş yola düşer. Motor güvenliğinin ilk hattı.</dd></div>
+<div><dt>Değer etiketleme (Smi/pointer tagging)</dt><dd>Sayı ile işaretçi bit düzeyinde ayrılır; kaza eseri karışma zorlaşır (tek başına yeterli değil, bkz. bölüm 5).</dd></div>
+<div><dt>V8 Sandbox / pointer compression cage</dt><dd>Motor heap\'i sınırlı bir alana kuşatılır; harici işaretçiler tablo üzerinden geçer. Bir R/W primitifi elde edilse bile erişim bu alana sınırlanmaya çalışılır.</dd></div>
+<div><dt>CFI (control-flow integrity)</dt><dd>Dolaylı çağrıların yalnızca meşru hedeflere gitmesini zorlar; ele geçmiş bir işaretçiyle keyfi kod yoluna sapmayı zorlaştırır. Genel mekanik: [[offensive-mitigations]].</dd></div>
+<div><dt>Spectre ve Site Isolation</dt><dd>Spekülatif yürütme (Spectre) yan-kanalları süreç içindeki yazılım önlemleriyle güvenilir biçimde kapatılamadı; Chromium bu yüzden asıl savunmayı <b>Site Isolation</b>\'a (her siteyi ayrı sürece koyma) taşıdı — sır bütünüyle farklı bir süreçte durursa spekülatif okuma onu göremez.</dd></div>
+</div>
+<p>Bütün bunların üstündeki ilke <b>Rule of Two</b>\'dur: güvenilmeyen girdiyi + bellek-güvensiz bir dilde + yüksek ayrıcalıkla işlemenin üçünü aynı anda yapma. JS motoru doğası gereği ilk ikisini taşır, bu yüzden üçüncüsü — yüksek ayrıcalık — sandbox ile kaldırılır. Uzun vadeli yön ise bu riski kaynağında azaltmak: motor ve tarayıcı kodunun bellek-güvenli dillere (ör. Rust) taşınması.</p>
+<div class="manpage src-docs"><div class="ref">chromium.org · security — "Rule of Two"</div><p>Chromium güvenlik felsefesi şu üçlüden en fazla ikisine izin verir: güvenilmeyen girdi işlemek; bellek-güvensiz bir dil kullanmak; yüksek ayrıcalıkla çalışmak. Üçü bir arada, tek bir bellek hatasını doğrudan ele geçirmeye çevirir. JS motoru ilk ikisini kaçınılmaz taşıdığından, mimari cevap üçüncüyü düşürmektir: motoru düşük ayrıcalıklı, sandbox\'lı bir renderer sürecine hapsetmek.</p></div>
+
+<h3>10. Savunan taraf: fuzzing ve motorun bütünü bağlaması</h3>
+<p>Savunma yalnızca çalışma anı korumalarından ibaret değildir; motoru bulmadan önce <i>bug\'ı bulmak</i> da savunmadır. JS motorlarının en etkili bug avcısı <b>coverage-guided fuzzing</b>\'dir. <b>Fuzzilli</b> bu alanın bilinen örneğidir: rastgele metin üretmek yerine, bir ara dilde (FuzzIL) <i>sözdizimi ve tür olarak büyük ölçüde geçerli</i> JS programları üretip mutasyona uğratır ve kod kapsamını (coverage) geri-bildirim olarak kullanır; böylece JIT\'in derin optimizasyon yollarını zorlar. Motor projeleri ayrıca regresyon testleri ve sürekli fuzzing altyapısı (ClusterFuzz benzeri) ile her değişikliği tarar. Saldırı yüzeyini anlayan savunan, önce kendi fuzzer\'ını bu yüzeye salar: [[offensive-fuzzing]].</p>
+<p>Bu izlek boyunca savunmanın bir <b>zincir</b> olduğunu gördük: guard/deopt → değer etiketleme → V8 Sandbox/cage → renderer sandbox → site isolation → IPC denetimi; önünde de fuzzing ile erken yakalama. Ciddi bir tarayıcı saldırısı bu zincirin <i>her halkasını ayrı ayrı</i> kırmak zorundadır; her halka saldırganın işini katlar. Savunan taraf için ders nettir: tek bir mükemmel savunma değil, üst üste binen birçok katman ve bug\'ı baştan engelleyen bellek-güvenli tasarım. Motorun iç yapısını — Ignition, TurboFan, Map, Smi — bir adım daha somutlaştıran modül: [[browser-v8]].</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Type confusion\'ın kavramsal olarak nasıl doğduğunu ve onu kuşatan kutunun nerede devreye girdiğini tek bir zincirde izleyelim. Bu bir exploit yolu değil; optimize kodun "dünya modeli" ile belleğin gerçek hâli arasındaki tutarsızlığın nereden açıldığını ve hangi katmanın onu durdurduğunu gösteren soyut bir akıştır.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">güvenilmeyen JS</span><span class="where">herhangi bir web sitesi</span><p>Saldırgan tümüyle kendi kontrolündeki JS\'i sayfaya koyar; tıklama gerekmez. Ayrıştırılır ve Ignition bytecode\'una çevrilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">type feedback + inline cache</span><span class="where">yorumlayıcı</span><p>Bir erişim noktasında "hep şu Map, <code>x</code> hep şu ofsette sayı" gözlenir ve geri-bildirim olarak biriktirilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://v8.dev/docs/turbofan" target="_blank" rel="noopener">TurboFan (speculative opt.)</a><span class="where">optimizing JIT</span><p>Geri-bildirimi <b>varsayıma</b> çevirir: Map sabit, tip sabit → tip/sınır kontrolünü eler. Hız, bu varsayımın doğruluğuna bağlanır.</p></div></li>' +
+      '<li class="boundary"><div>varsayım sınırı · güvenli ↔ koşullu</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">yan etki: valueOf / getter / proxy</span><span class="where">saldırgan kontrollü callback</span><p>Optimize işlemin ortasında çalışan bir geri çağrı, nesnenin şeklini ya da dizinin uzunluğunu değiştirir. Guard bu noktadan sonra eksikse varsayım artık bayattır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">type confusion / OOB</span><span class="where">optimize kod</span><p>Elenen kontrol yüzünden kod eski ofsete/uzunluğa göre davranır: bir alan yanlış tiple okunur/yazılır ya da dizi sınırı aşılır → bellek bozulması. (Mekanizma düzeyinde; tarif yok.)</p></div></li>' +
+      '<li class="boundary"><div>süreç sınırı · renderer → OS</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://v8.dev/blog/sandbox" target="_blank" rel="noopener">V8 Sandbox + cage</a><span class="where">heap kuşatması</span><p>Bozulma V8 heap\'ine kuşatılmaya çalışılır; harici işaretçiler tablo üzerinden geçer. Dışarı taşmak ek bir zafiyet ister.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://www.chromium.org/Home/chromium-security/site-isolation/" target="_blank" rel="noopener">renderer sandbox + site isolation</a><span class="where">süreç sınırı</span><p>Renderer OS\'e doğrudan erişemez; her site ayrı süreçtedir. OS\'e ulaşmak için <b>ayrı bir sandbox escape</b> gerekir. Zincir burada tıkanır.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Optimizasyonla ilgili V8 bayraklarını listele', p: 'Motorun kaç farklı optimizasyon/deopt düğmesi olduğunu görmek, "varsayım + geri dönüş" fikrinin ne kadar merkezi olduğunu somutlaştırır. node, altında V8\'i taşır.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'node --v8-options | grep -i opt | head', pre: '<span class="c">$</span> node --v8-options | grep -i opt | head\n  --opt (use adaptive optimizations)\n  --turbofan (enable TurboFan)\n  --always-turbofan ...\n  --trace-opt (trace optimized compilation)\n  --trace-deopt (trace deoptimization)\n  --print-opt-code (print optimized code; d8 ile de kullanılır)\n<span class="c"># liste ve sıralama V8 sürümüne göre değişir</span>' }] },
+      { h3: '2. Optimize / deopt izini canlı gör', p: 'Fonksiyon bir süre hep aynı şekilli nesneyle çağrılınca optimize edilir; sonra farklı şekilli bir nesne geçince "wrong map" ile deoptimize edilir. Lab\'daki guard/deopt tam olarak budur (zararsız).',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'node --trace-opt --trace-deopt -e "function f(o){return o.x+1} for(let i=0;i<1e6;i++)f({x:i}); f({y:1,x:2})"', pre: '<span class="c">$</span> node --trace-opt --trace-deopt -e "..."\n[marking 0x... &lt;JSFunction f&gt; for optimization ...]\n[compiling method 0x... &lt;JSFunction f&gt; (target TURBOFAN) ...]\n[optimizing 0x... &lt;JSFunction f&gt; ...]\n<span class="hi">[deoptimizing (DEOPT eager): ... reason: wrong map ...]</span>\n<span class="c"># adresler ve biçim her çalıştırmada/sürümde değişir</span>' }] },
+      { h3: '3. Bir fonksiyonun optimizasyon durumunu sor', p: '%GetOptimizationStatus, V8\'in "native syntax" hata ayıklama kancasıdır (yalnızca --allow-natives-syntax ile açık). Fonksiyonu ısıtıp durumunu okuyarak "optimize edildi mi?" sorusunu doğrudan görürsün. Tamamen gözlem; hiçbir bellek güvenliği etkisi yok.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'node --allow-natives-syntax -e "function f(o){return o.x+1}; for(let i=0;i<1e5;i++)f({x:i}); console.log(\'durum bitmask:\', (%GetOptimizationStatus(f)).toString(2))"', pre: '<span class="c">$</span> node --allow-natives-syntax -e "..."\ndurum bitmask: <span class="ch">1000110001</span>\n<span class="c"># bitler \'is function\', \'optimized\', \'turbofanned\' gibi</span>\n<span class="c"># durumları kodlar; değer V8 sürümüne göre değişir</span>' }] },
+      { h3: '4. Hangi V8 sürümünü çalıştırıyorsun?', p: 'Tarayıcıdaki motorun sürümünü ve derleme bilgisini chrome://version gösterir; chrome://flags ise deneysel motor/güvenlik anahtarlarını listeler. Salt okuma; bir şey değiştirmeden kapat.',
+        shells: [{ label: 'tarayıcı · beklenen çıktı (makineye göre değişir)', copy: 'chrome://version', pre: 'chrome://version\nChromium   : 1xx.0.xxxx.x\nJavaScript : V8 1x.x.xxx\nCommand Line: ...\n<span class="c"># chrome://flags → deneysel bayraklar (dikkatli)</span>' }] },
+      { h3: '5. V8 blog ve d8 notu', p: 'Derinleşmek için resmi, açık teknik yazılar. d8 (V8\'in kabuğu) --print-opt-code ile optimize makine kodunu döker; bu ileri bir gözlem aracıdır, kaynaktan V8 derlemeyi gerektirir ve burada yalnızca kavramsal olarak anılır.',
+        shells: [{ label: 'tarayıcı', copy: 'https://v8.dev/blog', pre: 'v8.dev/blog\n(Ignition, Sparkplug, Maglev, TurboFan, The V8 Sandbox ...)' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'JIT derleme neden bir bellek güvenliği riski doğurabilir?', opts: ['Kod daha büyük olduğu için', 'Hız için tiplerin sabit kalacağını varsayar; varsayım ihlal edilip deopt atlanırsa bellek yanlış yorumlanır', 'Şifreleme yüzünden'], answer: 'Hız için tiplerin sabit kalacağını varsayar; varsayım ihlal edilip deopt atlanırsa bellek yanlış yorumlanır',
+        ok: 'Doğru. Risk, optimize kodun koşullu güvenliğinde yatar: hız bir varsayıma bağlanır.', no: 'İpucu: optimize kod bir varsayıma dayanır.' },
+      { q: 'Type confusion nedir?', opts: ['Değişken adı çakışması', 'Motorun bir bellek bölgesini yanlış tip olarak yorumlaması; alan ofsetleri kayar', 'Yavaş derleme'], answer: 'Motorun bir bellek bölgesini yanlış tip olarak yorumlaması; alan ofsetleri kayar',
+        ok: 'Doğru. Yanlış tip → yanlış ofset → kontrol dışı okuma/yazma yolu.', no: 'İpucu: A sanılan yer aslında B.' },
+      { q: 'Optimize kod çalışırken saldırgan varsayımı en tipik olarak nasıl ihlal eder?', opts: ['Kaynak kodu şifreleyerek', 'Araya giren bir callback (ör. valueOf/getter/proxy) nesnenin şeklini veya dizinin uzunluğunu değiştirir; eksik guard varsayımı bayatlatır', 'Daha fazla RAM isteyerek'], answer: 'Araya giren bir callback (ör. valueOf/getter/proxy) nesnenin şeklini veya dizinin uzunluğunu değiştirir; eksik guard varsayımı bayatlatır',
+        ok: 'Doğru. Yan etki optimize işlemin ortasında dünyayı değiştirir; derleyici sonrasında yeniden kontrol etmediyse ofset/uzunluk bayat kalır.', no: 'İpucu: optimize işlemin ortasında saldırgan kodu çalıştıran bir kanca nedir?' },
+      { q: 'JS motoru tümüyle ele geçirilse saldırgan neden hemen tüm sistemi alamaz?', opts: ['Çünkü motor şifreli', 'V8 Sandbox/cage, renderer sandbox ve site isolation saldırganı kutuda tutar; OS\'e çıkmak için ayrı bir escape gerekir', 'Çünkü JS yavaştır'], answer: 'V8 Sandbox/cage, renderer sandbox ve site isolation saldırganı kutuda tutar; OS\'e çıkmak için ayrı bir escape gerekir',
+        ok: 'Doğru. Savunma bir zincirdir; her halka ayrı ayrı kırılmalıdır.', no: 'İpucu: motor yalıtılmış bir renderer sürecinin içindedir.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tarayıcı Modül 5', title: 'V8 Internals: Ignition, TurboFan, Map, Smi', desc: 'Motorun iç yapısını somutlaştır: bytecode yorumlayıcı, optimize derleyici ve nesne temsili.' },
+  sources: [
+    { href: 'https://v8.dev/blog', text: 'V8 — teknik blog', note: 'Ignition/Sparkplug/Maglev/TurboFan' },
+    { href: 'https://v8.dev/docs/turbofan', text: 'V8 docs — TurboFan', note: 'speculative optimization' },
+    { href: 'https://v8.dev/blog/sandbox', text: 'V8 — The V8 Sandbox', note: 'heap kuşatması' },
+    { href: 'https://www.chromium.org/Home/chromium-security/memory-safety/', text: 'Chromium — Memory Safety', note: 'rule of two' },
+    { href: 'https://www.chromium.org/Home/chromium-security/site-isolation/', text: 'Chromium — Site Isolation', note: 'Spectre savunması' },
+    { href: 'https://chromium.googlesource.com/v8/v8/+/HEAD/src/sandbox/', text: 'V8 — Heap Sandbox kaynağı', note: 'external pointer table' },
+    { href: 'https://github.com/googleprojectzero/fuzzilli', text: 'Fuzzilli', note: 'coverage-guided JS fuzzer' },
+    { href: 'https://googleprojectzero.blogspot.com/', text: 'Project Zero — blog', note: 'kamuya açık motor vaka analizleri' }
+  ],
+  pageTitle: 'JS motoru ve render saldırı yüzeyi (kavramsal)'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

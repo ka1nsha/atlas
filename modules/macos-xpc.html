@@ -23,8 +23,18 @@
 .xstate.on { background: var(--ok-soft); color: var(--ok); }
 .xstate.box { background: var(--accent-soft); color: var(--accent); }
 .sb { font-family: var(--f-mono); font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; background: var(--ok-soft); color: var(--ok); justify-self: start; }
+/* derinlemesine: alan/bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -32,8 +42,8 @@ var MODULE = {
   crumbs: 'macos › xpc › modül 7',
   eyebrow: 'Modül 7 · macOS / iOS · Üst düzey IPC',
   titleHTML: '<code>XPC</code>: Mach port\'ları üstüne güvenli servisler',
-  lede: 'XPC, macOS ve iOS\'ta süreçlerin konuşmasının modern yoludur. Altında Mach port\'ları (Modül 2) ve launchd (Modül 8) vardır; üstüne sözlük tabanlı mesajlaşma, talep üzerine başlatma ve en önemlisi süreç ayrımıyla (privilege separation) güvenlik ekler.',
-  meta: ['~18 dk', 'ön koşul: Mach port\'ları, launchd', 'bağlam: libxpc'],
+  lede: 'XPC, macOS ve iOS\'ta süreçlerin konuşmasının modern yoludur. Altında Mach port\'ları (Modül 2) ve launchd (Modül 8) vardır; üstüne sözlük tabanlı mesajlaşma, talep üzerine başlatma ve en önemlisi süreç ayrımıyla (privilege separation) güvenlik ekler. Bu modül connection\'ın altındaki Mach port çiftinden xpc_object serileştirmesine, NSXPCConnection proxy\'lerine, XPC service paketlerine ve en kritik olarak peer doğrulama (audit token) güvenliğine kadar iner.',
+  meta: ['~28 dk', 'ön koşul: Mach port\'ları, launchd', 'bağlam: libxpc / Foundation', 'derinlik: Apple + libxpc başlıkları + deney (macOS)'],
   intuition: {
     paras: [
       'Mach port\'ları güçlüdür ama düşük seviyedir: hakları, mesaj biçimlerini ve isim çözümlemeyi elle yönetmen gerekir. <strong>XPC</strong> bunun üstüne oturan bir kütüphanedir (libxpc). Sana bir <em>bağlantı (connection)</em> ve içine anahtar-değer koyduğun <em>sözlükler (xpc dictionary)</em> verir; altındaki Mach port\'larını ve launchd ile başlatmayı kendisi halleder.',
@@ -110,71 +120,150 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: XPC nasıl güvenli IPC sağlar?",
-    html: `<p class="lead">XPC, Mach port'larının ham gücünü alıp üstüne tip-güvenli bir API, launchd yönetimi ve bir güvenlik modeli koyar. macOS/iOS'ta uygulamaların ayrıcalıklı işi ayrı, kum havuzlu süreçlere devretmesinin standart yoludur — tarayıcıdan sistem servislerine kadar. Bu bölüm Apple belgelerine ve Mach port modülüne (Modül 2) dayanır.</p>
+    html: `<p class="lead">XPC, Mach port'larının ham gücünü alıp üstüne tip-güvenli bir API, launchd yaşam döngüsü yönetimi ve bir güvenlik modeli koyar. macOS/iOS'ta uygulamaların ayrıcalıklı işi ayrı, kum havuzlu süreçlere devretmesinin standart yoludur — tarayıcıdan sistem servislerine kadar. Bu bölüm Apple belgelerine, libxpc başlıklarına (<code>xpc/xpc.h</code>) ve Jonathan Levin'in *OS Internals serisine dayanır; Mach temeli için önce [[macos-mach-ports]], genel mimari için [[macos-xnu]].</p>
 
 <h3>1. Mach port üstüne kurulu connection</h3>
-<p>XPC, Modül 2'deki Mach port'larının üstünde oturur: bir XPC connection, altında bir Mach port çiftidir (bir yöne send right, dönüş için reply port). Geliştirici ham <code>mach_msg</code> yerine bir connection soyutlamasıyla çalışır.</p>
-<div class="manpage src-apple"><div class="ref">xpc_connection · DESCRIPTION</div><p class="orig">Connections are the fundamental primitives for sending and receiving messages.</p><p>Bir connection, iki süreç arasındaki iki yönlü mesaj kanalıdır. Her connection'ın bir event handler'ı olmalıdır; gelen mesajlar ve bağlantı olayları (interruption, invalidation) bu bloğa düşer.</p></div>
-
-<h3>2. xpc_object: tip-güvenli serialization</h3>
-<p>Mesajlar düz byte dizisi değil, tipli <strong>xpc_object</strong>'lerdir. En yaygını bir dictionary'dir; içine string, integer, data, hatta bir file descriptor veya başka bir connection endpoint konabilir. libxpc bunları alıcı tarafta aynı tiplerle yeniden kurar — Binder'ın Parcel'ına benzer ama tiplidir.</p>
+<p>Bir XPC connection, altında bir <strong>Mach port çiftidir</strong>: karşı tarafa bir <em>send right</em>, yanıtlar için bir <em>reply port</em> (tipik olarak send-once). Geliştirici ham <code>mach_msg</code> yerine bir connection soyutlamasıyla çalışır; port hakları, kuyruk ve isim çözümleme libxpc'in içindedir. Servise ulaşmanın iki yolu vardır:</p>
 <div class="deflist">
-<div><dt>xpc_dictionary</dt><dd>Anahtar-değer mesaj gövdesi; en sık kullanılan mesaj tipi.</dd></div>
-<div><dt>xpc_array</dt><dd>Sıralı değer listesi.</dd></div>
-<div><dt>xpc_data</dt><dd>Ham byte bloğu (büyük veri).</dd></div>
-<div><dt>xpc_fd / endpoint</dt><dd>Bir file descriptor veya connection endpoint'i başka sürece aktarır — Mach right transfer'in XPC karşılığı.</dd></div>
+<div><dt><code>xpc_connection_create(name, queue)</code></dt><dd>Uygulamanın kendi paketindeki (bundle) bir <strong>XPC service</strong>'e adıyla bağlanır. Ad, servisin paket kimliğidir (CFBundleIdentifier); launchd bu adı uygulamaya özel bir girdiye çözer.</dd></div>
+<div><dt><code>xpc_connection_create_mach_service(name, queue, flags)</code></dt><dd>launchd'ın <strong>bootstrap isim uzayına</strong> kayıtlı bir mach service'e bağlanır. <code>XPC_CONNECTION_MACH_SERVICE_LISTENER</code> sunucu (dinleyici) tarafı içindir; <code>XPC_CONNECTION_MACH_SERVICE_PRIVILEGED</code> ise adı ayrıcalıklı (root) bootstrap'te arar.</dd></div>
 </div>
-<div class="manpage src-apple"><div class="ref">xpc_connection · EVENT HANDLERS</div><p class="orig">If the event handler block delivers an object of type XPC_TYPE_DICTIONARY, the event is a message that needs processing.</p><p>Servis, event handler'ında gelen objenin tipine bakar: bir dictionary ise işlenecek bir mesajdır; bir error objesi ise bağlantı koptu veya geçersiz kılındı demektir.</p></div>
+<p>Her connection bir event handler bloğu ile kurulur ve <strong>askıda (suspended) doğar</strong>: <code>xpc_connection_resume</code> çağrılana kadar ne mesaj alır ne gönderir. Bu, handler'ı kurmadan mesaj kaçırmamak içindir. İsim çözümleme tamamen Mach port modülündeki bootstrap mantığıdır: istemci yalnızca adı bilir, launchd adı tutan porta bir send right verir (bkz. [[macos-mach-ports]], [[macos-launchd]]).</p>
+<div class="manpage src-apple"><div class="ref">Apple · xpc_connection (DESCRIPTION, paraphrase)</div><p>Connection, iki süreç arasındaki iki yönlü mesaj kanalıdır. Her connection'ın bir event handler'ı olmalı ve resume edilmelidir; gelen mesajlar ve bağlantı olayları (interruption, invalidation) bu bloğa düşer. Bağlantı oluşturmak karşı süreci hemen başlatmaz.</p></div>
 
-<h3>3. launchd ile on-demand yaşam döngüsü</h3>
-<p>XPC service'ler genelde elle başlatılmaz. Bir service, bir bundle içinde tanımlanır ve launchd'a kayıtlıdır; ilk mesaj geldiğinde launchd onu <strong>on-demand</strong> başlatır, boştaysa sonlandırır. Geliştirici süreç yönetimiyle uğraşmaz — Modül 8'deki launchd mantığının XPC'ye yansımasıdır.</p>
-<div class="manpage src-apple"><div class="ref">xpc_connection · LAUNCH-ON-DEMAND</div><p class="orig">if the remote end is not yet running, the act of sending a message will cause it to launch on-demand.</p><p>Mesaj göndermek servisi gerektiğinde ayağa kaldırır; bu, kaynakları yalnızca iş oldukça kullanmayı sağlar ve servisin çökmesi durumunda launchd'ın yeniden başlatmasına izin verir.</p></div>
+<h3>2. xpc_object_t: tipli nesne grafiği ve serialization</h3>
+<p>Mesajlar düz byte dizisi değil, tipli ve referans sayımlı (<code>xpc_retain</code>/<code>xpc_release</code>) <strong>xpc_object_t</strong>'lerdir. En yaygını bir dictionary'dir; içine ilkel değerlerin yanında bir file descriptor, bir shared memory bölgesi veya başka bir connection endpoint'i bile konabilir. libxpc bu nesne grafiğini serileştirip Mach mesaj gövdesine koyar, alıcı tarafta aynı tiplerle yeniden kurar — Binder'ın Parcel'ına benzer ama tiplidir.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">gövde</span><span class="nm">dictionary</span></div>
+  <div class="bitcell"><span class="r">liste</span><span class="nm">array</span></div>
+  <div class="bitcell"><span class="r">ilkel</span><span class="nm">string / int64 / bool / double</span></div>
+  <div class="bitcell"><span class="r">ham</span><span class="nm">data / uuid / date</span></div>
+  <div class="bitcell sec"><span class="r">kaynak taşır</span><span class="nm">fd / shmem</span></div>
+  <div class="bitcell sec"><span class="r">yetki taşır</span><span class="nm">endpoint / connection</span></div>
+  <span class="legend">XPC_TYPE_* — fd/shmem/endpoint tipleri Mach descriptor ve right transfer'in XPC karşılığıdır; birkaç KB'tan büyük veri satır-içi değil OOL (out-of-line) taşınır.</span>
+</div>
+<div class="deflist">
+<div><dt>xpc_dictionary</dt><dd>Anahtar-değer mesaj gövdesi; en sık kullanılan mesaj tipi. <code>xpc_dictionary_set_string/int64/data/value</code> ile doldurulur.</dd></div>
+<div><dt>xpc_data / xpc_shmem</dt><dd>Ham byte bloğu ve paylaşımlı bellek bölgesi; büyük veriyi kopyalamak yerine alıcıya sayfa düzeyinde (OOL/CoW) taşımak için.</dd></div>
+<div><dt>xpc_fd</dt><dd>Bir file descriptor'ı başka sürece aktarır (<code>xpc_dictionary_set_fd</code> / <code>dup_fd</code>) — Mach port modülündeki right transfer'in yüksek seviye hâli.</dd></div>
+<div><dt>xpc_endpoint</dt><dd>Bir dinleyici connection'ı bir mesaja gömülebilir bir "uç nokta"ya çevirir (<code>xpc_endpoint_create</code>); böylece bir süreç üçüncü bir sürece doğrudan bağlanma yetkisini devredebilir.</dd></div>
+<div><dt>xpc_error</dt><dd>Bir mesaj değil, bir bağlantı olayı: handler'a bir dictionary değil bir error objesi düşerse bağlantı koptu veya geçersiz kılındı demektir (bölüm 6).</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">SDK · xpc/xpc.h — xpc_object_t tipleri</div><p>Başlık, <code>XPC_TYPE_DICTIONARY</code>, <code>XPC_TYPE_ARRAY</code>, <code>XPC_TYPE_STRING</code>, <code>XPC_TYPE_INT64</code>, <code>XPC_TYPE_DATA</code>, <code>XPC_TYPE_FD</code>, <code>XPC_TYPE_SHMEM</code>, <code>XPC_TYPE_ENDPOINT</code>, <code>XPC_TYPE_ERROR</code> gibi tipleri ve her tip için getter/setter'ları tanımlar. <code>xpc_get_type()</code> bir objenin tipini, <code>xpc_copy_description()</code> insan-okunur dökümünü verir — "Kendin dene" bölümünde bu dökümü göreceksin.</p></div>
 
-<h3>4. Privilege separation: XPC'nin asıl tasarım amacı</h3>
-<p>XPC'nin varlık nedeni güvenliktir. Riskli veya ayrıcalıklı iş (ayrıştırma, ağ, ayrıcalık gerektiren bir işlem) ana uygulamadan koparılıp ayrı bir XPC service'e konur. Bu service kendi sandbox'ında, en az ayrıcalıkla çalışır; çökerse veya ele geçirilirse ana uygulama ve sistem korunmuş olur. Bu "privilege separation" deseni, modern macOS güvenlik mimarisinin temelidir.</p>
+<h3>3. İki API katmanı: libxpc (C) ve NSXPCConnection (Foundation)</h3>
+<p>XPC iki yüzle gelir. Alttaki <strong>C API</strong>'si (<code>xpc_connection_*</code>, <code>xpc_dictionary_*</code>) sözlükleri elle kurar ve mesaj gönderir. Üstteki <strong>NSXPCConnection</strong> (Foundation, Objective-C/Swift) bunun üstüne bir uzak-nesne (remote object) soyutlaması koyar: bir <code>@protocol</code> tanımlarsın, onu bir <code>NSXPCInterface</code>'e sararsın ve karşı süreçteki nesneyi yerel bir <em>proxy</em>'ymiş gibi çağırırsın.</p>
+<div class="deflist">
+<div><dt>remoteObjectProxy</dt><dd><code>connection.remoteObjectProxy</code> (veya <code>...WithErrorHandler:</code>) bir vekil nesne döndürür; üstünde bir metot çağırmak, çağrıyı serileştirip karşı süreçte çalıştırır (RPC). Yanıt bir completion handler bloğuyla geri gelir.</dd></div>
+<div><dt>exportedObject / exportedInterface</dt><dd>Sunucu tarafı, protokolü uygulayan gerçek nesneyi ve arayüzünü bu iki özellikle yayınlar. İstemcinin çağrıları bu nesnede çalışır.</dd></div>
+<div><dt>NSSecureCoding + sınıf whitelist'i</dt><dd>Argümanlar property-list tipi olmalı ya da <code>NSSecureCoding</code> uygulamalıdır; koleksiyonların içindeki sınıflar arayüzde açıkça izinli kılınır (<code>setClasses:forSelector:argumentIndex:ofReply:</code>). Bu, güvensiz deserialization'a karşı ilk savunmadır.</dd></div>
+</div>
+<p>Ham C API'sinde gönderme üç biçimdedir: <code>xpc_connection_send_message</code> (gönder-ve-unut), <code>..._with_reply</code> (asenkron yanıt, bir GCD kuyruğunda) ve <code>..._with_reply_sync</code> (yanıtı bloklayarak bekle). NSXPCConnection tüm bunları protokol metot imzasının arkasına gizler.</p>
+<div class="manpage src-apple"><div class="ref">Apple · NSXPCConnection (paraphrase)</div><p>NSXPCConnection, süreçler arası iletişimi bir arayüz (protokol) üzerinden yürüten üst düzey bir mekanizmadır. İstemci bir proxy nesnesi üzerinden metot çağırır; Foundation bunu serileştirip karşı sürece taşır, orada gerçek nesnede çalıştırır ve varsa yanıtı bir blokla geri verir. Güvenli deserialization için izin verilen sınıflar arayüzde bildirilmelidir.</p></div>
 
-<h3>5. Güvenlik: caller'ı audit token ile doğrulamak</h3>
-<p>Bir XPC service, bir isteğin kimden geldiğini bilmelidir. Geçmişte PID kullanmak yaygındı ama PID yeniden kullanılabilir (PID reuse) — bir saldırgan araya girebilir. Doğru yöntem, çekirdeğin ürettiği ve taklit edilemeyen <strong>audit token</strong>'dır (veya yeni peer requirement API'leri).</p>
-<div class="manpage src-apple"><div class="ref">xpc_connection · CREDENTIALS</div><p class="orig">Modern XPC applications should use peer requirement APIs for secure validation of connecting processes.</p><p>Bağlanan süreci güvenilir biçimde doğrulamak için peer requirement API'leri önerilir; bu, caller'ın code signing kimliğini denetler. Hatalı caller doğrulaması, XPC service'lerinin tekrar eden bir saldırı yüzeyidir (kavramsal — bkz. sandbox kaçışı modülü).</p></div>
+<h3>4. XPC service: <code>.xpc</code> paketi, kendi süreci, kendi sandbox'ı</h3>
+<p>Bir bundled XPC service, uygulamanın içinde <code>App.app/Contents/XPCServices/com.ornek.servis.xpc</code> yolunda duran küçük bir pakettir. Kritik nokta: <strong>kendi çalıştırılabiliri, kendi Info.plist'i, kendi entitlement ve sandbox profili</strong> vardır. Yani ana uygulamadan ayrı bir süreç, ayrı bir kimlik ve ayrı (çoğu zaman çok daha dar) bir yetki kümesidir.</p>
+<p>Paket kimliği (CFBundleIdentifier) servisin adıdır; Info.plist'teki <code>XPCService</code> sözlüğü yaşam döngüsü ayarlarını (ör. <code>ServiceType</code>, <code>RunLoopType</code>) taşır. Servisin giriş noktası tipik olarak <code>xpc_main()</code>'dir: her yeni istemci bağlantısı bir "peer" connection olarak dinleyiciye düşer, sen de onun event handler'ını kurup resume edersin.</p>
+<p>Privilege separation deseni burada somutlaşır: bir görüntüyü veya belgeyi ayrıştırmak gibi <em>riskli ve saldırıya açık</em> işi, ağ ve dosya yetkisi olmayan kum havuzlu bir XPC service'e koyarsın. Bir saldırgan bozuk girdiyle servisi ele geçirse bile dar bir kutuda kalır; ana uygulamanın verisine ve yetkilerine ulaşamaz. Kum havuzunun nasıl kurulduğu ayrı bir modülün konusudur: [[macos-sandbox]].</p>
+<div class="manpage src-apple"><div class="ref">Apple · XPC Services (paraphrase)</div><p>Bir XPC service, uygulama paketinin içinde ayrı bir çalıştırılabilir olarak bulunur ve kendi güvenlik bağlamında (ayrı süreç, kendi entitlement/sandbox'ı) çalışır. Sistem servisi talep üzerine başlatır ve boştaysa sonlandırır; geliştirici süreç yönetimiyle uğraşmaz, yalnızca gelen mesajları işler.</p></div>
 
-<h3>6. Binder ile karşılaştırma</h3>
-<p>XPC ve Android Binder aynı problemi çözer: süreçler arası tip-güvenli, güvenli RPC. İkisi de çekirdek bir IPC ilkelinin (Mach port vs binder driver) üstüne kurulur, mesajları serialize eder (xpc_object vs Parcel), bir isim servisiyle (launchd vs Service Manager) bulunur ve caller kimliğini çekirdekten alır (audit token vs UID/PID). Fark: XPC servisleri launchd ile on-demand yönetilir, Binder ise daha düşük seviyeli bir transaction mekanizmasıdır.</p>`
+<h3>5. Mach service vs XPC service: bootstrap namespace ve ayrıcalıklı yardımcılar</h3>
+<p>İki farklı "servis" kavramını ayırmak XPC'yi anlamanın anahtarıdır:</p>
+<div class="deflist">
+<div><dt>Bundled XPC service</dt><dd>Uygulamaya özeldir, uygulamayla aynı kullanıcı/oturum altında ve genelde onun ayrıcalıklarının bir alt kümesiyle çalışır. Adıyla (<code>xpc_connection_create</code>) bulunur; başka uygulamalar göremez.</dd></div>
+<div><dt>Mach service (launchd daemon/agent)</dt><dd>Sistem çapında bir servistir. launchd plist'indeki <code>MachServices</code> anahtarıyla <strong>bootstrap isim uzayına</strong> kaydolur; istemciler <code>xpc_connection_create_mach_service</code> ile bu ada bağlanır. Bu, Mach port modülündeki <code>bootstrap_look_up</code> defterinin ta kendisidir.</dd></div>
+</div>
+<p>Asıl ayrıcalık sınırı burada belirir: bir <strong>ayrıcalıklı yardımcı (privileged helper tool)</strong> — klasik olarak <code>SMJobBless</code>, bugün <code>SMAppService</code> ile kurulur — root olarak çalışan bir launchd daemon'ıdır ve normal kullanıcı uygulamasıyla bir XPC mach service üstünden konuşur. Düşük ayrıcalıklı uygulama, yüksek ayrıcalıklı yardımcıdan iş ister. Tam da bu sınır, bir sonraki bölümdeki güvenlik sorularını zorunlu kılar. Yaşam döngüsü ve plist ayrıntıları: [[macos-launchd]].</p>
+
+<h3>6. On-demand yaşam döngüsü ve GCD ile olay teslimi</h3>
+<p>XPC service'ler genelde elle başlatılmaz. launchd servisi ilk mesaj geldiğinde <strong>on-demand</strong> başlatır, boştaysa sonlandırır; çökerse gerekirse yeniden ayağa kaldırır. Bu nedenle bir bağlantının ömründe üç önemli olay vardır ve hepsi event handler'a birer <code>xpc_error</code> olarak düşer:</p>
+<div class="deflist">
+<div><dt>XPC_ERROR_CONNECTION_INTERRUPTED</dt><dd>Karşı süreç öldü/çöktü ama bağlantı nesnesi hâlâ geçerli: bir sonraki mesaj servisi yeniden başlatır. İstemci genelde durumunu yeniden kurar.</dd></div>
+<div><dt>XPC_ERROR_CONNECTION_INVALID</dt><dd>Bağlantı kalıcı olarak geçersiz: servis yok, kaldırıldı, ya da sen <code>xpc_connection_cancel</code> çağırdın. Bu bağlantıdan artık mesaj gitmez.</dd></div>
+<div><dt>XPC_ERROR_TERMINATION_IMMINENT</dt><dd>Servis tarafına launchd'ın "seni birazdan idle diye sonlandıracağım" uyarısıdır; servis durumunu temiz bırakma fırsatı bulur.</dd></div>
+</div>
+<p>Olayların teslim yolu da önemlidir: her connection bir hedef <strong>GCD dispatch queue</strong>'ya oturur (<code>xpc_connection_create</code>'in ikinci argümanı) ve event handler blokları bu kuyrukta <em>seri</em> çalışır. Yani bir connection'ın mesajları asla eşzamanlı işlenmez; eşzamanlılık ve kuyruk mantığı için: [[macos-gcd]].</p>
+<div class="manpage src-apple"><div class="ref">Apple · xpc_connection (LAUNCH-ON-DEMAND, paraphrase)</div><p>Karşı uç çalışmıyorsa, bir mesaj göndermek onu talep üzerine başlatır. Bu, kaynakları yalnızca iş oldukça kullanmayı sağlar ve servisin çökmesi durumunda sistemin onu şeffafça yeniden başlatmasına izin verir; istemci bunu bir "interrupted" olayı olarak görür.</p></div>
+
+<h3>7. Bağlantı güvenliği: peer'ı doğrulamak (audit token, PID reuse, code signing)</h3>
+<p>Bir XPC service, bir isteğin <strong>kimden</strong> geldiğini bilmek zorundadır — özellikle yüksek ayrıcalıklı bir mach service ise. XPC peer'ın kimliğini sormanın birkaç yolunu verir, ama hepsi eşit güvenli değildir; aradaki fark macOS yerel ayrıcalık yükseltme (LPE) tarihinin tekrar eden konusudur.</p>
+<p><strong>Yanlış yol — PID'e güvenmek.</strong> <code>xpc_connection_get_pid</code> peer'ın PID'sini verir ama PID yeniden kullanılabilir (PID reuse): bir süreç mesajı gönderip ölür, aynı PID başka (belki ayrıcalıklı) bir sürece atanır ve service yanlış kimliği doğrular. Bu klasik bir <strong>TOCTOU</strong> (time-of-check / time-of-use) hatasıdır — "kontrol et, sonra kullan" arasında kimlik değişebilir.</p>
+<p><strong>Doğru yol — audit token.</strong> Çekirdeğin ürettiği, kullanıcı alanında taklit edilemeyen <code>audit_token_t</code> peer'ın gerçek kimliğini taşır — kritik olarak bir <em>pid generation</em> (pidversion) alanıyla, böylece PID reuse ayırt edilir. Token mesajla birlikte <strong>atomik</strong> alınmalıdır (sonradan PID'den sorgulanmamalı).</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">val[5]</span><span class="nm">pid</span></div>
+  <div class="bitcell k"><span class="r">val[7]</span><span class="nm">pidversion (nesil)</span></div>
+  <div class="bitcell"><span class="r">val[1]</span><span class="nm">euid</span></div>
+  <div class="bitcell"><span class="r">val[3]</span><span class="nm">egid</span></div>
+  <div class="bitcell"><span class="r">val[6]</span><span class="nm">asid (oturum)</span></div>
+  <span class="legend">audit_token_t = uint32_t val[8]; alanlar <code>audit_token_to_pid</code> / <code>...pidversion</code> / <code>...euid</code> gibi makrolarla okunur (dizi indisleri kavramsaldır, doğrudan okunmamalıdır).</span>
+</div>
+<p><strong>En iyi yol — kod imzası gereksinimi.</strong> Peer'ın kim olduğunu sadece uid/pid ile değil, <em>code signing kimliğiyle</em> doğrulamak gerekir: audit token'dan bir <code>SecCode</code> türetip bir requirement string'e (ör. belirli bir Team ID + bundle ID) karşı denetlemek. Yeni libxpc sürümleri bunu doğrudan sunar: bir bağlantıya bir <strong>peer code signing requirement</strong> ayarlarsın ve libxpc uymayan peer'ların mesajlarını hiç teslim etmez (NSXPCConnection tarafında dinleyicinin bağlantı kabul deleg'inde aynı kontrol yapılır). Kod imzası ve requirement dili için: [[macos-codesign]].</p>
+<p>Peer doğrulaması eksik ya da hatalı olan ayrıcalıklı bir service, düşük ayrıcalıklı bir istemcinin ona iş yaptırabilmesi demektir — bu, sandbox kaçışı ve LPE zincirlerinin tekrar eden bir halkasıdır. Mekanizmayı burada savunma gözüyle anlatıyoruz; saldırı yüzeyi çerçevesi için: [[offensive-sandbox]], gerçek vaka kalıpları için: [[offensive-cases]].</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I (paraphrase)</div><p>Levin'in vurguladığı gibi: bir XPC service'in güvenliği, gelen mesajı doğrulamasına <em>ve</em> karşı tarafın kimliğini güvenilir biçimde saptamasına bağlıdır. PID gibi yeniden kullanılabilir tanımlayıcılar yerine çekirdeğin audit token'ı ve kod imzası denetimi kullanılmalıdır; aksi hâlde yüksek ayrıcalıklı servisler bir ayrıcalık yükseltme köprüsüne dönüşür.</p></div>
+
+<h3>8. XPC'nin sistemdeki rolü: her daemon, tarayıcı, güvenlik eklentileri</h3>
+<p>XPC istisnai bir mekanizma değil, macOS/iOS'un <strong>sinir sistemidir</strong>. Neredeyse her sistem daemon'ı ve agent'ı XPC konuşur; sistem framework'lerinin çoğu, senin adına arka plandaki bir XPC service'e iş devreder. Birkaç somut örnek XPC'nin neden bu kadar merkezi olduğunu gösterir:</p>
+<ul>
+<li><strong>Tarayıcı çok-süreçli mimarisi.</strong> Safari/WebKit sayfa içeriğini (WebContent), ağı ve GPU işini ayrı, sıkı kum havuzlu süreçlere böler ve aralarında XPC ile konuşur. Bir web sayfası WebContent sürecini ele geçirse bile dar bir kutuda kalır — tam da bölüm 4'teki privilege separation.</li>
+<li><strong>Güvenlik eklentileri.</strong> EndpointSecurity ve NetworkExtension system extension'ları ayrı süreçler olarak çalışır ve sistemle XPC üstünden aktive olup iletişim kurar. Olay akışı ve mimari için: [[macos-endpointsecurity]].</li>
+<li><strong>Ayrıcalıklı yardımcılar.</strong> Bir uygulamanın root yetkisi gereken işi (kurulum, sistem ayarı) root çalışan bir launchd daemon'ına XPC mach service ile yaptırması (bölüm 5).</li>
+</ul>
+<p>Pratik sonuç: güvenlik araştırmasında XPC birincil bir <strong>saldırı yüzeyidir (attack surface)</strong>. Bir service gelen mesajı yeterince doğrulamazsa, veya peer'ı yanlış kontrol ederse (bölüm 7), düşük ayrıcalıklı bir istemci yüksek ayrıcalıklı servise iş yaptırabilir. Bu yüzden XPC'yi anlamak hem macOS tasarımını hem de güvenlik modelini anlamaktır.</p>
+
+<h3>9. Binder ile karşılaştırma</h3>
+<p>XPC ve Android Binder aynı problemi çözer: süreçler arası tip-güvenli, güvenli RPC. İkisi de çekirdek bir IPC ilkelinin (Mach port vs binder driver) üstüne kurulur, mesajları serialize eder (xpc_object vs Parcel), bir isim servisiyle (launchd/bootstrap vs Service Manager) bulunur ve caller kimliğini çekirdekten alır (audit token vs UID/PID). Fark: XPC servisleri launchd ile on-demand yönetilir ve güvenlik modeli kod imzası kimliğine dayanır; Binder ise daha düşük seviyeli bir transaction mekanizmasıdır ve kimlik çoğunlukla UID tabanlıdır.</p>`
   },
   underHood: {
-    html: '<p class="prose">XPC, iki katmanlı bir yığındır: üstte C API\'si (<code>xpc_*</code>) ve Objective-C sarmalayıcısı (<code>NSXPCConnection</code>), altta libxpc\'in Mach port\'ları ve launchd ile konuşması. Bir çağrının yolu:</p>' +
+    html: '<p class="prose">XPC, iki katmanlı bir yığındır: üstte C API\'si (<code>xpc_*</code>) ve Objective-C sarmalayıcısı (<code>NSXPCConnection</code>), altta libxpc\'in Mach port\'ları ve launchd ile konuşması. Bir <code>send_message</code> çağrısının istemciden servisin event handler\'ına kadarki yolu (libxpc büyük ölçüde kapalı kaynaktır; aşağıdaki iç adlandırma Levin ve RE çalışmalarına dayanır, mantık sabittir):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/xpc" target="_blank" rel="noopener">xpc_connection_create / send_message</a><span class="where">libxpc API</span><p>Bağlantı ve sözlük soyutlaması; geliştiricinin gördüğü katman.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">libxpc serileştirme</span><span class="where">libxpc</span><p>xpc_dictionary\'yi bir Mach mesajına (mach_msg) paketler; port haklarını yönetir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/xpc" target="_blank" rel="noopener">xpc_connection_create / send_message</a><span class="where">libxpc API</span><p>Bağlantı ve sözlük soyutlaması; geliştiricinin gördüğü katman. Connection askıda doğar, resume ile Mach portuna oturur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bootstrap_look_up → send right</span><span class="where">launchd · bootstrap</span><p>Servis adı, launchd\'ın bootstrap isim uzayında bir porta çözülür ve istemciye o portun send hakkı verilir — Mach port modülündeki isim çözümlemenin aynısı: [[macos-mach-ports]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">libxpc serileştirme</span><span class="where">libxpc</span><p>xpc_dictionary nesne grafiği bir Mach mesajına (mach_msg) paketlenir; fd/shmem/endpoint tipleri için port descriptor ve OOL bellek kurulur, port hakları yönetilir.</p></div></li>' +
       '<li class="boundary"><div>Mach IPC · Modül 2 ile aynı altyapı</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">mach_msg → servis portu</span><span class="where">XNU osfmk/ipc</span><p>Mesaj, servisin launchd\'a kayıtlı portuna gider.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">launchd talep üzerine başlatma</span><span class="where">launchd · Modül 8</span><p>Port mesaj alınca servis süreci başlatılır; kum havuzu ve ayrıcalıklar uygulanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">mach_msg → servis portu</span><span class="where">XNU osfmk/ipc</span><p>Mesaj, servisin launchd\'a kayıtlı portunun kuyruğuna girer; çekirdek port haklarını ve audit token\'ı mesaja iliştirir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">launchd talep üzerine başlatma</span><span class="where">launchd · Modül 8</span><p>Port mesaj alınca servis süreci yoksa başlatılır; kum havuzu ve ayrıcalıklar uygulanır: [[macos-launchd]].</p></div></li>' +
+      '<li class="boundary"><div>servis süreci · ayrı sandbox</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">libxpc ters serileştirme → GCD kuyruğu</span><span class="where">libxpc · dispatch</span><p>Servis tarafında mesaj aynı tiplerle yeniden kurulur ve connection\'ın hedef GCD kuyruğunda, seri olarak event handler\'a teslim edilir: [[macos-gcd]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">peer doğrulama → işleme</span><span class="where">servis event handler</span><p>Güvenli service önce peer\'ı doğrular (audit token / code signing requirement), sonra isteği işler ve bir yanıt sözlüğü döndürür.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Neden önemli? Apple\'ın kendi sistem servislerinin çoğu XPC\'dir. Güvenlik araştırmasında XPC bir saldırı yüzeyidir (attack surface): bir servis gelen mesajı yeterince doğrulamazsa, veya bir bağlantının kim olduğunu (<code>audit token</code>) yanlış kontrol ederse, düşük ayrıcalıklı bir istemci yüksek ayrıcalıklı servise iş yaptırabilir — bu, macOS yerel ayrıcalık yükseltme (local privilege escalation) bulgularının tekrar eden bir kalıbıdır.</p>'
+      '<p class="prose" style="margin-top:14px">Neden önemli? Apple\'ın kendi sistem servislerinin çoğu XPC\'dir. Güvenlik araştırmasında bu yol baştan sona bir saldırı yüzeyidir: bir servis gelen mesajı yeterince doğrulamazsa, ya da bir bağlantının kim olduğunu (<code>audit token</code>) yanlış kontrol ederse, düşük ayrıcalıklı bir istemci yüksek ayrıcalıklı servise iş yaptırabilir — bu, macOS yerel ayrıcalık yükseltme (local privilege escalation) bulgularının tekrar eden bir kalıbıdır: [[offensive-sandbox]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. XPC servislerini bul', p: 'Bir uygulama paketinin içindeki XPC servislerini listele; her biri ayrı bir çalıştırılabilir ve ayrı bir kimliktir.',
-        shells: [{ label: 'terminal (macOS)', copy: 'ls -R /Applications/BirUygulama.app/Contents/XPCServices', pre: '<span class="c">$</span> ls /Applications/Ornek.app/Contents/XPCServices\n<span class="c"># com.ornek.ayristirici.xpc/ → ayrı süreç, ayrı Info.plist, ayrı yetkiler</span>' }] },
-      { h3: '2. launchd XPC uç noktalarını gör', p: 'launchd\'ın kayıtlı servislerini listele; XPC bağlantıları bu uç noktalara oturur (Mach port modülüyle aynı defter).',
-        shells: [{ label: 'terminal (macOS)', copy: 'launchctl print gui/$(id -u) | grep -iE "endpoint|service"', pre: '<span class="c">$</span> launchctl print gui/501\n<span class="c"># endpoints: com.apple.* → XPC/Mach uç noktaları (temsilî)</span>' }] }
+      { h3: '1. Bir uygulamanın XPC servislerini bul (yalnızca macOS)', p: 'Bir uygulama paketinin içindeki XPC servislerini listele; her biri ayrı bir çalıştırılabilir, ayrı bir Info.plist ve ayrı bir kimliktir. Paket kimliği (CFBundleIdentifier) servisin adıdır.',
+        shells: [{ label: 'terminal · beklenen çıktı, macOS-only (makineye göre değişir)', copy: 'ls /Applications/Safari.app/Contents/XPCServices 2>/dev/null; find /Applications -maxdepth 4 -name "*.xpc" 2>/dev/null | head', pre: '<span class="c">$</span> find /Applications -maxdepth 4 -name "*.xpc" | head\n/Applications/Ornek.app/Contents/XPCServices/com.ornek.ayristirici.xpc\n<span class="c"># her .xpc → ayrı süreç, ayrı Info.plist, ayrı entitlement/sandbox</span>\n<span class="c"># Linux\'ta böyle bir paket yoktur; deney macOS/iOS\'a özeldir.</span>' }] },
+      { h3: '2. launchd (bootstrap) servislerini gör (yalnızca macOS)', p: 'launchd\'ın yüklü servislerini listele; bir mach service XPC bağlantısı bu uç noktalara oturur (Mach port modülüyle aynı defter). launchctl list yüklü etiketleri, print bir alanın ayrıntısını döker.',
+        shells: [{ label: 'terminal · beklenen çıktı, macOS-only (makineye göre değişir)', copy: 'launchctl list | head; launchctl print gui/$(id -u) | grep -iE "endpoint|service" | head', pre: '<span class="c">$</span> launchctl list | head\nPID    Status  Label\n501    0       com.apple.Finder\n-      0       com.apple.quicklook\n<span class="c">$</span> launchctl print gui/501 | grep -i endpoint\n    endpoints = {\n        "com.apple.coreservices.quarantine-resolver" = { ... }\n<span class="c"># her endpoint adı → launchd\'nin tuttuğu bir Mach portu (bootstrap_look_up ile çözülür)</span>' }] },
+      { h3: '3. Bir xpc_object kurup serileştirme dökümünü oku (yalnızca macOS)', p: 'Bu küçük C programı gerçek libxpc API\'siyle bir dictionary kurar (string + int64) ve xpc_copy_description ile tipli iç yapısını yazdırır. Mesajın düz byte değil, tipli bir nesne grafiği olduğunu kendi gözünle görürsün. macOS\'ta derle, çalıştır:',
+        shells: [
+          { label: 'xpc_desc.c', copy: '#include <xpc/xpc.h>\n#include <stdio.h>\n\nint main(void) {\n    xpc_object_t d = xpc_dictionary_create(NULL, NULL, 0);\n    xpc_dictionary_set_string(d, "komut", "ayristir");\n    xpc_dictionary_set_int64(d, "boyut", 42);\n\n    // tipli ic yapinin insan-okunur dokumu\n    char *desc = xpc_copy_description(d);\n    printf("%s\\n", desc);\n\n    // tek bir alani tipiyle geri oku\n    const char *k = xpc_dictionary_get_string(d, "komut");\n    int64_t n = xpc_dictionary_get_int64(d, "boyut");\n    printf("komut=%s boyut=%lld\\n", k, (long long)n);\n\n    free(desc);\n    xpc_release(d);\n    return 0;\n}',
+            pre: '<span class="c">// xpc_desc.c — bir xpc_dictionary kurup tipli dökümünü yazdırır</span>\n<span class="pa">#include</span> &lt;xpc/xpc.h&gt;\n<span class="pa">#include</span> &lt;stdio.h&gt;\n\n<span class="y">int</span> main(<span class="y">void</span>) {\n    xpc_object_t d = xpc_dictionary_create(NULL, NULL, <span class="y">0</span>);\n    xpc_dictionary_set_string(d, <span class="g">"komut"</span>, <span class="g">"ayristir"</span>);\n    xpc_dictionary_set_int64(d, <span class="g">"boyut"</span>, <span class="y">42</span>);\n    <span class="y">char</span> *desc = xpc_copy_description(d);\n    printf(<span class="g">"%s\\n"</span>, desc);\n    xpc_release(d);\n}' },
+          { label: 'terminal · beklenen çıktı, macOS-only (sürüme göre biçim değişir)', copy: 'clang xpc_desc.c -o xpc_desc && ./xpc_desc', pre: '<span class="c">$</span> clang xpc_desc.c -o xpc_desc\n<span class="c">$</span> ./xpc_desc\n&lt;dictionary: 0x600000d04000&gt; { count = 2, ... contents =\n    "komut" =&gt; &lt;string: 0x...&gt; { length = 8, contents = "<span class="ch">ayristir</span>" }\n    "boyut" =&gt; &lt;int64: 0x...&gt;: <span class="ch">42</span>\n}\nkomut=ayristir boyut=42\n<span class="c"># her değer tipiyle (string / int64) saklanır — serileştirme bu tiplerle yapılır</span>\n<span class="c"># Linux\'ta derlenmez: xpc/xpc.h yok. libxpc, libSystem ile gelir.</span>' }
+        ] },
+      { h3: '4. lldb ile canlı XPC trafiğini yakala (yalnızca macOS)', p: 'libxpc\'in gönderme fonksiyonuna bir breakpoint koyup çalışan bir süreçte XPC mesajlarını gerçek zamanlı görebilirsin. Hedefe bağlan, xpc_connection_send_message\'da dur ve o anki objenin description\'ını yazdır.',
+        shells: [{ label: 'lldb · beklenen çıktı, macOS-only (makineye göre değişir)', copy: 'sudo lldb -p $(pgrep -n Finder) -o "b xpc_connection_send_message" -o "c"', pre: '<span class="c">(lldb)</span> b xpc_connection_send_message\nBreakpoint 1: where = libxpc.dylib`xpc_connection_send_message\n<span class="c">(lldb)</span> c\nProcess stopped · thread #1, stop reason = breakpoint 1.1\n<span class="c">(lldb)</span> po (char *)xpc_copy_description($arg2)   <span class="c"># 2. argüman = mesaj</span>\n&lt;dictionary: 0x...&gt; { count = 3, ... "type" =&gt; &lt;int64&gt;: 1, ... }\n<span class="c"># gönderilen her mesaj altta bir Mach mesajına dönüşüp servis portuna gider</span>\n<span class="c"># SIP kapalı olmayan sistemde Apple süreçlerine attach kısıtlanabilir.</span>' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'XPC bir mesajı gönderirken altta hangi mekanizmayı kullanır?', opts: ['TCP soketi', 'Mach port\'ları (mach_msg)', 'Paylaşılan dosya'], answer: 'Mach port\'ları (mach_msg)',
-        ok: 'Doğru. XPC, Mach port\'ları üstüne kurulu bir soyutlamadır; sözlük mesajları mach_msg çağrılarına dönüşür.', no: 'İpucu: XPC bir soyutlama; altında macOS\'un temel IPC\'si var — hangisi?' },
+        ok: 'Doğru. XPC, Mach port\'ları üstüne kurulu bir soyutlamadır; sözlük mesajları serileştirilip mach_msg çağrılarına dönüşür.', no: 'İpucu: XPC bir soyutlama; altında macOS\'un temel IPC\'si var — hangisi?' },
       { q: 'Riskli işi ayrı bir XPC servisine koymanın ana güvenlik faydası nedir?', opts: ['Daha hızlı çalışır', 'Çöküş/ihlal dar bir kutuda kalır (süreç ayrımı)', 'Daha az bellek kullanır'], answer: 'Çöküş/ihlal dar bir kutuda kalır (süreç ayrımı)',
         ok: 'Doğru. Servis kendi kum havuzunda ve düşük ayrıcalıkta; çökerse veya ele geçirilirse ana uygulama ve kullanıcı verisi korunur.', no: 'İpucu: fayda hız veya bellek değil; servis çökerse ne olur?' },
       { q: 'Bir XPC servisi mesajın kimden geldiğini doğrulamazsa ne risk doğar?', opts: ['Hiçbir şey', 'Düşük ayrıcalıklı istemci yüksek ayrıcalıklı iş yaptırabilir (LPE)', 'Mesaj kaybolur'], answer: 'Düşük ayrıcalıklı istemci yüksek ayrıcalıklı iş yaptırabilir (LPE)',
-        ok: 'Doğru. audit token / yetki kontrolü eksikse, yetkisiz bir istemci servise iş yaptırır; bu klasik bir yerel ayrıcalık yükseltme (LPE) kalıbıdır.', no: 'İpucu: servis yüksek ayrıcalıklıysa ve çağıranı kontrol etmiyorsa kim kazanır?' }
+        ok: 'Doğru. audit token / kod imzası kontrolü eksikse, yetkisiz bir istemci servise iş yaptırır; bu klasik bir yerel ayrıcalık yükseltme (LPE) kalıbıdır.', no: 'İpucu: servis yüksek ayrıcalıklıysa ve çağıranı kontrol etmiyorsa kim kazanır?' },
+      { q: 'Peer\'ı doğrularken neden PID yerine audit token (ve kod imzası) tercih edilir?', opts: ['PID daha yavaş okunur', 'PID yeniden kullanılabilir (reuse) → TOCTOU; audit token taklit edilemez ve pid generation taşır', 'Audit token her süreçte aynıdır'], answer: 'PID yeniden kullanılabilir (reuse) → TOCTOU; audit token taklit edilemez ve pid generation taşır',
+        ok: 'Doğru. Bir PID ölüp başka sürece atanabilir; kontrol ile kullanım arasında kimlik değişir (TOCTOU). Çekirdeğin audit token\'ı taklit edilemez ve pidversion ile reuse\'u ayırt eder; en güçlüsü kod imzası gereksinimidir.', no: 'İpucu: bir süreç ölünce PID\'sine ne olur? Kontrol ile kullanım arasında kimlik değişebilir mi?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 8', title: 'launchd', desc: 'PID 1, plist ile servisler ve talep üzerine başlatma — XPC\'nin altındaki başlatma motoru.' },
   sources: [
-    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'Bölüm 13 (XPC)' },
-    { href: 'https://developer.apple.com/documentation/xpc', text: 'Apple — XPC' },
-    { href: 'https://developer.apple.com/documentation/foundation/nsxpcconnection', text: 'Apple — NSXPCConnection' },
-    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'IPC güvenlik görünümü' }
+    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'XPC / libxpc iç yapısı (paraphrase)' },
+    { href: 'https://developer.apple.com/documentation/xpc', text: 'Apple — XPC', note: 'C API (resmi)' },
+    { href: 'https://developer.apple.com/documentation/foundation/nsxpcconnection', text: 'Apple — NSXPCConnection', note: 'üst düzey RPC (resmi)' },
+    { href: 'https://developer.apple.com/documentation/xpc/xpc_objects', text: 'Apple — XPC Objects', note: 'xpc_object_t tipleri' },
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk/ipc — bootstrap/Mach temeli' },
+    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'IPC/XPC güvenlik görünümü' }
   ],
   pageTitle: 'XPC'
 };

@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Tersine mühendisliğe giriş</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.pipe4 { display: grid; gap: 8px; }
+.pipe4 .st { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 12px; opacity: .45; transition: opacity .15s, border-color .15s, background .15s; }
+.pipe4 .st.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.pipe4 .st .h { font-family: var(--f-display); font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+.pipe4 .st .h .n { font-family: var(--f-mono); font-size: 11px; color: var(--track); border: 1px solid var(--track); border-radius: 20px; width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; }
+.pipe4 .st p { margin: 5px 0 0; font-size: 12.5px; color: var(--muted); }
+.pipe4 .st .lost { color: var(--bad); }
+.pipe4 .st .keep { color: var(--ok); }
+/* bu modüle özel: soyutlama seviyeleri (kaynak → assembly → ham bayt) */
+.lvls { display: grid; gap: 7px; margin: 14px 0; }
+.lvls .lvl { display: grid; grid-template-columns: max-content 1fr; gap: 12px; align-items: center; border: 1.5px solid var(--line); border-radius: 9px; padding: 8px 11px; background: var(--surface); min-width: 0; }
+.lvls .lvl .tag { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.lvls .lvl code { font-family: var(--f-mono); font-size: 13px; color: var(--fg); overflow-wrap: anywhere; min-width: 0; }
+.lvls .lvl.src { border-color: var(--ok); } .lvls .lvl.src .tag { color: var(--ok); }
+.lvls .lvl.asm { border-color: var(--track); } .lvls .lvl.asm .tag { color: var(--track); }
+.lvls .lvl.byt { border-color: var(--bad); } .lvls .lvl.byt .tag { color: var(--bad); }
+.lvls .drop { font-family: var(--f-mono); font-size: 11px; color: var(--muted); padding-left: 4px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'reverse',
+  crumbs: 'tersine mühendislik › giriş › modül 1',
+  eyebrow: 'Modül 1 · Tersine mühendislik',
+  titleHTML: 'Tersine mühendislik: derlemenin geri okunması',
+  lede: 'Tersine mühendislik (reverse engineering), elde yalnızca ikili (binary) varken bir programın ne yaptığını ve nasıl yaptığını anlamaktır. Bu modül alanın ne olduğunu, hangi meşru amaçlarla yapıldığını, yasal/etik çerçevesini, tipik iş akışını ve araç ailelerini kurar; ayrıca bir ikilinin kaynaktan çalıştırılabilire giderken neyi kaybettiğini — RE\'nin neden bir geri kazanım işi olduğunu — adım adım gösterir.',
+  meta: ['~25 dk', 'ön koşul: temel C ve bellek kavramı', 'kapsam: kavramsal + etik + araç ailesi', 'derinlik: tool docs + kitap + deney'],
+  ethic: 'Tersine mühendislik meşru bir mühendislik disiplinidir: birlikte çalışabilirlik (interoperability), güvenlik analizi, kötü amaçlı yazılım incelemesi ve kendi yazılımını hata ayıklama için her gün yapılır. Ama sınırları vardır. Yalnızca analiz etme <b>yetkine</b> sahip olduğun ikililerle çalış; lisans/sözleşme (EULA/ToS) ve yerel hukuk (ör. DMCA ve onun araştırma/birlikte çalışabilirlik istisnaları) senin yargı alanında neye izin verdiğini bilmek senin sorumluluğundur — bu modül hukuki tavsiye değildir. Bir zafiyet bulursan sorumlu/eşgüdümlü açıklama (responsible disclosure) ilkesine uy. Bu izlek korumalı yazılımı kırma (cracking) tarifi vermez; amaç anlamak ve savunmaktır.',
+  intuition: {
+    paras: [
+      'Bir derleyici (compiler) yüksek seviyeli, insan için yazılmış kaynağı makine koduna çevirir. Bu çeviri <b>kayıplıdır</b>: değişken adları, yorumlar, tip bilgisi ve çoğu yapısal niyet ikilide yer almaz. Tersine mühendislik bu kaybı tersten telafi etme işidir — kalan şeyden (komutlar, bellek düzeni, çağrı desenleri) niyeti yeniden inşa etmek.',
+      'Eilam\'ın <i>Reversing</i> kitabı bu süreci bir <b>keşif</b> olarak tanımlar: kodu ister başkası ister kendimiz yazmış olalım, ikiliye taze bir gözle bakmak beklemediğimiz şeyleri görünür kılar. Amaç her zaman tam kaynağı geri üretmek değildir; çoğu zaman tek bir sorunun cevabıdır: "bu fonksiyon ne yapıyor?", "bu format nasıl?", "bu zafiyet nerede?"'
+    ],
+    ideas: [
+      { b: 'Statik vs dinamik', span: 'Statik analiz programı çalıştırmadan inceler (disassembler, decompiler). Dinamik analiz çalışırken izler (debugger, tracer). İkisi birbirini tamamlar.' },
+      { b: 'Kayıp bilgi', span: 'Adlar ve tipler derlemede silinir; strip sembolleri de kaldırır. RE bu yüzden yeniden-adlandırma ve yapı-tanıma işidir.' },
+      { b: 'Niyet değil davranış', span: 'İkili sana ne yapıldığını değil, ne yapılacağını söyler. Yorumu analist ekler.' }
+    ]
+  },
+  lab: {
+    heading: 'Kaynaktan ikiliye: neyi kaybediyoruz?',
+    intro: 'Küçük bir C fonksiyonunun derleme boru hattında her adımda ne kaybolduğunu izle. RE bu boru hattını sağdan sola yeniden kurar.',
+    codeLabel: 'checkpw.c',
+    cmd: 'gcc -O2 checkpw.c -o checkpw',
+    foot: 'Adresler ve adlar örnektir. ← → tuşlarıyla da ilerleyebilirsin.',
+    code: [
+      { t: '<span class="t">int</span> <span class="f">check_pw</span>(<span class="t">const char</span> *<span class="n">giris</span>) {' },
+      { t: '    <span class="c">// kullanıcı parolasını doğrula</span>' },
+      { t: '    <span class="t">const char</span> *<span class="n">dogru</span> = <span class="s">"S3cret!"</span>;' },
+      { t: '    <span class="k">return</span> <span class="f">strcmp</span>(giris, dogru) == <span class="n">0</span>;' },
+      { t: '}' }
+    ],
+    steps: [
+      { pc: [1,2,3,4,5], title: 'Kaynak: tam bilgi', stage: 0,
+        text: 'Başlangıçta her şey var: fonksiyon adı <code>check_pw</code>, parametre adı <code>giris</code>, yorum, <code>const char*</code> tipi, mantık. İnsan için en okunur hâl.',
+        term: ['kaynak: 5 satır, adlar + tipler + yorum mevcut'] },
+      { pc: [2,3], title: 'Derleme: adlar ve yorum düşer', stage: 1,
+        text: 'Derleyici makine koduna çevirir. <b>Yorum tamamen silinir</b>; yerel değişken adları (<code>giris</code>, <code>dogru</code>) kaybolur, yerlerini register ve stack ofsetleri alır. Tip bilgisi de büyük ölçüde erir.',
+        term: ['gcc -O2 ...', 'checkpw.o üretildi (.text + .rodata)'] },
+      { pc: [], title: 'Link + strip: semboller gider', stage: 2,
+        text: 'Linkleme sonrası <code>strip</code> sembol tablosunu kaldırır. Artık <code>check_pw</code> adı bile yok; geriye yalnızca bir adres (<code>sub_401000</code>) kalır. Sabit string <code>"S3cret!"</code> ise .rodata\'da hâlâ durur — çünkü veri koddan farklı olarak gömülüdür.',
+        term: ['strip checkpw', 'sembol tablosu: boş', '.rodata\'da "S3cret!" görünür'] },
+      { pc: [], title: 'Disassembly: elimizde bu kalır', stage: 3,
+        text: 'Disassembler ikiliyi komutlara çözer. Analist <code>sub_401000</code> içinde bir <code>call strcmp</code> ve bir sabit string görür; buradan fonksiyonun bir karşılaştırma yaptığını çıkarır. İsim ve niyet <b>analist tarafından yeniden adlandırılır</b> — RE budur.',
+        term: ['sub_401000:', '  lea rsi, ["S3cret!"]', '  call strcmp', '  test eax, eax ... → "parola kontrolü?"'] }
+    ],
+    render: function (s, el, u) {
+      var stages = [
+        { h: 'Kaynak (.c)', t: 'adlar · tipler · yorum · mantık', cls: 'keep', tag: 'hepsi var' },
+        { h: 'Makine kodu (.o)', t: 'yorum silindi, adlar ofsete döndü', cls: 'lost', tag: 'yorum + yerel adlar gitti' },
+        { h: 'Strip\'li ikili', t: 'sembol tablosu kaldırıldı', cls: 'lost', tag: 'fonksiyon adları gitti' },
+        { h: 'Disassembly', t: 'komutlar + gömülü veri kaldı', cls: 'keep', tag: 'RE buradan başlar' }
+      ];
+      el.innerHTML = '<p class="lab-label">Derleme boru hattı (bilgi kaybı)</p><div class="pipe4">' +
+        stages.map(function (x, i) {
+          var on = (i === s.stage) ? ' on' : '';
+          return '<div class="st' + on + '"><div class="h"><span class="n">' + (i + 1) + '</span>' + x.h +
+            '</div><p>' + x.t + ' · <span class="' + x.cls + '">' + x.tag + '</span></p></div>';
+        }).join('') + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: alan, çerçeve ve iş akışı',
+    html: `<p class="lead">Giriş laboratuvarı tek bir fikri gösterdi: derleme kayıplıdır, RE o kaybı tersten okur. Bu bölüm alanı genişletir — tersine mühendisliğin ne için yapıldığı, hangi yasal/etik sınırlar içinde durduğu, bir ikiliyi hangi seviyelerde gördüğün, hangi iş akışıyla ilerlediğin ve hangi araç ailelerini kullandığın. Buradaki her başlık, izleğin ilerleyen modüllerinde kendi derin modülüne açılır.</p>
+
+<h3>1. Tersine mühendislik tam olarak nedir?</h3>
+<p>Tersine mühendislik, bitmiş bir ürünü parçalarına ayırıp onu üreten tasarımı ve mantığı geri çıkarma disiplinidir. Yazılımda "bitmiş ürün" çoğunlukla bir <strong>ikili (binary)</strong>dir: kaynağı, yorumları, tasarım belgesi elinde olmayan bir çalıştırılabilir, kütüphane ya da dosya formatı. İşin özü, laboratuvarda gördüğün tek yönlü dönüşümü tersine çevirmektir: kaynaktan makine koduna giderken silinen adları, tipleri ve niyeti; kalan kanıttan (komut dizileri, sabitler, string\'ler, çağrı desenleri, bellek düzeni) yeniden kurmak. Önemli nokta: bu tam bir geri derleme (decompilation) değildir — çıkan şey orijinal kaynak değil, onun <em>bir</em> olası okumasıdır.</p>
+<div class="manpage src-book"><div class="ref">Eilam · Reversing — Böl. 1, Foundations</div><p>Eilam tersine mühendisliği, bir ürünü gözlemleyip onun iç yapısını ve çalışma ilkelerini açığa çıkarma süreci olarak çerçeveler ve yazılıma özel hâline "program reversing" der: elimizde kaynak yokken çalıştırılabilir makine kodundan anlam çıkarmak. Vurgusu, bunun mekanik bir butona basma değil, gözlemden çıkarım yapma işi olduğudur. (Türkçe özet; kitabın metni birebir aktarılmamıştır.)</p></div>
+
+<h3>2. Neden yapılır? Dört meşru gerekçe</h3>
+<p>Tersine mühendislik soyut bir merak değil, somut sorunları çözer. Dört temel kullanım:</p>
+<div class="deflist">
+<div><dt>Birlikte çalışabilirlik (interoperability)</dt><dd>Belgesiz bir dosya formatını, ağ protokolünü veya belgesiz bir API\'yi, onunla konuşan kendi yazılımını yazabilmek için anlamak. Kaynağı kaybolmuş eski (legacy) bir sistemi sürdürmek de buraya girer.</dd></div>
+<div><dt>Güvenlik araştırması ve zafiyet keşfi</dt><dd>Bir yazılımın kapatılmış kaynağında bellek güvenliği hatalarını, mantık kusurlarını veya zayıf koruma şemalarını bulmak; sonra bunu sorumluca raporlamak. Zafiyet araştırmasının geniş hâli ayrı bir izlektir: <a class="xref" href="offensive-re.html">[[offensive-re]]</a>.</dd></div>
+<div><dt>Kötü amaçlı yazılım analizi</dt><dd>Bir zararlının ne yaptığını, nasıl yayıldığını ve nasıl kalıcı olduğunu çözüp tespit imzaları ve savunma üretmek. Statik tarafı <a class="xref" href="malware-static.html">[[malware-static]]</a>, dinamik tarafı <a class="xref" href="malware-dynamic.html">[[malware-dynamic]]</a> modüllerinde işlenir.</dd></div>
+<div><dt>Kendi yazılımını anlamak</dt><dd>Sembolü olmayan bir çökme (crash) dökümünü çözmek, bir optimizasyonun gerçekten ne ürettiğini görmek, bir performans gizemini kovalamak — RE günlük mühendisliğin de parçasıdır.</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Sikorski &amp; Honig · Practical Malware Analysis — Böl. 1</div><p>Kötü amaçlı yazılım analizinin hedefini pratik bir soruyla özetler: bir olaya müdahale ederken "bu örnek tam olarak ne yapıyor, nasıl tespit ederim ve ne kadar zarar verdi?" sorularına yanıt üretmek. Yazarların önerdiği yaklaşım kademelidir — önce ucuz ve hızlı gözlem, sonra gerektiği kadar derin çözümleme. (Türkçe özet; metin birebir aktarılmamıştır.)</p></div>
+
+<h3>3. Yasal ve etik çerçeve — önce bunu oku</h3>
+<p>Tersine mühendislik yasal olarak nötr bir araçtır; onu meşru ya da gayrimeşru yapan <em>niyet, yetki ve yargı alanıdır</em>. Pratik çerçeve birkaç ilkeye dayanır:</p>
+<ul>
+<li><strong>Yetki (authorization).</strong> Yalnızca analiz etme hakkına sahip olduğun şeyle çalış: kendi yazılımın, açık lisanslı kod, bir güvenlik programı/sözleşmesi kapsamında sana açıkça izin verilmiş hedefler, ya da analize elverişli olarak yayımlanmış örnekler. Şüphedeysen izin iste.</li>
+<li><strong>Sözleşme sınırları (EULA/ToS).</strong> Birçok ticari lisans tersine mühendisliği sözleşmeyle kısıtlar. Bu kısıtların senin yargı alanında ne ölçüde geçerli olduğu (bazı ülkelerde birlikte çalışabilirlik için yasal istisnalar vardır) hukuki bir sorudur; farkında ol ve gerektiğinde danış.</li>
+<li><strong>Yasal zemin (ör. DMCA).</strong> Bazı yargı alanlarında teknolojik koruma önlemlerini aşmak ayrıca düzenlenir; aynı yasaların çoğunda güvenlik araştırması ve birlikte çalışabilirlik için istisnalar bulunur. Bu modül hukuki tavsiye vermez — amacı bu boyutun var olduğunu ve senin sorumluluğunda olduğunu hatırlatmaktır.</li>
+<li><strong>Sorumlu açıklama (responsible/coordinated disclosure).</strong> Bir zafiyet bulursan, onu silah hâline getirmek yerine etkilenen tarafa makul bir süre ve kanalla bildir; kamuya açıklamayı eşgüdümle yap. Bu, araştırmayı zarardan ayıran çizgidir.</li>
+</ul>
+<p>Bu izlek boyunca kırmızı çizgi sabittir: hedef <em>anlamak ve savunmaktır</em>. Korumalı yazılımı kırmanın (cracking) adım adım tarifi burada yoktur ve olmayacaktır; koruma şemaları yalnızca güçlü/zayıf yanlarını anlamak için kavramsal düzeyde ele alınır.</p>
+
+<h3>4. Üç seviye: kaynak → assembly → ham bayt</h3>
+<p>Bir programı aynı anda üç farklı soyutlama seviyesinde düşünebilirsin. Aşağıda tek bir işlemin üç gösterimi var; aşağı indikçe okunabilirlik düşer, kesinlik artar:</p>
+<div class="lvls">
+<div class="lvl src"><span class="tag">kaynak · C</span><code>a += 1;</code></div>
+<div class="drop">↓ derleyici — adlar/tipler erir</div>
+<div class="lvl asm"><span class="tag">assembly</span><code>add eax, 1</code></div>
+<div class="drop">↓ assembler — mnemonic → opcode</div>
+<div class="lvl byt"><span class="tag">makine kodu</span><code>83 c0 01</code></div>
+</div>
+<p>İkilide fiziksel olarak duran şey yalnızca en alttaki bayt dizisidir (<code>83 c0 01</code>). Disassembler bu baytları, işlemcinin komut seti (ISA) kurallarına göre deterministik biçimde ortadaki assembly\'ye geri çözer — bu yüzden statik analiz mümkündür. En üstteki C satırına geri çıkmak ise kesin değil, <em>yaklaşık</em>tır: bir decompiler denese de adlar ve niyet tahmin edilir. Bir sonraki modül tam olarak ortadaki seviyede yaşar — register, stack frame ve çağrı sözleşmesi okuma: <a class="xref" href="reverse-asm.html">[[reverse-asm]]</a>.</p>
+
+<h3>5. İş akışı: triage → statik → dinamik → belgele</h3>
+<p>Deneyimli bir analist rastgele dalmaz; ucuzdan pahalıya doğru ilerleyen bir sırayı izler:</p>
+<div class="deflist">
+<div><dt>1 · Triyaj (triage)</dt><dd>Bu dosya ne? <code>file</code> ile türü/mimari, <code>binwalk</code> ile gömülü başka içerik/sıkıştırma, hızlı bir entropi bakışı ile paketlenmiş (packed) olup olmadığı. Dakikalar sürer, yönü belirler.</dd></div>
+<div><dt>2 · Statik keşif</dt><dd>Çalıştırmadan okunabilen her şey: <code>strings</code> ile gömülü metin, <code>readelf</code>/<code>objdump</code> ile başlık, bölümler, import/export; disassembler/decompiler ile kod yapısı. Riski düşüktür (kod çalışmaz) ama paketleme/obfuscation görüşü bulandırır. Derini: <a class="xref" href="reverse-static.html">[[reverse-static]]</a>.</dd></div>
+<div><dt>3 · Dinamik analiz</dt><dd>Kontrollü bir ortamda (sandbox/VM) çalıştırıp davranışı izlemek: syscall izi, dosya/ağ/registry etkileşimi, bellekte çözülen string\'ler. Statik analizin gizlediğini açar ama hedefi gerçekten çalıştırmayı gerektirir. Derini: <a class="xref" href="reverse-dynamic.html">[[reverse-dynamic]]</a>.</dd></div>
+<div><dt>4 · Belgele ve doğrula</dt><dd>Her bulguyu not al, fonksiyonları/değişkenleri yeniden adlandır, bir hipotez kur ve onu statik + dinamik kanıtla sına. RE\'nin asıl ürünü ikilinin kendisi değil, onun hakkında güvenilir bir modeldir.</dd></div>
+</div>
+<div class="manpage src-posix"><div class="ref">man 1 file</div><p class="orig">file — determine file type</p><p>İş akışının ilk komutu çoğu zaman <code>file</code>\'dır: dosyanın içeriğine bakıp türünü (ELF/PE/Mach-O, 32/64-bit, dinamik/statik bağlı, strip\'li mi) söyler. Uzantıya değil "magic" imzalarına güvenir; bu yüzden yanlış adlandırılmış ya da uzantısız örneklerde bile çalışır.</p></div>
+
+<h3>6. Statik vs dinamik: ödünleşimler</h3>
+<p>İki yaklaşım rakip değil, tamamlayıcıdır; güçlü ve zayıf yanları birbirinin aynasıdır:</p>
+<div class="deflist">
+<div><dt>Statik analiz</dt><dd><strong>Artı:</strong> kodu çalıştırmaz (zararlı için güvenli), tüm yolları aynı anda görebilir, tekrarlanabilir. <strong>Eksi:</strong> paketleme/obfuscation ile kör edilebilir; bir değerin çalışma anında ne olacağını (ör. şifre çözme anahtarı) çoğu zaman göremez.</dd></div>
+<div><dt>Dinamik analiz</dt><dd><strong>Artı:</strong> gerçek davranışı, çözülmüş string\'leri ve asıl alınan dalı gösterir; paketlenmiş kod bellekte kendini açar. <strong>Eksi:</strong> hedefi çalıştırmak gerekir (izolasyon şart), yalnızca o çalıştırmada tetiklenen yolları görürsün, ve kod analiz edildiğini anlayıp davranışını değiştirebilir (anti-debug).</dd></div>
+</div>
+<p>Pratik kural: statikle haritayı çıkar, dinamikle boşlukları doldur, sonra ikisini karşılaştır. İkisinin çeliştiği yer çoğu zaman en ilginç yerdir — orada ya bir anti-analiz hilesi ya da senin yanlış bir varsayımın vardır.</p>
+
+<h3>7. Araç aileleri</h3>
+<p>Araçları işlevlerine göre birkaç aileye ayırmak, hangi soruya hangisinin yanıt verdiğini netleştirir:</p>
+<div class="deflist">
+<div><dt>disassembler</dt><dd>İkiliyi makine kodundan assembly\'ye çözer: <code>objdump</code> (hızlı, komut satırı), IDA ve Ghidra (etkileşimli, grafik). Statik analizin temeli.</dd></div>
+<div><dt>decompiler</dt><dd>Assembly\'den yaklaşık bir C benzeri gösterim üretir: Ghidra\'nın dahili decompiler\'ı, Hex-Rays (IDA). Kusurludur ama büyük fonksiyonları okumayı hızlandırır.</dd></div>
+<div><dt>debugger</dt><dd>Programı çalışırken durdurur, register ve belleği gösterir, adım adım yürütür: <code>gdb</code>, <code>lldb</code> (Unix), x64dbg, WinDbg (Windows). Dinamik analizin temeli; Apple tarafı: <a class="xref" href="reverse-lldb-dtrace.html">[[reverse-lldb-dtrace]]</a>.</dd></div>
+<div><dt>tracer / instrumentation</dt><dd>Programa dokunmadan davranışını kaydeder: <code>strace</code> (syscall), <code>ltrace</code> (kütüphane çağrısı), ve çalışan koda kanca takan Frida. Dinamik enstrümantasyonun derini: <a class="xref" href="offensive-instrumentation.html">[[offensive-instrumentation]]</a>.</dd></div>
+<div><dt>hex editor / carving</dt><dd>Ham baytları okuyup düzenleyen editörler ve <code>binwalk</code> gibi gömülü içerik ayıklayıcılar (firmware imajlarında içeriği bulup çıkarmak için).</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">Ghidra · Decompiler</div><p>Ghidra, NSA tarafından açık kaynak olarak yayımlanan ücretsiz bir tersine mühendislik çatısıdır; bir disassembler\'ın yanında, pek çok mimari için makine kodunu okunur bir C benzeri sözde-koda (pseudocode) çeviren bir decompiler sunar. Belgeleri bu sözde-kodun yaklaşık olduğunu ve analistin yeniden adlandırma/tip düzeltmeyle onu iyileştirmesi gerektiğini vurgular.</p></div>
+<div class="manpage src-docs"><div class="ref">GDB · User Manual</div><p>GDB (GNU Debugger), bir programı başlatıp durdurma, breakpoint koyma, tek adım yürütme ve bellek/register inceleme yetenekleriyle dinamik analizin standart aracıdır. Bir sonraki modüllerde bunun donanım/çekirdek tarafını (<code>ptrace</code>, INT3 breakpoint, single-step) açacağız.</p></div>
+
+<h3>8. Analist zihniyeti: soyutlama ve örüntü tanıma</h3>
+<p>RE\'yi hızlandıran şey araç değil, zihniyettir. İki alışkanlık belirleyicidir. Birincisi <strong>soyutlama seviyesini kaydırmak</strong>: tek tek komutlarda boğulmadan "bu blok bir döngü", "bu dizi bir string karşılaştırması", "bu çağrı bir bellek tahsisi" diyebilmek — yani baytlardan niyete doğru zum yapmak. İkincisi <strong>örüntü tanıma</strong>: derleyiciler tanıdık kalıplar üretir (fonksiyon girişi/çıkışı, switch tabloları, standart kütüphane çağrıları), ve bu kalıpları bir kez öğrenince gürültünün içinden hızla seçersin. Deneyimli analist tek tek komut okumaz; tanıdık şekilleri görür ve yalnızca tanımadıklarına yavaşlar. Süreç her zaman hipotez odaklıdır: bir gözlemden ("burada bir sabit anahtar var") bir tahmin kurar ("bu bir XOR şifre çözme"), sonra onu başka kanıtla doğrular ya da çürütür.</p>
+
+<h3>9. Anti-analiz farkındalığı</h3>
+<p>Gerçek dünya ikilileri, özellikle zararlılar ve ticari korumalar, analiz edilmeyi zorlaştırmak için direnir. Bu modülün amacı bunları yenmek değil, <em>tanımak</em>:</p>
+<div class="deflist">
+<div><dt>packing / sıkıştırma</dt><dd>Gerçek kod sıkıştırılmış/şifrelenmiş saklanır; çalışırken bellekte kendini açar. Statik disassembly anlamsız görünür, entropi yüksektir. Açma mantığı: <a class="xref" href="malware-unpacking.html">[[malware-unpacking]]</a>.</dd></div>
+<div><dt>obfuscation</dt><dd>Kod bilerek karmaşıklaştırılır: ölü kod, sahte dallar, string şifreleme, kontrol akışı düzleştirme. Mantık aynıdır ama okunması pahalılaşır.</dd></div>
+<div><dt>anti-debug / anti-VM</dt><dd>Program bir debugger\'a veya sanal makineye takılı olduğunu sezip davranışını değiştirir ya da durur. Dinamik analizin neden her zaman "sadece çalıştır" kadar kolay olmadığını burada görürsün: <a class="xref" href="reverse-dynamic.html">[[reverse-dynamic]]</a>.</dd></div>
+</div>
+<p>Bu tekniklerin karşısında modern platformlar da savunma koyar; exploit ve koruma mantığının çatısı ayrı bir izlektedir: <a class="xref" href="offensive-mitigations.html">[[offensive-mitigations]]</a>. Şimdilik tek mesaj: bir ikili "anlamsız" göründüğünde bu çoğu zaman senin hatan değil, bilinçli bir engeldir — ve her engelin bir adı ve karşı yöntemi vardır.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Tek bir ikiliyi ilk kez eline aldığında izlenen tipik araç boru hattı aşağıdadır. Her adım ucuzdan pahalıya ilerler ve bir sonraki adıma hangi soruyu soracağını söyler; bağlantılar araçların kendi belgelerine/man sayfalarına gider.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man1/file.1.html" target="_blank" rel="noopener">file + binwalk</a><span class="where">triyaj</span><p>Dosya türü, mimari, bağlama biçimi ve strip durumu; firmware/paketlenmiş örneklerde gömülü içerik ve yüksek entropi işaretleri. "Bu ne?" sorusunu yanıtlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man1/strings.1.html" target="_blank" rel="noopener">strings + readelf</a><span class="where">statik keşif</span><p>Gömülü metin (URL, yol, hata mesajı, sabit anahtar), ELF başlığı, bölümler ve import/export tablosu. Hâlâ hiçbir kod çalıştırılmadı.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man1/objdump.1.html" target="_blank" rel="noopener">objdump → Ghidra</a><span class="where">disassembly / decompile</span><p>Komutlara çöz, kontrol akışını ve fonksiyonları çıkar; decompiler ile okunur sözde-koda yaklaş. Kod yapısı ve algoritma burada görünür.</p></div></li>' +
+      '<li class="boundary"><div>statik sınır · çalıştırmadan → çalıştırarak (izole ortam)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man1/strace.1.html" target="_blank" rel="noopener">strace / gdb / Frida</a><span class="where">dinamik analiz</span><p>Kontrollü ortamda çalıştır: syscall izi, bellekte çözülen string, gerçekten alınan dal. Statik analizin göremediği çalışma-anı gerçeğini açar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">belgele + yeniden adlandır</span><span class="where">doğrulama</span><p>Bulguları not al, fonksiyon/değişkenleri adlandır, hipotezi statik ve dinamik kanıtla karşılaştır. Çıktı: ikili hakkında güvenilir bir model.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Örnek bir ikili üret ve türünü tanı', p: 'Önce küçük bir C programını derleyelim, sonra iş akışının ilk komutuyla (file) ne olduğunu soralım. file uzantıya değil içerikteki imzalara bakar.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'printf \'#include <string.h>\\n#include <stdio.h>\\nint check(const char*g){return strcmp(g,"SuperSecret_2026")==0;}\\nint main(int c,char**v){puts(c>1&&check(v[1])?"ok":"no");return 0;}\\n\' > demo.c && gcc -O2 demo.c -o demo && file demo', pre: '<span class="c">$</span> gcc -O2 demo.c -o demo\n<span class="c">$</span> file demo\ndemo: <span class="y">ELF 64-bit LSB pie executable</span>, x86-64, version 1 (SYSV),\n dynamically linked, interpreter /lib64/ld-linux-x86-64.so.2,\n BuildID[sha1]=..., for GNU/Linux 3.2.0, <span class="g">not stripped</span>' }] },
+      { h3: '2. ELF başlığını oku (readelf -h)', p: 'Her ELF dosyası sabit bir başlıkla başlar: sınıf (64-bit), byte sırası, tür (PIE), hedef mimari ve giriş noktası. Disassembler bu başlıktan işe başlar.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'readelf -h demo', pre: '<span class="c">$</span> readelf -h demo\nELF Header:\n  Magic:   <span class="y">7f 45 4c 46</span> 02 01 01 00 00 00 00 00 00 00 00 00\n  Class:                             ELF64\n  Data:                              2\'s complement, little endian\n  Type:                              DYN (Position-Independent Executable file)\n  Machine:                           Advanced Micro Devices X86-64\n  Entry point address:               <span class="ch">0x1060</span>' }] },
+      { h3: '3. Gömülü string\'leri gör (strings -n 8)', p: 'Veri koddan farklı olarak ikiliye gömülü kalır. -n 8 en az 8 karakterlik dizileri gösterir; kütüphane adlarının yanında bizim 16 karakterlik sabitimiz de görünür. Analiz çoğu zaman buradan başlar.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'strings -n 8 demo | head', pre: '<span class="c">$</span> strings -n 8 demo | head\n/lib64/ld-linux-x86-64.so.2\n__libc_start_main\n__cxa_finalize\nlibc.so.6\nGLIBC_2.2.5\nGLIBC_2.34\n<span class="hi">SuperSecret_2026</span>' }] },
+      { h3: '4. İlk disassembly bakışı (objdump -d)', p: 'objdump -d bölümleri komutlara çözer. head ile ilk bölümü görürüz; modern derleyicide her fonksiyon bir endbr64 (CET) ile başlar. Gerçek fonksiyonları okumak Modül 2\'nin konusu.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'objdump -d demo | head', pre: '<span class="c">$</span> objdump -d demo | head\n\ndemo:     file format elf64-x86-64\n\nDisassembly of section .init:\n\n0000000000001000 &lt;_init&gt;:\n    1000:\t<span class="y">f3 0f 1e fa</span>\tendbr64\n    1004:\t48 83 ec 08\tsub    $0x8,%rsp\n    1008:\t48 8b 05 d9 2f 00 00\tmov    0x2fd9(%rip),%rax' }] },
+      { h3: '5. Sistem seviyesinde bak (strace, kod sökmeden)', p: 'Çoğu soru ikiliyi hiç sökmeden yanıtlanır: program hangi syscall\'lara, dosyalara ve çağrılara dokunuyor? Bu, dinamik analizin en ucuz hâlidir; derini Modül 4\'te: [[reverse-dynamic]].',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'strace -f ./demo test', pre: '<span class="c">$</span> strace -f ./demo test\nexecve("./demo", ["./demo", "test"], ...) = 0\nbrk(NULL)                               = 0x55...\nopenat(AT_FDCWD, "/etc/ld.so.cache", O_RDONLY|O_CLOEXEC) = 3\nopenat(AT_FDCWD, "/lib/x86_64-linux-gnu/libc.so.6", ...) = 3\nwrite(1, "no\\n", 3)                     = 3\nexit_group(0)                           = ?' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Bir C programı derlenip strip edildiğinde aşağıdakilerden hangisi genellikle ikilide HÂLÂ bulunur?', opts: ['Yorum satırları', 'Yerel değişken adları', 'Sabit string\'ler ("S3cret!")', 'Fonksiyon adları'], answer: 'Sabit string\'ler ("S3cret!")',
+        ok: 'Doğru. Yorum ve adlar kaybolur, strip sembolleri siler; ama sabit veri .rodata\'da gömülü kalır. Bu yüzden analiz sık sık string\'lerden başlar.', no: 'İpucu: veri (string) koddan farklı olarak ikiliye gömülür.' },
+      { q: 'Statik ve dinamik analizin temel farkı nedir?', opts: ['Statik programı çalıştırmadan inceler, dinamik çalışırken', 'Statik hızlı, dinamik yavaştır', 'Statik yalnızca kaynakla, dinamik yalnızca ikiliyle çalışır'], answer: 'Statik programı çalıştırmadan inceler, dinamik çalışırken',
+        ok: 'Doğru. Disassembler/decompiler statik; debugger/tracer dinamiktir. İkisi birbirini tamamlar: statikle harita, dinamikle gerçek davranış.', no: 'Tekrar dene. Ayrım "kodu çalıştırıyor muyuz" sorusunda.' },
+      { q: 'Tersine mühendislikte sorumlu açıklama (responsible disclosure) neyi tanımlar?', opts: ['Bulunan zafiyeti hemen kamuya ve exploit ile duyurmayı', 'Zafiyeti etkilenen tarafa eşgüdümlü bir kanal ve makul süreyle bildirmeyi', 'Her ikiliyi lisansına bakmadan analiz etme hakkını'], answer: 'Zafiyeti etkilenen tarafa eşgüdümlü bir kanal ve makul süreyle bildirmeyi',
+        ok: 'Doğru. Sorumlu/eşgüdümlü açıklama, araştırmayı zarardan ayıran çizgidir: önce etkilenen taraf bilgilendirilir, kamuya açıklama eşgüdümle yapılır.', no: 'İpucu: amaç zarar değil, savunma. Önce kim bilgilendirilmeli?' },
+      { q: 'Disassembly neden deterministik (kesin) iken decompile yalnızca yaklaşıktır?', opts: ['Çünkü baytlar ISA kurallarıyla komutlara birebir çözülür; ama adlar/tipler/niyet derlemede silindiği için geri "tahmin" edilir', 'Çünkü disassembler daha yeni bir araçtır', 'Çünkü decompiler yalnızca paketlenmiş kodla çalışır'], answer: 'Çünkü baytlar ISA kurallarıyla komutlara birebir çözülür; ama adlar/tipler/niyet derlemede silindiği için geri "tahmin" edilir',
+        ok: 'Doğru. Bayt → assembly çevirisi iyi tanımlı ve tersine çevrilebilir; assembly → kaynak ise kayıp bilgiyi (ad, tip, niyet) geri üretmeye çalıştığı için yaklaşıktır.', no: 'İpucu: üç seviyeyi düşün — hangi dönüşüm kayıplıydı?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Tersine mühendislik Modül 2', title: 'Assembly ve çağrı sözleşmeleri okuma', desc: 'Disassembly\'yi gerçekten okumak: register\'lar, stack frame, calling convention. Üç seviyenin ortadaki katmanında yaşayacağız.' },
+  sources: [
+    { href: 'https://www.wiley.com/en-us/Reversing%3A+Secrets+of+Reverse+Engineering-p-9780764574818', text: 'Eldad Eilam — Reversing: Secrets of Reverse Engineering', note: 'alan çerçevesi (paraf.)' },
+    { href: 'https://nostarch.com/malware', text: 'Sikorski & Honig — Practical Malware Analysis', note: 'triyaj + iş akışı (paraf.)' },
+    { href: 'https://ghidra-sre.org/', text: 'Ghidra', note: 'ücretsiz disassembler/decompiler (NSA)' },
+    { href: 'https://sourceware.org/gdb/documentation/', text: 'GDB User Manual', note: 'debugger belgeleri' },
+    { href: 'https://man7.org/linux/man-pages/man1/file.1.html', text: 'man 1 file', note: 'dosya türü tanıma' },
+    { href: 'https://man7.org/linux/man-pages/man1/strings.1.html', text: 'man 1 strings', note: 'gömülü string çıkarma' },
+    { href: 'https://man7.org/linux/man-pages/man1/readelf.1.html', text: 'man 1 readelf', note: 'ELF başlığı/bölümler' },
+    { href: 'https://man7.org/linux/man-pages/man1/objdump.1.html', text: 'man 1 objdump', note: 'disassembly' }
+  ],
+  pageTitle: 'Tersine mühendisliğe giriş'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

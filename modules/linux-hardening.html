@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Çekirdek güvenliği ve sertleştirme</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.ladder { display: grid; gap: 7px; margin-top: 4px; }
+.ladder .s { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.ladder .s.hot { border-color: var(--track); background: var(--track-soft); }
+.ladder .s b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.ladder .s span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.ladder .s .blk { display: inline-block; font-size: 10.5px; font-family: var(--f-mono); border: 1px solid var(--track); color: var(--track); border-radius: 5px; padding: 0 5px; margin-left: 6px; }
+.status { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--muted); }
+.status b { color: var(--track); }
+/* kontrol yazmacı / bayrak bit şeridi (linux-vm .bitstrip ile aynı dil) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'linux',
+  crumbs: 'linux › sertleştirme › modül 18',
+  eyebrow: 'Modül 18 · Linux çekirdeği',
+  titleHTML: 'Çekirdek sertleştirme: KASLR, SMEP/SMAP, KPTI, stack protector',
+  lede: 'Bir çekirdek zafiyeti bulunsa bile onu işe yarar bir saldırıya çevirmek zordur — çünkü modern çekirdek kendini katman katman korur. Bu modül, bu korumaların her birinin saldırı zincirinin hangi adımını kestiğini gösterir: adres tahminini, kullanıcı belleğinden kod/veri çalmayı ve stack bozulmasını. Her katmanın hangi donanım biti ya da CONFIG seçeneğiyle açıldığını ve kendi makinende durumunu nasıl denetleyeceğini de göreceksin.',
+  meta: ['~30 dk', 'ön koşul: sanal bellek (bkz. linux-vm)', 'mimari: x86-64', 'kaynak: kernel.org Self-Protection + Intel SDM + çekirdek kaynağı'],
+  intuition: {
+    paras: [
+      'Çekirdek sömürüsü tek bir bug değil, bir <b>zincirdir</b>: saldırgan önce belleğin düzenini öğrenmeli, sonra bir işaretçiyi ele geçirmeli, sonra yürütmeyi kendi koduna yönlendirmelidir. Çekirdek sertleştirme, bu zincirin <i>her halkasına</i> ayrı bir engel koyar. Hiçbir koruma tek başına bug\'ı yok etmez; ama birlikte, çalışan bir exploit yazmayı dramatik biçimde zorlaştırırlar.',
+      'Mantık her zaman aynı: saldırganın bir varsayımını (adresi biliyorum, kodumu buradan çalıştırabilirim, bu belleği okuyabilirim) geçersiz kılmak. <b>KASLR</b> adresleri rastgeleleştirir, tahmini bozar. <b>SMEP/SMAP</b> çekirdeğin, kullanıcı alanındaki koda sıçramasını veya veriyi körlemesine okumasını engeller. <b>KPTI</b> çekirdek sayfa tablolarını kullanıcı alanından ayırarak bir donanım yan-kanalını (Meltdown) kapatır. <b>Stack protector</b> ve <b>hardened usercopy</b> ise klasik bellek bozulmalarını yakalar.'
+    ],
+    ideas: [
+      { b: 'Zinciri kır, bug\'ı değil', span: 'Sertleştirme bug\'ları yok etmez; onları işe yarar exploit\'e çevirmenin maliyetini artırır. Her katman bir adımı pahalılaştırır.' },
+      { b: 'Varsayımı geçersiz kıl', span: 'KASLR "adresi biliyorum", SMEP "kodumu çalıştırırım", SMAP "veriyi okurum" varsayımını bozar.' },
+      { b: 'Donanım + yazılım', span: 'SMEP/SMAP/KPTI/CET CPU özelliklerine dayanır; stack protector, CFI ve usercopy derleyici/çekirdek koddur. İkisi birlikte derinlik sağlar.' }
+    ]
+  },
+  lab: {
+    heading: 'Exploit zincirini savunmalarla karşılaştır',
+    intro: 'Varsayımsal bir çekirdek exploit\'i dört adım dener. Her adımda hangi sertleştirme özelliğinin devreye girdiğini ve adımı nasıl kestiğini izle.',
+    codeLabel: 'saldırı adımı → savunma',
+    cmd: 'exploit zinciri (kavramsal)',
+    foot: 'Hiçbir gerçek exploit yok; yalnızca savunma eşlemesi. ← → ile ilerle.',
+    code: [
+      { t: '<span class="c">// adım 1: çekirdek adresini öğren</span>' },
+      { t: 'leak → kernel base?' },
+      { t: '<span class="c">// adım 2: kullanıcı alanındaki shellcode\'a atla</span>' },
+      { t: 'ret → user_code()' },
+      { t: '<span class="c">// adım 3: kullanıcı verisini çekirdekte oku</span>' },
+      { t: 'copy_from_user(büyük, denetimsiz)' },
+      { t: '<span class="c">// adım 4: stack\'i taşır, dönüş adresini ez</span>' },
+      { t: 'overflow → saved RIP' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Adım 1: adres tahmini → KASLR', hot: ['kaslr'], def: 'KASLR',
+        text: 'Saldırganın ROP/veri hedeflerini kurması için çekirdeğin bellekte nerede olduğunu bilmesi gerekir. <b>KASLR</b> (Kernel Address Space Layout Randomization) her önyüklemede çekirdek taban adresini rastgeleleştirir. Saldırgan artık adresi bilemez; önce bir bilgi sızıntısı (info leak) bulmak zorundadır — bu da ayrı bir zafiyet gerektirir.',
+        term: ['KASLR: taban adres rastgele', '→ saldırgan adresi tahmin edemez'] },
+      { pc: [3,4], title: 'Adım 2: user koda sıçrama → SMEP', hot: ['smep'], def: 'SMEP',
+        text: 'Klasik bir hile, shellcode\'u kullanıcı alanına koyup çekirdeği oraya sıçratmaktı (ret2usr). <b>SMEP</b> (Supervisor Mode Execution Prevention), CPU seviyesinde çekirdeğin kullanıcı alanındaki kodu <i>çalıştırmasını</i> yasaklar. İhlal anında donanım hata (fault) üretir; sıçrama başarısız olur.',
+        term: ['SMEP: çekirdek → user kod çalıştıramaz', '→ ret2usr donanımca engellenir'] },
+      { pc: [5,6], title: 'Adım 3: user veri okuma → SMAP', hot: ['smap'], def: 'SMAP',
+        text: '<b>SMAP</b> (Supervisor Mode Access Prevention), çekirdeğin kullanıcı alanındaki veriyi denetimsiz <i>okuyup yazmasını</i> engeller. Çekirdek kullanıcı verisine ancak açık, denetlenen yollarla (<code>copy_from_user</code>) erişebilir; bu yollar erişimi geçici olarak açar. Keyfi bir user-pointer dereference artık fault üretir.',
+        term: ['SMAP: denetimsiz user erişimi yasak', '→ yalnızca copy_*_user yolu'] },
+      { pc: [7,8], title: 'Adım 4: stack taşması → stack protector + usercopy', hot: ['stack','usercopy'], def: 'stack protector + hardened usercopy',
+        text: 'Bir stack buffer overflow dönüş adresini ezmeye çalışır. <b>Stack protector</b> (canary), dönüş adresinden önce bir kontrol değeri koyar; fonksiyon dönerken canary bozulmuşsa çekirdek panikler. <b>Hardened usercopy</b> ise <code>copy_*_user</code> boyutlarını nesne sınırlarına karşı doğrular; bir buffer\'ın taşırılmasını baştan reddeder.',
+        term: ['canary: stack bozulması yakalanır', 'usercopy: boyut sınır denetimi'] }
+    ],
+    render: function (s, el, u) {
+      var steps = [
+        { id: 'kaslr', b: 'KASLR', s: 'adres rastgeleleştirme — tahmini bozar' },
+        { id: 'smep', b: 'SMEP', s: 'çekirdek user kod çalıştıramaz — ret2usr engeli' },
+        { id: 'smap', b: 'SMAP', s: 'çekirdek user veri körlemesine erişemez' },
+        { id: 'stack', b: 'stack protector', s: 'canary ile stack bozulmasını yakalar' },
+        { id: 'usercopy', b: 'hardened usercopy', s: 'copy_*_user boyut/sınır denetimi' }
+      ];
+      var hot = s.hot || [];
+      var html = steps.map(function (st) {
+        var on = hot.indexOf(st.id) >= 0;
+        return '<div class="s' + (on ? ' hot' : '') + '"><b>' + st.b + (on ? '<span class="blk">devrede</span>' : '') + '</b><span>' + u.esc(st.s) + '</span></div>';
+      }).join('');
+      el.innerHTML = '<div class="ladder">' + html + '</div>' +
+        '<div class="status">kesilen adım savunması: <b>' + u.esc(s.def || '—') + '</b></div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: her katman neyi, nasıl keser?',
+    html: `<p class="lead">Lab\'daki dört adım hikâyenin iskeleti; asıl ayrıntı, her korumanın hangi donanım bitine ya da CONFIG seçeneğine dayandığında, ihlal anında donanımın ne yaptığında ve bu savunmanın neden tek başına yetmediğinde saklı. Bu bölüm kernel.org\'un Kernel Self-Protection çerçevesini izler ama her katmanı spec ve çekirdek kaynağı seviyesinde açar.</p>
+
+<h3>1. Saldırı sınıfı → savunma eşlemesi</h3>
+<p>Çekirdek sertleştirme rastgele bir özellik yığını değildir; her koruma belirli bir <b>saldırı sınıfını</b> hedefler. Zihinsel haritayı kurmak için:</p>
+<div class="deflist">
+<div><dt>Bilgi sızıntısı → KASLR + sızıntı sertleştirme</dt><dd>Adresleri rastgeleleştir; <code>dmesg</code>/proc üzerinden adres sızıntısını kıs (<code>kptr_restrict</code>, <code>dmesg_restrict</code>).</dd></div>
+<div><dt>Kontrol akışı ele geçirme → SMEP, CFI, CET</dt><dd>Çekirdeğin user koda sıçramasını (SMEP), dolaylı çağrıların geçersiz hedeflere gitmesini (CFI/IBT) ve dönüş adresinin ezilmesini (shadow stack) engelle.</dd></div>
+<div><dt>Veri erişimi → SMAP, hardened usercopy, FORTIFY</dt><dd>Çekirdeğin user belleğine denetimsiz erişimini kes; copy sınırlarını ve string/memcpy boylarını doğrula.</dd></div>
+<div><dt>Bellek bozulması → stack canary, slab sertleştirme, freelist randomization</dt><dd>Taşma ve use-after-free\'yi yakalamayı/zorlaştırmayı amaçla.</dd></div>
+<div><dt>Çalışan çekirdeği değiştirme → W^X, ro_after_init, modül imzalama, lockdown</dt><dd>Kod ve kritik veriyi salt-okunur yap; yalnızca imzalı modülleri yükle; root\'un bile çekirdeği kurcalamasını kıs.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">kernel.org · Kernel Self-Protection</div>
+<p>Belgenin temel ilkesi, çekirdeği kendi hatalarına karşı korumaktır: bir bug her zaman olacaktır, bu yüzden hedef o bug\'ın <i>sömürülebilirliğini</i> azaltmaktır. Savunmalar iki eksende sınıflanır — saldırı yüzeyini küçültmek (gereksiz özellikleri kapatmak) ve sömürü ilkellerini (primitive) kırmak (adres sızıntısını, kod enjeksiyonunu, bellek yeniden kullanımını zorlaştırmak). Hiçbir tek önlem yeterli değildir; derinlemesine savunma esastır.</p></div>
+
+<h3>2. KASLR: taban adresi gizlemek ve sızıntıyı kısmak</h3>
+<p><b>KASLR</b> önyüklemede çekirdek görüntüsünün hem fiziksel hem sanal taban adresini rastgele bir ofsetle kaydırır (<code>CONFIG_RANDOMIZE_BASE</code>); ayrı bir seçenek (<code>CONFIG_RANDOMIZE_MEMORY</code>) doğrudan eşleme (direct map), vmalloc ve vmemmap bölgelerinin tabanlarını da karıştırır. Böylece bir ROP gadget\'ının ya da bir fonksiyonun mutlak adresi her açılışta değişir; saldırgan, sabit bir adrese güvenen bir exploit yazamaz.</p>
+<p>KASLR\'ı kapatan / aşındıran üç nokta önemlidir. Birincisi, çekirdek komut satırındaki <code>nokaslr</code> parametresi onu tümden kapatır (hata ayıklama için). İkincisi, KASLR yalnızca <i>bir bilgi sızıntısı yoksa</i> işe yarar: tek bir çekirdek işaretçisi (ör. bir hata mesajında, bir <code>/proc</code> alanında) sızarsa saldırgan kaydırma ofsetini (slide) geri hesaplar ve tüm adres uzayı yeniden "bilinir" olur. Bu yüzden KASLR\'ın yanında <b>sızıntı sertleştirme</b> gelir: <code>/proc/sys/kernel/kptr_restrict</code> çekirdek işaretçilerinin <code>%pK</code> ile basımını kısar (0: kısıtsız, 1: yetkisiz kullanıcıya gizli, 2: herkese gizli), <code>/proc/sys/kernel/dmesg_restrict</code> ise yetkisiz kullanıcının <code>dmesg</code> halka tamponunu okumasını engeller.</p>
+<p>Kullanıcı alanı tarafındaki akrabası <b>ASLR</b>\'dir ve ayrı bir düğmeyle yönetilir: <code>/proc/sys/kernel/randomize_va_space</code> (0: kapalı, 1: yığıt/mmap/VDSO tabanları rastgele, 2: ek olarak brk/heap de rastgele — varsayılan). KASLR ile ASLR farklı mekanizmalardır ama aynı mantığı paylaşır: adresi tahmin edilemez kıl. Sınırları da ortaktır — x86-64\'te çekirdek taban entropisi görece düşüktür, bu yüzden tek başına KASLR, yan-kanal ya da kaba-kuvvet temelli adres kurtarmaya karşı mutlak değildir; asıl değeri sızıntıyı <i>zorunlu</i> kılmasıdır (bkz. [[offensive-mitigations]]).</p>
+
+<h3>3. SMEP ve SMAP: kullanıcı/çekirdek sınırının donanımı</h3>
+<p>Sayfa tablosundaki U/S biti "bu sayfa kullanıcıya mı ait" der (bkz. [[linux-vm]]). Klasik olarak çekirdek, CPL 0\'da çalışırken kullanıcı sayfalarını hem okuyabilir hem oradan kod çalıştırabilirdi — bu da iki kolay sömürü tekniğine kapı açıyordu: shellcode\'u kullanıcı alanına koyup oraya sıçramak (<b>ret2usr</b>) ve kullanıcı verisini doğrudan dereference etmek. <b>SMEP</b> ve <b>SMAP</b>, bu iki yolu CPU donanımında kapatır:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">CR4.23</span><span class="nm">CET</span></div>
+  <div class="bitcell"><span class="r">CR4.22</span><span class="nm">PKE</span></div>
+  <div class="bitcell sec"><span class="r">CR4.21</span><span class="nm">SMAP</span></div>
+  <div class="bitcell sec"><span class="r">CR4.20</span><span class="nm">SMEP</span></div>
+  <div class="bitcell"><span class="r">CR4.17</span><span class="nm">PCIDE</span></div>
+  <div class="bitcell wide"><span class="r">EFLAGS.18</span><span class="nm">AC — STAC/CLAC ile SMAP geçici kapanır</span></div>
+  <span class="legend">CR4 kontrol yazmacındaki iki bit tüm ayrımı taşır. Çekirdek bu bitleri önyüklemede set eder ve "pinler" (bkz. Kaputun altında).</span>
+</div>
+<p><b>SMEP</b> (CR4 bit 20): CPL 0\'dayken U/S=1 (kullanıcı) bir sayfadan komut getirmeyi (instruction fetch) donanım reddeder, bir sayfa hatası (#PF) üretir. ret2usr anında ölür — saldırgan shellcode\'unu çekirdek adres uzayına yerleştirmek zorunda kalır, bu da başka bir zafiyet ister.</p>
+<p><b>SMAP</b> (CR4 bit 21): CPL 0\'dayken kullanıcı sayfalarına <i>veri</i> erişimini (okuma/yazma) de reddeder. Ama çekirdeğin meşru olarak kullanıcı tamponuna erişmesi gerekir (her <code>read()</code>/<code>write()</code>). Çözüm, EFLAGS\'teki <b>AC</b> (Alignment Check / access override) bitidir: <code>STAC</code> komutu AC\'yi set eder (SMAP\'i geçici kapatır), <code>CLAC</code> temizler. <code>copy_from_user()</code>/<code>copy_to_user()</code> tam olarak bu çifti sarar — yani çekirdek kullanıcı belleğine yalnızca açıkça işaretlenmiş, denetlenen bir pencerede dokunur. Denetimsiz bir user-pointer dereference (klasik bir exploit primitifi) ise AC kapalıyken fault üretir.</p>
+<div class="manpage src-spec"><div class="ref">Intel SDM Vol.3A · 4.6 — Access Rights (SMEP/SMAP)</div><p>CR4.SMEP=1 iken supervisor modundaki komut getirme, yalnızca U/S=0 (supervisor) sayfalardan yapılabilir; U/S=1 bir sayfadan getirme sayfalama ile engellenir. CR4.SMAP=1 iken supervisor modundaki veri erişimi, EFLAGS.AC=1 (veya örtük supervisor erişimleri) değilse U/S=1 sayfalara yasaklanır. STAC ve CLAC komutları AC bayrağını set/clear eder ve bu pencereyi açıp kapatır.</p></div>
+
+<h3>4. KPTI: Meltdown\'a mimari yanıt</h3>
+<p><b>KPTI</b> (Kernel Page Table Isolation; eski adıyla KAISER) özgün olarak <b>Meltdown</b> (CVE-2017-5754) saldırısına yanıttır. Meltdown, CPU\'nun spekülatif yürütmesini kullanarak kullanıcı modundaki bir sürecin, sayfa tablosunda U/S=0 olarak eşli duran çekirdek belleğini bir zamanlama yan-kanalıyla okumasına olanak tanıyordu: erişim mimari olarak reddedilse de, spekülatif pencere önbelleğe bir iz bırakıyordu.</p>
+<p>KPTI\'nin çözümü mimari düzeydedir: kullanıcı modunda çalışırken çekirdek belleği neredeyse hiç haritalanmaz. Her süreç için <i>iki</i> sayfa tablosu tutulur — kullanıcı modu PGD\'si (içinde yalnızca giriş/çıkış için gereken minik bir çekirdek köprüsü eşli) ve tam çekirdek PGD\'si. Syscall/kesme girişinde çekirdek CR3\'ü çevirip tam tabloya geçer, çıkışta geri döner. Haritalanmamış belleği spekülatif olarak bile okuyamazsınız; yan-kanalın okuyacağı bir şey kalmaz.</p>
+<p>Bedeli performanstır: her syscall\'da bir CR3 değişimi, yani potansiyel TLB maliyeti. Burada <b>PCID</b> (process-context identifier) kurtarır — TLB girişlerini süreç etiketiyle damgalayıp her CR3 değişiminde tam flush\'ı önler (ayrıntı: [[linux-vm]]). Bu yüzden KPTI yalnızca etkilenen CPU\'larda açılır; AMD gibi Meltdown\'dan etkilenmeyen işlemcilerde gereksiz maliyet olmasın diye kapalı tutulur. Sertleştirmenin maliyet/fayda dengesine iyi bir örnek — ve ilgili spekülatif-yürütme açıklarının güncel azaltma durumunu <code>vulnerabilities</code> sysfs\'inden okuyabilirsin (bölüm 9).</p>
+
+<h3>5. Stack protector: dönüş adresinin bekçisi (canary)</h3>
+<p>Bir stack buffer overflow, yerel bir tamponu taşırıp aynı çerçevedeki kayıtlı dönüş adresini (saved RIP) ezerek kontrol akışını kaçırmaya çalışır. <b>Stack protector</b> (yaygın adıyla <i>canary</i>), derleyicinin fonksiyon girişinde dönüş adresinden hemen önce gizli bir kontrol değeri yerleştirmesiyle çalışır; fonksiyon dönmeden önce bu değer sınanır. Taşma, dönüş adresine ulaşmak için önce canary\'yi ezmek zorundadır — ve ezilen canary yakalanır.</p>
+<p>Çekirdek bunu <code>CONFIG_STACKPROTECTOR</code> ve daha agresif olan <code>CONFIG_STACKPROTECTOR_STRONG</code> ile açar; derleyici buna karşılık <code>-fstack-protector-strong</code> ile canary\'si olan fonksiyonları (dizi/adres-alınan yerel değişkeni olanları) genişçe korumalar. x86-64\'te çekirdek canary\'si görev başına (per-task) üretilir ve per-CPU alanında tutulur. Canary bozulmuşsa akış <code>__stack_chk_fail()</code>\'e gider ve bu çekirdekte bir panic\'tir — çünkü çekirdekte "süreci öldür" lüksü yoktur, bütünlük bozulduğunda tek güvenli yol durmaktır. Sınırı: canary bir taşmayı yakalar ama bir <i>bilgi sızıntısı</i> canary değerini açığa çıkarırsa, saldırgan taşma yüküne doğru değeri gömerek onu atlayabilir — yine her şey sızıntıya bağlanır.</p>
+<div class="manpage src-code"><div class="ref">kernel · stackprotector / __stack_chk_fail</div><p>Çekirdek, canary değerini önyüklemede üretip (boot_init_stack_canary) saklar; derleyicinin beklediği <code>__stack_chk_guard</code> sembolü x86-64\'te per-CPU alanına eşlenir. Bir uyuşmazlıkta çağrılan <code>__stack_chk_fail()</code> doğrudan <code>panic("stack-protector: Kernel stack is corrupted...")</code> çağırır.</p></div>
+
+<h3>6. Hardened usercopy, usercopy whitelist ve FORTIFY_SOURCE</h3>
+<p>SMAP, çekirdeğin kullanıcı belleğine denetimsiz dokunmasını engeller; <b>hardened usercopy</b> ise ters yöndeki hatayı yakalar — çekirdeğin, <code>copy_to_user</code>/<code>copy_from_user</code> ile bir çekirdek nesnesinin <i>sınırını taşıran</i> bir bölgeyi kullanıcıyla değiş tokuş etmesini. <code>CONFIG_HARDENED_USERCOPY</code> açıkken her usercopy çağrısı bir boyut denetiminden geçer: kopyalanan bölge gerçekten o kadar büyük bir slab nesnesine mi sığıyor, çekirdek metnine (text) ya da iki ayrı sayfaya mı taşıyor? Taşıyorsa kopya reddedilir ve bir uyarı/BUG tetiklenir — böylece bir heap taşması, çekirdek belleğini kullanıcıya sızdıran bir primitife dönüşemez.</p>
+<p>Denetimi daraltan ek mekanizma <b>usercopy whitelist</b>\'tir: bir slab cache (<code>kmem_cache</code>) oluşturulurken nesnenin yalnızca belirli bir alt bölgesi (useroffset/usersize) kullanıcıya kopyalanmaya uygun ilan edilebilir; o pencerenin dışına taşan bir usercopy, boyut doğru olsa bile reddedilir. Böylece hassas çekirdek yapılarının yan yana duran alanları kullanıcı tamponuna sızamaz.</p>
+<p>Bütünleyici bir katman <b>FORTIFY_SOURCE</b>\'tur (<code>CONFIG_FORTIFY_SOURCE</code>): <code>memcpy</code>, <code>strcpy</code>, <code>strlen</code> gibi fonksiyonlar, derleyicinin bildiği nesne boyutuyla (<code>__builtin_object_size</code>) sarmalanır. Boyut derleme anında belliyse aşımlar derlemede yakalanır; değilse çalışma anında bir denetim eklenir ve aşım bir panic/uyarı üretir. Bu, klasik string/bellek işlevi taşmalarına karşı ucuz ve yaygın bir ağdır.</p>
+<div class="manpage src-code"><div class="ref">mm/usercopy.c — __check_object_size()</div><p>Her sertleştirilmiş usercopy, <code>check_object_size()</code> üzerinden <code>__check_object_size()</code>\'e gider; burada hedef bölge stack ise çerçeve sınırına, heap ise slab nesnesinin (ve whitelist penceresinin) sınırına, statikse <code>.rodata</code>/text aralıklarına karşı sınanır. İhlal <code>usercopy_abort()</code> ile süreci sonlandırır ve nedeni (ör. "Usercopy: Kernel memory overwrite attempt") günlüğe yazar.</p></div>
+
+<h3>7. CFI ve CET: dolaylı dalların ve dönüşlerin bütünlüğü</h3>
+<p>SMEP ret2usr\'ı, canary ise basit stack taşmasını keser; ama saldırgan yine de <i>çekirdek içinde</i> bir fonksiyon işaretçisini ya da dönüş adresini ele geçirip kontrol akışını kaçırmaya (ROP/JOP) çalışabilir. İki mekanizma bu "kontrol akışı bütünlüğü" boşluğunu kapatır — biri derleyici, biri CPU tarafında.</p>
+<p><b>CFI</b> (Control-Flow Integrity), çekirdekte Clang\'ın <code>CONFIG_CFI_CLANG</code> (KCFI) uygulamasıyla gelir: her dolaylı çağrı hedefi için beklenen fonksiyon <i>tipinin</i> bir imzası (hash) kontrol edilir; tip uyuşmazsa çağrı reddedilir (ileri-kenar / forward-edge koruması). Böylece ele geçirilmiş bir fonksiyon işaretçisi, yanlış imzalı rastgele bir adrese dallanamaz. KCFI ihlali bir trap üretir ve çekirdek bunu raporlar.</p>
+<p><b>CET</b> (Intel Control-flow Enforcement Technology) ise donanım tarafıdır ve iki parçası vardır. <b>IBT</b> (Indirect Branch Tracking): her meşru dolaylı dal hedefi bir <code>ENDBR</code> (endbr64) komutuyla işaretlenmelidir; dolaylı bir dal ENDBR olmayan bir adrese inerse CPU bir #CP (control protection) istisnası üretir (<code>CONFIG_X86_KERNEL_IBT</code>). <b>Shadow stack</b> (geri-kenar / backward-edge): CPU, dönüş adreslerinin yazılamaz ikinci bir kopyasını ayrı bir "gölge yığıt"ta tutar; <code>ret</code> sırasında normal yığıttaki adresle gölge kopya karşılaştırılır, uyuşmazlık #CP üretir — yani ezilmiş bir dönüş adresi doğrudan yakalanır (kullanıcı alanı için <code>CONFIG_X86_USER_SHADOW_STACK</code>). arm64\'teki muadilleri BTI ve PAC\'tır (bkz. [[macos-mitigations]]).</p>
+<div class="manpage src-spec"><div class="ref">Intel SDM Vol.1 · CET — Shadow Stack &amp; IBT</div><p>Shadow stack, donanımın koruduğu ikinci bir yığıttır: <code>CALL</code> dönüş adresini hem normal hem gölge yığıta iter, <code>RET</code> ikisini karşılaştırır; uyuşmazlık #CP(21) istisnası doğurur. IBT ile dolaylı <code>JMP</code>/<code>CALL</code>, hedef komut <code>ENDBR32/ENDBR64</code> değilse yine #CP üretir. İki mekanizma birlikte hem geri-kenar (dönüş) hem ileri-kenar (dolaylı çağrı) kontrol akışını zorlar.</p></div>
+
+<h3>8. Çalışan çekirdeği dondurmak: W^X, ro_after_init, modül imzalama, lockdown</h3>
+<p>Buraya kadarki korumalar saldırının <i>akışını</i> hedefler; bu katman ise saldırının sık kullandığı bir hedefi — çekirdeğin kendi kodunu ve kritik verisini değiştirmeyi — en baştan imkânsızlaştırır.</p>
+<div class="deflist">
+<div><dt>W^X / strict RWX</dt><dd><code>CONFIG_STRICT_KERNEL_RWX</code> ve <code>CONFIG_STRICT_MODULE_RWX</code>: çekirdek metni salt-okunur + çalıştırılabilir, veri salt-okunur değilse NX (çalıştırılamaz) yapılır. Hiçbir sayfa aynı anda hem yazılabilir hem çalıştırılabilir olmaz — enjekte edilen kodu çalıştırılabilir bir sayfaya koymak için önce izinleri değiştirmek gerekir, ki bu da ayrı bir primitif ister.</dd></div>
+<div><dt>__ro_after_init</dt><dd>Önyükleme boyunca yazılabilen ama init bittikten sonra salt-okunur yapılan özel bir veri bölümü. Bir kez kurulup sonra hiç değişmemesi gereken işaretçi tabloları (ör. bazı fonksiyon işaretçileri, güvenlik ayarları) buraya konur; <code>mark_rodata_ro()</code> init sonunda onları dondurur, böylece bir yazma primitifi onları hedef alamaz.</dd></div>
+<div><dt>Modül imzalama</dt><dd><code>CONFIG_MODULE_SIG</code>/<code>CONFIG_MODULE_SIG_FORCE</code>: her çekirdek modülü bir anahtarla imzalanır ve çekirdek, yüklemeden önce imzayı doğrular. İmzasız/yanlış imzalı bir modül reddedilir — kötü niyetli bir <code>.ko</code> ile çekirdeğe kod sokmanın önü kesilir.</dd></div>
+<div><dt>Statik usermode helper</dt><dd><code>CONFIG_STATIC_USERMODEHELPER</code>: çekirdeğin kullanıcı alanı yardımcı program çağırdığı yolları (ör. <code>modprobe</code>, hotplug) tek bir sabit ikiliye yönlendirir. Böylece "yardımcı yolunu değiştir, çekirdek benim programımı root olarak çalıştırsın" tarzı bir ayrıcalık yükseltme kapatılır.</dd></div>
+<div><dt>Kernel lockdown (LSM)</dt><dd><code>CONFIG_SECURITY_LOCKDOWN_LSM</code>: root\'un bile çalışan çekirdeği kurcalamasını kısan iki modlu bir kilit. <b>integrity</b> modu çekirdeği <i>değiştirebilecek</i> yolları kapatır (<code>/dev/mem</code>, ham MSR yazımı, imzasız kexec, bazı BPF\'ler…); <b>confidentiality</b> modu ek olarak çekirdek belleğini <i>okuyabilecek</i> yolları da kapatır. Genelde Secure Boot ile birlikte etkinleşir ve durumu <code>/sys/kernel/security/lockdown</code>\'dan okunur.</dd></div>
+</div>
+<p>Bu katmanın ortak fikri şudur: ayrıcalıklı bir saldırgan bir yazma primitifi ele geçirse bile, değiştirecek değerli bir hedef bulamasın. Erişim kontrolünün bir üst katmanı (LSM çatısı, capabilities, seccomp) bu kilitleri tamamlar: [[linux-lsm]].</p>
+
+<h3>9. vulnerabilities sysfs: spekülatif-yürütme azaltmalarının durumu</h3>
+<p>Meltdown ve Spectre ailesi, azaltmaların bir kısmını çekirdek koduna (örn. Spectre-v1 için <code>__user</code> işaretçi temizliği, Spectre-v2 için retpoline/IBRS), bir kısmını mikrokod güncellemelerine, bir kısmını da KPTI gibi mimari değişikliklere dağıttı. Çekirdek, her bilinen CPU zafiyeti için o an hangi azaltmanın etkin olduğunu <code>/sys/devices/system/cpu/vulnerabilities/</code> altında tek satırlık dosyalarla bildirir: <code>meltdown</code>, <code>spectre_v1</code>, <code>spectre_v2</code>, <code>l1tf</code>, <code>mds</code>, <code>srbds</code> ve benzeri.</p>
+<p>Her dosyanın içeriği üç biçimden biridir: <code>Not affected</code> (donanım bu açıktan etkilenmiyor), <code>Mitigation: ...</code> (etkin, ve hangi yöntemle) ya da <code>Vulnerable</code> (bilinen açık, azaltma kapalı/eksik). Bu, bir sistemin güncel durumunu okumak için savunan tarafın ilk baktığı yerdir — ve KPTI\'nin yalnızca gerektiğinde açıldığını gözle görmenin de yoludur: Meltdown\'dan etkilenmeyen bir CPU\'da <code>meltdown</code> dosyası <code>Not affected</code> der, KPTI yükü boşuna ödenmez.</p>
+<div class="manpage src-docs"><div class="ref">kernel.org · hw-vuln / sysfs raporlama</div><p>Çekirdek, desteklediği her donanım zafiyeti için <code>/sys/devices/system/cpu/vulnerabilities/&lt;ad&gt;</code> altında insan-okunur bir durum satırı tutar. İçerik çalışma anında seçilen azaltmayı yansıtır (mikrokod, çekirdek parametreleri ve donanıma göre değişir); <code>mitigations=off</code> komut satırı parametresi çoğu azaltmayı topluca kapatır ve bu dosyalarda görünür.</p></div>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir ret2usr neden ölür?',
+    html: '<p class="prose">SMEP/SMAP\'in gücü, enforcement\'ın tamamen donanımda olmasıdır: çekirdek yalnızca CR4 bitlerini önyüklemede set eder ve <i>bir daha temizlenemesinler diye</i> pinler. Çalışma anında bir fonksiyon işaretçisi ele geçirilip kullanıcı alanındaki bir adrese dallanınca, aşağıdaki yol işler (x86-64):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/setup_smep" target="_blank" rel="noopener">setup_smep() / setup_smap()</a><span class="where">arch/x86/kernel/cpu/common.c</span><p>Önyüklemede CPU özelliği (X86_FEATURE_SMEP/SMAP) varsa CR4\'teki ilgili biti set eder. Bu andan sonra çekirdek, kullanıcı sayfalarından kod çalıştıramaz ve denetimsiz veri okuyamaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/native_write_cr4" target="_blank" rel="noopener">native_write_cr4()</a><span class="where">arch/x86/kernel/cpu/common.c</span><p>CR4\'e her yazımda <code>cr4_pinned_bits</code> (SMEP/SMAP dâhil) yeniden zorlanır. Böylece saldırgan bir "CR4\'e yaz" gadget\'ıyla SMEP\'i <i>kapatamaz</i> — pin, korumayı korur.</p></div></li>' +
+      '<li class="boundary"><div>çalışma anı · ele geçirilmiş işaretçi → user adresi</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">MMU + CPU</span><span class="where">donanım</span><p>Çekirdek (CPL 0), U/S=1 bir kullanıcı sayfasından komut getirmeye çalışır. SMEP=1 olduğundan donanım bunu reddeder: hatalı adresi CR2\'ye koyar, hata kodunda komut-getirme (I/D) ve koruma (P) bitlerini işaretler ve bir #PF (vektör 14) üretir.</p></div></li>' +
+      '<li class="boundary"><div>kesme sınırı · donanım → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/exc_page_fault" target="_blank" rel="noopener">exc_page_fault()</a><span class="where">arch/x86/mm/fault.c</span><p>#PF giriş noktası; CR2\'yi ve hata kodunu okur. Hata çekirdek modundan (user_mode=false) geldiği ve adres kullanıcı alanına düştüğü için meşru bir uaccess olup olmadığına bakılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/do_user_addr_fault" target="_blank" rel="noopener">do_user_addr_fault()</a><span class="where">arch/x86/mm/fault.c</span><p>Çekirdekten gelen, exception-table\'da kayıtlı (izinli) olmayan bir user erişimidir: bu bir SMEP/SMAP ihlalidir, geçerli bir sayfa hatası değil. Düzeltme (fixup) yok → oops yoluna girer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/page_fault_oops" target="_blank" rel="noopener">page_fault_oops()</a><span class="where">arch/x86/mm/fault.c</span><p>Çekirdek bir oops/panic üretir ("unable to handle kernel ... / SMEP" benzeri). Saldırının sıçraması gerçekleşmez: ret2usr, tek bir kod yolu bile çalıştıramadan ölür.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. KASLR ve ASLR düğmeleri', p: 'Çekirdek komut satırında KASLR\'ı kapatan bir parametre var mı, ve sızıntı/ASLR ayarları nasıl? kptr_restrict çekirdek işaretçilerinin basımını, randomize_va_space kullanıcı ASLR düzeyini verir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/cmdline; echo "kptr_restrict=$(cat /proc/sys/kernel/kptr_restrict)"; echo "randomize_va_space=$(cat /proc/sys/kernel/randomize_va_space)"', pre: '<span class="c">$</span> cat /proc/cmdline\nBOOT_IMAGE=/boot/vmlinuz-6.5.0 root=UUID=... ro quiet\n<span class="c"># \'nokaslr\' yok → KASLR açık</span>\n<span class="c">$</span> cat /proc/sys/kernel/kptr_restrict\n<span class="hi">1</span>   <span class="c"># yetkisiz kullanıcıya %pK işaretçileri gizli</span>\n<span class="c">$</span> cat /proc/sys/kernel/randomize_va_space\n<span class="hi">2</span>   <span class="c"># tam ASLR (stack+mmap+brk/heap)</span>' }] },
+      { h3: '2. CPU sertleştirme bayrakları', p: 'SMEP/SMAP CPU tarafından destekleniyor (ve çekirdekçe kullanılıyor) mu? pti bayrağı KPTI\'nin etkin olduğunu gösterir. Bir bayrağın görünmemesi o korumanın bu makinede devrede olmadığı anlamına gelir.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'grep -o -E "smep|smap|pti" /proc/cpuinfo | sort -u', pre: '<span class="c">$</span> grep -oE "smep|smap|pti" /proc/cpuinfo | sort -u\n<span class="g">pti</span>\n<span class="g">smap</span>\n<span class="g">smep</span>' }] },
+      { h3: '3. Zafiyet azaltma durumu', p: 'Çekirdeğin bilinen CPU zafiyetlerine karşı o an aldığı önlemleri listele. Not affected = donanım etkilenmiyor; Mitigation = azaltma etkin; Vulnerable = açık. meltdown satırında "PTI" görürsen KPTI devrededir.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'grep . /sys/devices/system/cpu/vulnerabilities/*', pre: '<span class="c">$</span> grep . /sys/devices/system/cpu/vulnerabilities/*\n.../meltdown:<span class="g">Not affected</span>\n.../spectre_v1:Mitigation: usercopy/swapgs barriers and __user pointer sanitization\n.../spectre_v2:Mitigation: Retpolines; IBPB: conditional\n.../spec_store_bypass:<span class="hi">Vulnerable</span>\n<span class="c"># bu CPU Meltdown\'a karşı etkilenmez; SSB ise azaltılmamış — gerçek durum makineye göre değişir</span>' }] },
+      { h3: '4. Önyükleme günlüğünde korumalar (genelde root)', p: 'Çekirdek, KASLR/PTI/SMEP ile ilgili notları önyüklemede dmesg\'e yazar. dmesg_restrict=1 ise yetkisiz kullanıcı halka tamponunu okuyamaz; o yüzden çoğu sistemde sudo gerekir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo dmesg | grep -iE "kaslr|pti|smep|smap"', pre: '<span class="c">$</span> dmesg | grep -iE "kaslr|pti|smep"\ndmesg: read kernel buffer failed: Operation not permitted\n<span class="c"># dmesg_restrict=1 → yetkisiz okuma reddedildi</span>\n<span class="c">$</span> sudo dmesg | grep -iE "kaslr|pti|smep|smap"\n[ 0.000000] Kernel/User page tables isolation: enabled\n[ 0.020000] Spectre V2 : Mitigation: Retpolines\n<span class="c"># satırlar çekirdek sürümüne göre değişir</span>' }] },
+      { h3: '5. Yapılandırmayı toplu denetle', p: 'Tek tek bakmak yerine, kernel-hardening-checker (eski adı kconfig-hardened-check) ya da checksec --kernel çekirdek yapılandırmasını (/proc/config.gz ya da /boot/config) okuyup hangi sertleştirme CONFIG\'lerinin açık olduğunu raporlar. Dağıtım çekirdekleri çoğunu açar; gömülü/özel çekirdeklerde boşluk çıkabilir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'zcat /proc/config.gz 2>/dev/null | grep -E "STACKPROTECTOR_STRONG|HARDENED_USERCOPY|FORTIFY_SOURCE|CFI_CLANG|STRICT_KERNEL_RWX|RANDOMIZE_BASE|SECURITY_LOCKDOWN"', pre: '<span class="c">$</span> zcat /proc/config.gz | grep -E "STACKPROTECTOR_STRONG|HARDENED_USERCOPY|RANDOMIZE_BASE|STRICT_KERNEL_RWX"\nCONFIG_STACKPROTECTOR_STRONG=<span class="g">y</span>\nCONFIG_HARDENED_USERCOPY=<span class="g">y</span>\nCONFIG_RANDOMIZE_BASE=<span class="g">y</span>\nCONFIG_STRICT_KERNEL_RWX=<span class="g">y</span>\n<span class="c"># checksec --kernel ya da kernel-hardening-checker benzer bir özet verir</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Çekirdek sertleştirmenin temel hedefi nedir?', opts: ['Tüm bug\'ları yok etmek', 'Bir bug\'ın işe yarar exploit\'e çevrilmesini zorlaştırmak (sömürülebilirliği düşürmek)', 'Çekirdeği hızlandırmak'], answer: 'Bir bug\'ın işe yarar exploit\'e çevrilmesini zorlaştırmak (sömürülebilirliği düşürmek)',
+        ok: 'Doğru. Bug her zaman olur; amaç onu etkisizleştirmektir.', no: 'İpucu: zinciri kır, bug\'ı değil.' },
+      { q: 'SMEP neyi engeller?', opts: ['Çerez hırsızlığını', 'Çekirdeğin kullanıcı alanındaki kodu çalıştırmasını (ret2usr)', 'Disk şifrelemeyi'], answer: 'Çekirdeğin kullanıcı alanındaki kodu çalıştırmasını (ret2usr)',
+        ok: 'Doğru. SMAP ise user verisine denetimsiz erişimi engeller.', no: 'İpucu: "execution prevention".' },
+      { q: 'SMAP açıkken çekirdek, copy_from_user içinde kullanıcı belleğine nasıl erişebilir?', opts: ['SMEP\'i geçici kapatarak', 'STAC komutuyla EFLAGS.AC bitini set ederek (sonra CLAC ile kapatır)', 'CR3\'ü kullanıcı tablosuna çevirerek'], answer: 'STAC komutuyla EFLAGS.AC bitini set ederek (sonra CLAC ile kapatır)',
+        ok: 'Doğru. STAC/CLAC, SMAP penceresini açıp kapatır; dışarıda denetimsiz user erişimi fault üretir.', no: 'İpucu: AC (access override) biti ve onu set/clear eden iki komut.' },
+      { q: 'KPTI hangi saldırıya yanıt olarak geldi?', opts: ['XSS', 'Meltdown (spekülatif yürütme yan-kanalıyla çekirdek belleği okuma)', 'SQL injection'], answer: 'Meltdown (spekülatif yürütme yan-kanalıyla çekirdek belleği okuma)',
+        ok: 'Doğru. Çekirdek belleği kullanıcı modunda haritalanmaz; spekülatif olarak bile okunamaz.', no: 'İpucu: donanım yan-kanalı.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Linux Modül 19', title: 'LSM, capabilities ve seccomp-bpf', desc: 'Zorunlu erişim kontrolü, yetki ayrıştırma ve syscall filtreleme nasıl çalışır.' },
+  sources: [
+    { href: 'https://www.kernel.org/doc/html/latest/security/self-protection.html', text: 'kernel.org — Kernel Self-Protection', note: 'savunma sınıfları (birincil)' },
+    { href: 'https://www.kernel.org/doc/html/latest/x86/pti.html', text: 'kernel.org — Page Table Isolation', note: 'KPTI/Meltdown' },
+    { href: 'https://docs.kernel.org/admin-guide/hw-vuln/index.html', text: 'kernel.org — Hardware vulnerabilities', note: 'vulnerabilities sysfs / azaltmalar' },
+    { href: 'https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html', text: 'Intel SDM Vol. 1 & 3A', note: 'SMEP/SMAP (4.6), CET' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/arch/x86/mm/fault.c', text: 'arch/x86/mm/fault.c', note: 'exc_page_fault → page_fault_oops' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/mm/usercopy.c', text: 'mm/usercopy.c', note: 'hardened usercopy denetimi' },
+    { href: 'https://github.com/a13xp0p0v/kernel-hardening-checker', text: 'kernel-hardening-checker', note: 'yapılandırma denetimi' }
+  ],
+  pageTitle: 'Çekirdek güvenliği ve sertleştirme'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

@@ -24,8 +24,23 @@
 .averdict.bad { background: var(--bad-soft); color: var(--bad); } .averdict.bad .d { background: var(--bad); }
 .averdict.wait { background: var(--sunk); color: var(--muted); } .averdict.wait .d { background: var(--muted); }
 .aarrow { text-align: center; color: var(--muted); font-size: 12px; line-height: 1; }
+/* derinlemesine: bayrak/alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* trust cache katman şeridi */
+.tcrow { display: grid; gap: 8px; margin: 14px 0; }
+.tctier { display: grid; grid-template-columns: auto 1fr; gap: 10px; align-items: start; border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); min-width: 0; }
+.tctier .tk { font-family: var(--f-mono); font-size: 11px; font-weight: 700; color: var(--track); white-space: nowrap; padding-top: 1px; }
+.tctier .td { font-size: 12.5px; } .tctier .td .mono { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -34,7 +49,7 @@ var MODULE = {
   eyebrow: 'Modül 16 · macOS / iOS · Güvenlik',
   titleHTML: '<code>AMFI</code>: imzayı çalışma anında zorlayan göz',
   lede: 'Kod imzalama bir ikiliye imza koyar; ama o imzayı program çalışmadan HEMEN ÖNCE kontrol edip geçersizse süreci öldüren bir mekanizma gerekir. iOS ve macOS\'ta bu görevi AMFI (AppleMobileFileIntegrity) üstlenir: çekirdekte bir uzantı (kext) ile kullanıcı-alanındaki yardımcısı amfid birlikte çalışır.',
-  meta: ['~15 dk', 'ön koşul: kod imzalama', 'bağlam: XNU, AMFI'],
+  meta: ['~28 dk', 'ön koşul: kod imzalama, MACF (BSD katmanı)', 'bağlam: XNU, AMFI', 'derinlik: Apple + XNU kaynağı + deney (macOS)'],
   ethic: '<b>Not.</b> Bu modül mekanizmayı ve savunma tasarımını anlatır. AMFI tarihsel olarak jailbreak araştırmasının ana hedeflerinden biridir; burada baypas yöntemleri değil, <b>sistemin imzayı nasıl zorladığı</b> ele alınır.',
   intuition: {
     paras: [
@@ -44,7 +59,8 @@ var MODULE = {
     ideas: [
       { b: 'Çekirdek + yardımcı', span: 'AMFI.kext (çekirdek, MACF kancaları) kararı verir; amfid (kullanıcı-alanı) pahalı imza doğrulamasını yapar.' },
       { b: 'Güven önbelleği', span: 'Apple\'ın önceden imzaladığı sistem ikililerinin hash listesi (trust cache). Buradaki ikili doğrulanmadan güvenilir sayılır — hızlı yol.' },
-      { b: 'Sağlama profili', span: 'Geliştirici imzalı uygulamalar bir provisioning profile ile hangi cihazda/entitlement ile çalışabileceğini belgeler.' }
+      { b: 'Sağlama profili', span: 'Geliştirici imzalı uygulamalar bir provisioning profile ile hangi cihazda/entitlement ile çalışabileceğini belgeler.' },
+      { b: 'Yetki + bağlam geçidi', span: 'AMFI yalnızca "imza geçerli mi" demez; hangi entitlement\'ın iddia edilebileceğini ve (launch constraints) hangi sürecin hangisini başlatabileceğini de denetler.' }
     ]
   },
   lab: {
@@ -103,58 +119,127 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: imzayı kim zorlar?",
-    html: `<p class="lead">Kod imzalama bir binary'nin bütünlüğünü <em>tanımlar</em>, ama onu çalışma anında <strong>zorlayan</strong> ayrı bir mekanizma gerekir: AMFI (AppleMobileFileIntegrity). AMFI, macOS/iOS'un "yalnızca Apple'ın ya da yetkili bir geliştiricinin imzaladığı kod çalışabilir" kuralını çekirdekte uygulatan parçadır. Bu bölüm Apple Platform Security belgelerine ve Levin'in OS Internals Cilt III'üne dayanır.</p>
+    heading: "Derinlemesine: imzayı kim, nerede zorlar?",
+    html: `<p class="lead">Kod imzalama bir binary'nin bütünlüğünü <em>tanımlar</em>; AMFI (AppleMobileFileIntegrity) ise o tanımı çalışma anında <strong>zorlar</strong>. İmza [[macos-codesign]]'in konusuydu — AMFI ise kapıdaki <strong>bekçidir</strong>: macOS ve iOS'un "yalnızca Apple'ın ya da yetkili bir geliştiricinin imzaladığı kod çalışabilir" kuralını çekirdekte uygulatan parça budur. Bu bölüm Apple Platform Security belgelerine, açık XNU kaynağına (MACF kancaları ve kod imzası bayrakları) ve Jonathan Levin'in *OS Internals Cilt III'üne dayanır. Kritik bir not: <code>AMFI.kext</code> ile <code>amfid</code> <strong>kapalı kaynaktır</strong>; davranışları Apple belgelerinden, tersine mühendislikten (Levin) ve çalışma anındaki gözlemden bilinir. XNU'nun açık kısmı yalnızca bu ikisinin <em>takıldığı</em> MACF kancalarını ve kod imzası yapılarını (<code>cs_blobs.h</code>) içerir.</p>
 
-<h3>1. İki parça: AMFI.kext ve amfid</h3>
-<p>AMFI tek bir bileşen değil, çekirdek ile kullanıcı alanına yayılmış bir çifttir. Ağır, güvenlik-kritik karar (bir sayfanın çalıştırılabilir olup olamayacağı) çekirdekte verilir; pahalı ama nadir olan iş (bir imzanın sertifika zinciriyle kriptografik doğrulanması) kullanıcı alanındaki bir yardımcıya devredilir.</p>
+<h3>1. İki parça: AMFI.kext (çekirdek) ve amfid (kullanıcı alanı)</h3>
+<p>AMFI tek bir bileşen değil, çekirdek ile kullanıcı alanına yayılmış bir çifttir. Ağır, güvenlik-kritik ve <em>sık</em> çalışan karar (bu cdhash güvenilir mi, bu sayfa çalıştırılabilir olabilir mi) çekirdekte verilir; pahalı ama <em>nadir</em> olan iş (bir imzanın sertifika zinciriyle kriptografik doğrulanması) kullanıcı alanındaki bir yardımcıya devredilir. Bu, çekirdeği küçük ve hızlı tutan klasik bir ayrımdır.</p>
 <div class="deflist">
-<div><dt>AMFI.kext</dt><dd>Çekirdekteki politika modülü. MACF hook'larında devreye girer, trust cache'e bakar, kararı uygular (gerekirse process'i öldürür).</dd></div>
-<div><dt>amfid</dt><dd>Kullanıcı alanı daemon'ı. Trust cache'te bulunmayan bir binary'nin code signature'ını sertifika zinciriyle doğrular ve sonucu çekirdeğe bildirir.</dd></div>
+<div><dt>AMFI.kext</dt><dd>Çekirdekteki MACF politika modülü. Exec, imza doğrulama ve sayfa-eşleme kancalarına takılır, trust cache'e bakar, kararı <em>uygular</em> (gerekirse süreci öldürür). Tüm "evet/hayır" mantığının merkezi burasıdır.</dd></div>
+<div><dt>amfid</dt><dd><code>/usr/libexec/amfid</code>: kullanıcı alanı daemon'ı. Trust cache'te bulunmayan bir binary'nin kod imzasını <em>sertifika zinciriyle</em> doğrular (macOS'ta ayrıca notarization), sonucu çekirdeğe döndürür. AMFI.kext ağır kriptografi yapmak için ona danışır.</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt III (AMFI)</div><p>Levin'in anlattığı gibi AMFI, güveni iki parçaya böler: çekirdekteki kext hızlı karar ve zorlamayı yapar; imzanın asıl kriptografik doğrulaması kullanıcı alanındaki <code>amfid</code>'ye bırakılır. Bu bölünme hem çekirdek saldırı yüzeyini küçültür hem de ağır işi çekirdek dışına taşır — ama amfid'yi de kritik bir güven noktası (ve tarihsel bir hedef) hâline getirir. (paraphrase)</p></div>
+
+<h3>2. MACF kancaları: AMFI çekirdeğe nereden takılır</h3>
+<p>AMFI, BSD katmanındaki <strong>MACF</strong>'e (Mandatory Access Control Framework) bir politika modülü olarak <code>mac_policy_register()</code> ile kaydolur — bu çerçevenin kendisi [[macos-bsd]]'de anlatıldı. MACF, çekirdeğin duyarlı noktalarına kanca (hook) koyar ve kararı kayıtlı politikalara sorar; AMFI bu kancalardan birkaçını doldurur:</p>
+<div class="deflist">
+<div><dt>mpo_vnode_check_signature</dt><dd>Bir binary'nin kod imzası ilk kez değerlendirileceği an. AMFI'nin kalbi: cdhash'i trust cache'te arar, yoksa amfid'e danışır. "Bu imza kabul edilir mi?" sorusu burada yanıtlanır.</dd></div>
+<div><dt>mpo_vnode_check_exec / proc kancaları</dt><dd>Exec yolunda sürecin platform/entitlement durumunu bağlar; hangi yetkilerin onurlandırılacağını burada tespit eder.</dd></div>
+<div><dt>mpo_file_check_mmap</dt><dd>Bir dosya çalıştırılabilir (<code>PROT_EXEC</code>) olarak eşlenmek istendiğinde. İmzasız bir sayfanın çalıştırılabilir yapılmasını engelleyen W^X (write XOR execute) kuralının çekirdek tarafı; "önce yaz sonra çalıştır" tarzı enjeksiyonu kapatır. Bu yüzden iOS'ta JIT bile ancak özel bir entitlement (<code>dynamic-codesigning</code>) ile mümkündür.</dd></div>
+</div>
+<p>Bir süreç çalışırken bile denetim sürer: kod sayfası belleğe ilk alındığında (page-in) <code>cs_validate_page()</code> o sayfanın hash'ini Code Directory'deki değerle karşılaştırır. Uymazsa süreç anında öldürülür — imza statik bir etiket değil, sayfa sayfa zorlanan bir sözleşmedir ([[macos-codesign]]).</p>
+<div class="manpage src-code"><div class="ref">security/mac_vfs.c — mac_vnode_check_signature()</div><p>XNU'nun açık kaynağında bu çağrı, bir vnode'un kod imzası için kayıtlı tüm MAC politikalarına danışan jenerik MACF giriş noktasıdır; kancanın <em>içini</em> (asıl karar) AMFI.kext doldurur. Yani XNU "burada imzaya bir politika karar versin" der; o politikanın kim olduğu ve ne dediği AMFI'nin kapalı kodundadır.</p></div>
+
+<h3>3. cdhash: AMFI'nin baktığı tek değer</h3>
+<p>AMFI bir binary'nin tüm baytlarını tekrar tekrar okumaz; kimliğini tek bir değere indirger: <strong>cdhash</strong> (code directory hash). Code Directory, binary'nin her sayfasının hash'ini ve özel slot'ları (entitlements, requirements) tutan yapıdır; onun <em>kendi</em> hash'i cdhash'tir — bir binary'nin tek cümlelik parmak izi ([[macos-codesign]]). Trust cache de, amfid onayı da, launch constraint'ler de hep bu değere referans verir. Tek bir bayt değişse cdhash değişir ve binary tüm güven kayıtlarından düşer.</p>
+
+<h3>4. Trust cache: platform binary'lerin hızlı yolu</h3>
+<p>Sistemdeki her Apple binary'si için her açılışta sertifika zinciri doğrulamak hem yavaş hem gereksizdir. Çözüm <strong>trust cache</strong>'tir (<code>amfi_trust_cache</code>): Apple'ın önceden onayladığı binary'lerin cdhash listesi. Bir binary çalışırken cdhash'i bu listede aranır; varsa imza ayrıca doğrulanmadan güvenilir kabul edilir ve binary'ye <strong>platform binary</strong> statüsü (<code>CS_PLATFORM_BINARY</code>) verilir. Birden çok katmanı vardır:</p>
+<div class="tcrow">
+  <div class="tctier"><span class="tk">statik</span><span class="td">Kernelcache'in içine gömülüdür; sistem birimindeki (signed system volume) tüm çalıştırılabilirlerin cdhash'leri. Açılışta güven kökünden (secure boot) gelir, değiştirilemez. <span class="mono">bkz. [[macos-secureboot]]</span></span></div>
+  <div class="tctier"><span class="tk">yüklenebilir</span><span class="td">Çalışırken çekirdeğe eklenen imzalı trust cache'ler (ör. Cryptex'ler, bazı sistem bileşenleri). Yalnızca Apple'ın imzaladığı, kimi zaman cihaza özel (personalized) kayıtlar.</span></div>
+  <div class="tctier"><span class="tk">mühendislik</span><span class="td">Yalnızca güvenlik düşürülmüş (development / reduced security) cihazlarda yüklenebilen test trust cache'leri. Üretim cihazlarında reddedilir.</span></div>
+</div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Trust caches</div><p class="orig">A trusted record of all the Mach-O binaries that are assembled into the signed system volume.</p><p>Statik trust cache, imzalı sistem birimine dâhil edilen tüm Mach-O binary'lerinin güvenilir bir kaydıdır — sistemle gelen onaylı çalıştırılabilirlerin listesi.</p></div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Trust caches</div><p class="orig">Each Mach-O is represented by a code directory hash.</p><p>Her Mach-O, bir cdhash ile temsil edilir; bu hash'ler trust cache'e sıralı yazılır ve çalışma anında binary'nin cdhash'i bu listede hızlıca aranır.</p></div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Trust caches</div><p class="orig">the executable mappings created for the binary will be granted platform privileges.</p><p>cdhash trust cache'te bulunursa binary'nin çalıştırılabilir eşlemelerine platform ayrıcalıkları verilir — ek imza doğrulaması yapılmadan. Eşleşme yoksa karar amfid'e düşer.</p></div>
+
+<h3>5. csflags: bir imzanın çalışma anındaki durum bayrakları</h3>
+<p>AMFI'nin kararı, çekirdekte her sürece iliştirilen bir <strong>csflags</strong> (code signing flags) bit alanında yaşar. Bu bayraklar "imza geçerli mi", "bu bir platform binary mi", "imza bozulursa ne yapılsın" gibi soruların yanıtını taşır ve çekirdeğin her yerinde okunur. Seçili birkaçı:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">0x1</span><span class="nm">CS_VALID</span></div>
+  <div class="bitcell"><span class="r">0x2</span><span class="nm">CS_ADHOC</span></div>
+  <div class="bitcell"><span class="r">0x4</span><span class="nm">CS_GET_TASK_ALLOW</span></div>
+  <div class="bitcell"><span class="r">0x100</span><span class="nm">CS_HARD</span></div>
+  <div class="bitcell sec"><span class="r">0x200</span><span class="nm">CS_KILL</span></div>
+  <div class="bitcell"><span class="r">0x1000</span><span class="nm">CS_ENFORCEMENT</span></div>
+  <div class="bitcell"><span class="r">0x2000</span><span class="nm">CS_REQUIRE_LV</span></div>
+  <div class="bitcell"><span class="r">0x10000</span><span class="nm">CS_RUNTIME</span></div>
+  <div class="bitcell k"><span class="r">0x4000000</span><span class="nm">CS_PLATFORM_BINARY</span></div>
+  <div class="bitcell"><span class="r">—</span><span class="nm">CS_DEBUGGED</span></div>
+  <span class="legend">Değerler bsd/sys/codesign.h'den; yalnızca seçili bayraklar gösterildi.</span>
+</div>
+<div class="deflist">
+<div><dt>CS_VALID</dt><dd>İmza geçerli ve hiçbir sayfa henüz bozulmamış. Bir sayfa doğrulaması başarısız olursa çekirdek bu biti düşürür.</dd></div>
+<div><dt>CS_HARD / CS_KILL</dt><dd>CS_HARD: geçersiz bir sayfayı eşleme (reddet). CS_KILL: CS_VALID düşerse süreci anında <code>SIGKILL</code> ile öldür. "İmzasız kod çalışmaz"ı fiilen uygulayan bayraklar bunlardır.</dd></div>
+<div><dt>CS_ENFORCEMENT</dt><dd>Bu süreç için kod imzası zorlaması açık. Kapatmak (sistem genelinde) ancak güvenlik düşürülmüş bir yapılandırmada mümkündür (bkz. §10).</dd></div>
+<div><dt>CS_REQUIRE_LV</dt><dd>Library validation: süreç yalnızca aynı Team ID veya Apple tarafından imzalanmış kütüphaneleri yükleyebilir — <code>DYLD_INSERT_LIBRARIES</code> tarzı enjeksiyonu kapatır ([[macos-injection]]).</dd></div>
+<div><dt>CS_PLATFORM_BINARY</dt><dd>cdhash trust cache'te bulundu; bu bir Apple platform ikilisi. En ayrıcalıklı sınıf — birçok kısıtlamadan muaf tutulur, bu yüzden saldırganın en çok taklit etmek istediği statüdür.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">bsd/sys/codesign.h — CS_* bayrakları</div><p>XNU, kod imzası durum bayraklarını (<code>CS_VALID</code>, <code>CS_HARD</code>, <code>CS_KILL</code>, <code>CS_ENFORCEMENT</code>, <code>CS_REQUIRE_LV</code>, <code>CS_PLATFORM_BINARY</code>...) bu başlıkta tanımlar. <code>csops()</code> syscall'ı ile bir sürecin bu bayrakları (örn. <code>CS_OPS_STATUS</code>) sorgulanabilir. AMFI ve VM kodu kararlarını hep bu bitler üzerinden verir.</p></div>
+
+<h3>6. amfid: trust cache dışındaki kod ve host special port</h3>
+<p>Üçüncü taraf (notarize edilmiş) bir macOS uygulaması veya App Store dışı bir iOS geliştirici uygulaması trust cache'te yoktur. Bu durumda AMFI.kext, bir <strong>upcall</strong> ile cdhash'i amfid'e sorar. İletişim, çekirdek ile amfid arasındaki özel bir Mach portu — bir <strong>host special port</strong> (<code>HOST_AMFID_PORT</code>) — üzerinden MIG mesajı olarak gider. amfid imzayı ve sertifika zincirini Apple köküne kadar doğrular, macOS'ta notarization biletini kontrol eder ve "geçerli/değil" yanıtını çekirdeğe döndürür. Geçersizse çekirdek süreci <code>SIGKILL</code> ile öldürür — root olsa bile.</p>
+<p>Tam da bu upcall, jailbreak araştırmasının klasik bir hedefidir: amfid kullanıcı alanında olduğu için, bir saldırgan <em>kavramsal olarak</em> amfid'in doğrulama yanıtını ele geçirip her cdhash için "geçerli" döndürtmeye çalışır; böylece imzasız kod imzalıymış gibi görünür. Bu tarihsel teknik <strong>yalnızca savunmayı anlamak için</strong> burada anılır — ayrıntı ve savunma için [[offensive-jailbreak]]. Apple bu yüzden amfid ↔ çekirdek yolunu zamanla sıkılaştırmış, kritik doğrulamaların bir kısmını çekirdeğe ve donanıma (SEP) taşımıştır.</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt III (amfid)</div><p>Levin, çekirdeğin <code>HOST_AMFID_PORT</code> üzerinden amfid'e "şu cdhash'i doğrula" diye mesaj gönderdiğini ve amfid'in yanıtının güven kararını belirlediğini anlatır. Bu kullanıcı-alanı bağımlılığı, amfid'i tarihsel bir baypas noktası yapmıştır; modern sürümlerde doğrulama yolu kademeli olarak sağlamlaştırılmıştır. (paraphrase)</p></div>
+
+<h3>7. Entitlement doğrulama: hangi yetkiyi gerçekten iddia edebilirsin</h3>
+<p>İmzanın geçerli olması yetmez; AMFI ayrıca bir binary'nin imzasına gömülü <strong>entitlement</strong>'ların (yetkilerin) o binary tarafından <em>iddia edilmeye hakkı olup olmadığını</em> denetler. Entitlement'lar imzanın içine mühürlüdür ([[macos-codesign]]), ama her yetki serbestçe talep edilemez: <strong>kısıtlı (restricted) entitlement</strong>'lar — örneğin <code>com.apple.private.*</code> ailesi veya platform ayrıcalıkları — ancak binary bir platform binary'yse (trust cache) ya da bir provisioning profile tarafından yetkilendirilmişse onurlandırılır.</p>
+<p>Kimlik (sertifika: "sen kimsin") ile yetki (entitlement: "ne yapabilirsin") ayrı eksenlerdir. AMFI bu iki ekseni kesiştirir: geçerli imzalı ama yetkisiz bir binary, istediği ayrıcalıklı entitlement'ı <em>alamaz</em>; sandbox ve diğer politikalar da kararlarını bu onaylı yetkilere dayandırır ([[macos-sandbox]]). Böylece "imzalı olmak" otomatik olarak "her şeyi yapabilmek" anlamına gelmez.</p>
+
+<h3>8. Provisioning profile: App Store dışı yetki nasıl onurlandırılır</h3>
+<p>iOS'ta trust cache'te olmayan bir geliştirici/kurumsal uygulamanın çalışması ve <em>ayrıcalıklı</em> entitlement'larının onurlandırılması için bir <strong>provisioning profile</strong> gerekir: uygulama paketine gömülü (<code>embedded.mobileprovision</code>), Apple tarafından imzalanmış bir belge. İçinde hangi cihazların (UDID listesi veya kurumsal dağıtım), hangi App ID'nin ve hangi entitlement kümesinin yetkili olduğu yazar. AMFI, binary'nin imzasını ve istediği entitlement'ları bu profile karşı sınar; profil izin vermeyen bir yetki reddedilir.</p>
+<div class="deflist">
+<div><dt>geliştirici profili</dt><dd>Belirli cihaz UDID'lerini + bir geliştirici sertifikasını + entitlement'ları bağlar. Xcode ile kurulan uygulamaların yalnızca kayıtlı cihazlarda çalışmasının nedeni budur.</dd></div>
+<div><dt>kurumsal (enterprise) profil</dt><dd>UDID listesi olmadan geniş dağıtım sağlar; bu yüzden Apple tarafından ayrı denetlenir ve kötüye kullanımı (yan-yükleme) tarihsel bir sorundur.</dd></div>
+<div><dt>macOS farkı</dt><dd>macOS'ta provisioning profile daha dar bir rol oynar; App Store dışı dağıtımın ana kapısı <em>notarization</em>'dır ([[macos-codesign]]). Profil mantığı asıl iOS'ta merkezîdir.</dd></div>
 </div>
 
-<h3>2. MACF hook'ları: nerede devreye girer</h3>
-<p>AMFI, çekirdeğin MACF (Mandatory Access Control Framework) politika motoruna kaydolur. Kritik iki nokta vardır: (1) <code>execve</code> — bir binary çalıştırılmak istendiğinde; (2) bellek koruması değişimi — bir sayfa sonradan çalıştırılabilir (executable) yapılmak istendiğinde. İkincisi W^X'in (write XOR execute) özüdür: AMFI, imzasız bir belleğin çalıştırılmasını da engeller; böylece "önce yaz, sonra çalıştır" tarzı kod enjeksiyonu kapanır. Bu yüzden iOS'ta JIT bile ancak özel bir entitlement ile mümkündür.</p>
-
-<h3>3. Trust cache: hız ve güvenlik aynı anda</h3>
-<p>Sistemdeki her Apple binary'si için her açılışta sertifika zinciri doğrulamak hem yavaş hem gereksizdir. Çözüm trust cache'tir: Apple'ın önceden onayladığı binary'lerin <strong>cdhash</strong> (code directory hash) listesi. Bir binary çalışırken code directory'si hash'lenir; hash listede varsa imza ayrıca doğrulanmadan güvenilir kabul edilir.</p>
-<div class="manpage src-apple"><div class="ref">Platform Security · Trust caches</div><p class="orig">A trusted record of all the Mach-O binaries that are assembled into the signed system volume.</p><p>Statik trust cache, imzalı sistem birimine (signed system volume) dahil edilen tüm Mach-O binary'lerinin güvenilir bir kaydıdır — yani sistemle gelen onaylı çalıştırılabilirlerin listesi.</p></div>
-<div class="manpage src-apple"><div class="ref">Platform Security · Trust caches</div><p class="orig">Each Mach-O is represented by a code directory hash.</p><p>Her Mach-O, bir code directory hash (cdhash) ile temsil edilir. Bu hash'ler trust cache'e sıralı olarak yazılır; çalışma anında binary'nin cdhash'i bu listede hızlıca aranır.</p></div>
-<div class="manpage src-apple"><div class="ref">Platform Security · Trust caches</div><p class="orig">the executable mappings created for the binary will be granted platform privileges.</p><p>cdhash trust cache'te bulunursa, binary için oluşturulan executable mapping'lere platform ayrıcalıkları verilir — ek imza doğrulaması yapılmadan. Match yoksa karar amfid'e düşer.</p></div>
-
-<h3>4. amfid: trust cache dışındaki kod</h3>
-<p>Üçüncü taraf bir uygulama trust cache'te yoktur. Bu durumda AMFI.kext, binary'nin cdhash'ini amfid'e sorar; amfid imzayı ve sertifika zincirini doğrular (macOS'ta ayrıca notarization kontrolü), geçerliyse cdhash'i çekirdeğe onaylar. Geçersizse çekirdek process'i <code>SIGKILL</code> ile öldürür — root olsa bile. Tarihsel olarak amfid, saldırganların "imzasız kodu imzalıymış gibi göstertmeye" çalıştığı bir hedef olmuştur; bu yüzden amfid ↔ kernel arası iletişim sıkılaştırılmıştır (kavramsal).</p>
-
-<h3>5. Provisioning profile ve entitlements</h3>
-<p>iOS'ta trust cache'te olmayan geliştirici uygulamalarına izin, provisioning profile ile verilir: hangi cihazların, hangi App ID'nin, hangi entitlement'larla kodu çalıştırabileceğini Apple'ın imzaladığı bir belge. Entitlement'lar imzanın içine gömülüdür ve bir process'in neye yetkili olduğunu (örn. belirli bir sandbox istisnası) belirler; AMFI bu yetkilerin imzayla tutarlı olmasını da denetler.</p>
+<h3>9. Launch constraints: hangi süreç hangisini başlatabilir</h3>
+<p>Modern bir katman olan <strong>launch constraints</strong> (başlatma kısıtları, iOS 16 / macOS Ventura ve sonrası), AMFI'nin denetimini "bu kod geçerli mi"den "bu kod <em>bu bağlamda</em> çalışabilir mi"ye genişletir. Her sistem çalıştırılabilirine, onu kimin, nereden ve hangi süreç altında başlatabileceğini belirten imzalı kısıtlar iliştirilir. Amaç, geçerli imzalı bir sistem ikilisinin yerinden oynatılıp (örn. bir saldırganın kontrolündeki bir ebeveyn altında, beklenmedik bir yoldan) kötüye kullanılmasını engellemektir.</p>
 <div class="deflist">
-<div><dt>provisioning profile</dt><dd>Apple imzalı; hangi cihaz + App ID + entitlement kombinasyonunun çalışabileceğini belirten belge (çoğunlukla iOS).</dd></div>
-<div><dt>entitlement</dt><dd>İmzaya gömülü yetki anahtarları; process'in ayrıcalıklarını (sandbox istisnaları, donanım erişimi) tanımlar.</dd></div>
+<div><dt>self constraint</dt><dd>İkilinin kendisinin hangi koşulları (ör. doğru yol, platform binary olma) sağlaması gerektiği.</dd></div>
+<div><dt>parent constraint</dt><dd>Onu başlatan sürecin hangi koşulları sağlaması gerektiği (örn. yalnızca <code>launchd</code> başlatabilir).</dd></div>
+<div><dt>responsible constraint</dt><dd>Başlatmadan "sorumlu" sürecin kimliği; dolaylı başlatmalarda zincirin kime dayandığını bağlar.</dd></div>
 </div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Launch constraints</div><p>Apple'ın tanımına göre launch constraint'ler, bir sistem uygulamasının yalnızca amaçlanan ebeveyn ve bağlam altında başlatılabilmesini sağlar; geçerli imzalı ikililerin yetkisiz yollarla yeniden kullanımını (ör. imza geçerli ama yanlış bağlam) kapatır. Zorlama AMFI tarafından, imza ve kısıt verisi üzerinden yapılır.</p></div>
 
-<h3>6. SIP ile ilişki ve bütünlük zinciri</h3>
-<p>AMFI tek başına çalışmaz: secure boot zinciri çekirdeğin ve AMFI.kext'in kendisinin bütün olduğunu garanti eder; signed system volume sistem dosyalarının değişmediğini; SIP (System Integrity Protection) ise root'un bile AMFI/çekirdek yapılarını kurcalamasını engeller. Böylece "yalnızca güvenilir kod çalışır" güvencesi, donanım kök güveninden (hardware root of trust) çalışan process'e kadar kesintisiz bir zincir oluşturur. Bu zincirin bir halkasını kırmak, iOS güvenlik araştırmasının (jailbreak) tarihsel hedefidir — mekanizma için ofansif izleğe bakın.</p>`
+<h3>10. AMFI boot-arg'ları ve bütünlük zinciri</h3>
+<p>AMFI'nin zorlaması, hata ayıklama için birkaç <strong>boot-arg</strong> ile gevşetilebilir — ama bu <em>yalnızca güvenlik bilinçli olarak düşürülmüş</em> sistemlerde mümkündür. <code>amfi_get_out_of_my_way=1</code> (AMFI kontrollerini atla) ve <code>cs_enforcement_disable=1</code> (kod imzası zorlamasını kapat) gibi argümanlar, üretim bir iPhone'da <strong>yok sayılır</strong>: secure boot, imzalı önyükleyici ve güvenlik politikası bu boot-arg'ların okunmasına izin vermez. macOS'ta ise ancak Recovery'de <em>Permissive/Reduced Security</em> seçilip SIP gevşetildikten sonra etkili olurlar. Yani bunlar bir baypas değil, Apple'ın tanıdığı bir "geliştirici kapısı"dır ve donanım kök güvenine tabidir.</p>
+<p>AMFI tek başına da çalışmaz; katmanlı bir zincirin halkasıdır: <strong>secure boot</strong> çekirdeğin ve AMFI.kext'in kendisinin bütün olduğunu garanti eder ([[macos-secureboot]]); <strong>signed system volume</strong> sistem dosyalarının değişmediğini; <strong>SIP</strong> root'un bile AMFI/çekirdek yapılarını kurcalamasını engeller ([[macos-sip]]); AMFI de çalıştırılan <em>kodun</em> imzalı ve yetkili olmasını zorlar. Böylece güven, donanım kök güveninden (hardware root of trust) çalışan sürece kadar kesintisiz uzanır. Kod enjeksiyonunun bu modele nasıl çarptığı [[macos-injection]]'da; zincirin bir halkasını kırmayı hedefleyen araştırma ise [[offensive-jailbreak]]'te ele alınır — buradaki amaç her zaman mekanizmayı anlamaktır.</p>`
   },
   underHood: {
-    html: '<p class="prose">AMFI, çekirdeğin MACF (Mandatory Access Control Framework) politika motoruna bir politika modülü olarak kaydolur. İlgili kancalar <code>execve</code> ve bellek koruması değiştirme (bir sayfayı çalıştırılabilir yapma) yollarındadır; böylece imzasız kodun hem baştan çalıştırılması hem de sonradan belleğe enjekte edilip çalıştırılması engellenir.</p>' +
+    html: '<p class="prose">Bir <code>execve</code>/<code>posix_spawn</code>, hedef programın imzasını AMFI\'nin verdiği tek bir "evet/hayır"a kadar nasıl taşır? Aşağıda bir exec\'ten AMFI kararına kadarki zincir var. Dikkat: XNU\'nun açık kısmı yalnızca MACF giriş noktalarını ve kod imzası yapılarını içerir; <code>AMFI.kext</code> ve <code>amfid</code> kapalıdır, davranışları Levin + çalışma anından bilinir.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">execve()</span><span class="where">bsd/kern</span><p>İkiliyi belleğe eşler; çalıştırmadan önce MACF kancalarını çağırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exec.c" target="_blank" rel="noopener">exec_activate_image()</a><span class="where">bsd/kern/kern_exec.c</span><p>Mach-O etkinleştiricisi çalışır; <code>LC_CODE_SIGNATURE</code>\'dan kod imzası blob\'u (cs_blob) alınıp çekirdeğin UBC\'sine bağlanır. Çalıştırmadan önce imza politikası sorulur.</p></div></li>' +
       '<li class="boundary"><div>MACF politika kancası · çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AMFI.kext</span><span class="where">mac policy modülü</span><p>cdhash hesaplar; önce trust cache\'e bakar (hızlı yol).</p></div></li>' +
-      '<li class="boundary"><div>upcall · çekirdek → kullanıcı-alanı</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://newosxbook.com/toc3.html" target="_blank" rel="noopener">amfid</a><span class="where">kullanıcı-alanı daemon</span><p>Sertifika zincirini ve imzayı doğrular, sonucu çekirdeğe döndürür.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">karar</span><span class="where">AMFI.kext</span><p>Geçerse süreç çalışır; değilse başlatılmaz veya çalışan sayfa SIGKILL ile öldürülür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">mac_vnode_check_signature()</span><span class="where">security/mac_vfs.c</span><p>Jenerik MACF giriş noktası: kayıtlı tüm politikalara danışır. AMFI.kext\'in <code>mpo_vnode_check_signature</code> kancası burada çağrılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AMFI.kext — trust cache</span><span class="where">kapalı kext</span><p>cs_blob\'tan cdhash alınır; <code>amfi_trust_cache</code>\'te aranır. <b>Bulundu →</b> <code>CS_PLATFORM_BINARY</code> verilir, amfid çağrılmaz (hızlı yol). <b>Yok →</b> upcall.</p></div></li>' +
+      '<li class="boundary"><div>upcall · çekirdek → kullanıcı-alanı (HOST_AMFID_PORT)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://newosxbook.com/toc3.html" target="_blank" rel="noopener">amfid</a><span class="where">/usr/libexec/amfid</span><p>Sertifika zincirini Apple köküne kadar ve (macOS) notarization\'ı doğrular; cdhash\'i onaylar ya da reddeder, sonucu çekirdeğe döndürür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">yetki + kısıt geçidi</span><span class="where">AMFI.kext</span><p>Entitlement\'lar imzayla/profille tutarlı mı, launch constraint\'ler sağlanıyor mu? Kısıtlı entitlement yalnızca platform binary\'ye veya provisioning profile\'a verilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">karar + page-in zorlaması</span><span class="where">AMFI.kext · VM</span><p>Geçerse <code>CS_VALID</code> ile çalışır; her kod sayfası page-in\'de <code>cs_validate_page()</code> ile doğrulanır. Bozulursa <code>CS_KILL</code> → <code>SIGKILL</code>. Geçmezse süreç hiç başlamaz.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">SIP (System Integrity Protection) ile ilişki: SIP sistem dosyalarının ve süreçlerinin değiştirilmesini engeller; AMFI ise çalıştırılan <em>kodun</em> imzalı olmasını zorlar. İkisi birlikte, imzasız veya değiştirilmiş kodun hem diske yazılmasını hem de çalıştırılmasını kısıtlayan katmanlı bir savunma (defense in depth) oluşturur. Bu yüzden jailbreak araştırmasında AMFI sık sık incelenen bir hedeftir — ama buradaki amaç mekanizmayı anlamaktır.</p>'
+      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Bileşen</th><th>Katman</th><th>Görevi</th></tr></thead><tbody>' +
+      '<tr><td><b>AMFI.kext</b></td><td>çekirdek (MACF politikası)</td><td>cdhash → trust cache; kararı verir ve uygular (CS_KILL)</td></tr>' +
+      '<tr><td><b>amfid</b></td><td>kullanıcı-alanı daemon</td><td>Trust cache dışı imzanın sertifika/notarization doğrulaması</td></tr>' +
+      '<tr><td><b>trust cache</b></td><td>çekirdek verisi</td><td>Platform binary cdhash listesi — hızlı yol, amfid\'i atlar</td></tr>' +
+      '</tbody></table></div>' +
+      '<p class="prose" style="margin-top:14px">SIP ile ilişki: SIP sistem dosyalarının ve süreçlerinin değiştirilmesini engeller ([[macos-sip]]); AMFI ise çalıştırılan <em>kodun</em> imzalı ve yetkili olmasını zorlar. İkisi, secure boot\'un garanti ettiği bütün bir çekirdek üstünde ([[macos-secureboot]]), imzasız veya değiştirilmiş kodun hem diske yazılmasını hem de çalıştırılmasını kısıtlayan katmanlı bir savunma oluşturur. Bu yüzden jailbreak araştırmasında AMFI sık incelenen bir hedeftir ([[offensive-jailbreak]]) — ama buradaki amaç mekanizmayı anlamaktır.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Bir ikilinin imzasını incele (macOS)', p: 'codesign, cdhash ve imza bilgisini gösterir. AMFI\'nin baktığı değer tam da bu cdhash\'tir.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'codesign -dvvv /bin/ls', pre: '<span class="c">$</span> codesign -dvvv /bin/ls\nExecutable=/bin/ls\nIdentifier=com.apple.ls\n<span class="hi">CDHash=ab12...  (trust cache\'teki sistem ikilisi)</span>\nAuthority=Software Signing\nAuthority=Apple Code Signing Certification Authority' }] },
-      { h3: '2. Yetkileri (entitlements) gör (macOS)', p: 'Bir uygulamanın istediği yetkileri listele; AMFI bunları imzayla birlikte doğrular.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'codesign -d --entitlements - /Applications/Safari.app', pre: '<span class="c">$</span> codesign -d --entitlements - /Applications/Safari.app\n[Dict]\n  com.apple.security.network.client = true\n  ...' }] },
-      { h3: '3. Reddedilen çalıştırma (macOS)', p: 'İmzası bozuk bir ikiliyi çalıştırmayı dene; AMFI/Gatekeeper engeller, günlükte iz kalır.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'log show --predicate \'process == "amfid"\' --last 10m', pre: '<span class="c">$</span> ./bozuk_imza\nzsh: killed     ./bozuk_imza   <span class="c"># SIGKILL</span>\n<span class="c"># log: amfid: cdhash doğrulanamadı</span>' }] }
+      { h3: '1. cdhash ve imza bayraklarını oku (macOS)', p: 'codesign, AMFI\'nin baktığı değeri — cdhash — ve csflags\'i gösterir. Sistem ikilisinin cdhash\'i trust cache\'tedir; bu yüzden amfid hiç çağrılmaz.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'codesign -dvvv /bin/ls', pre: '<span class="c">$</span> codesign -dvvv /bin/ls\nExecutable=/bin/ls\nIdentifier=com.apple.ls\nCodeDirectory v=20400 size=... <span class="g">flags=0x0(none)</span> hashType=sha256\n<span class="hi">CDHash=ab12...9c2b</span>   <span class="c"># trust cache\'teki platform ikilisi</span>\nAuthority=Software Signing\nAuthority=Apple Code Signing Certification Authority\nAuthority=Apple Root CA' }] },
+      { h3: '2. Yetkileri (entitlements) dök (macOS)', p: 'Bir binary\'nin imzasına gömülü yetkileri listele. AMFI, kısıtlı entitlement\'ların yalnızca platform binary\'ye veya provisioning profile\'a verilmesini sağlar.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'codesign -d --entitlements :- /System/Applications/Calculator.app', pre: '<span class="c">$</span> codesign -d --entitlements :- /System/Applications/Calculator.app\n[Dict]\n  com.apple.security.app-sandbox = true\n  com.apple.security.network.client = true\n  ...' }] },
+      { h3: '3. AMFI/amfid günlüklerini izle (macOS · kök)', p: 'Unified logging, AMFI ve amfid olaylarını taşır. Bir imza reddi burada iz bırakır. Canlı akış için log stream, geçmiş için log show.',
+        shells: [
+          { label: 'terminal · canlı akış (temsilî)', copy: 'sudo log stream --predicate \'process == "amfid" OR senderImagePath CONTAINS "AMFI"\' --info', pre: '<span class="c">$</span> sudo log stream --predicate \'process == "amfid"\' --info\n<span class="c"># ... imza doğrulama olayları akar ...</span>\namfid: evaluating signature for &lt;cdhash&gt;\namfid: result = valid' },
+          { label: 'terminal · reddedilen çalıştırma (temsilî)', copy: 'log show --predicate \'process == "amfid"\' --last 10m', pre: '<span class="c">$</span> ./bozuk_imza\nzsh: killed     ./bozuk_imza        <span class="c"># SIGKILL (CS_KILL)</span>\n<span class="c"># log show çıktısından:</span>\namfid: &lt;cdhash&gt; <span class="r">could not be validated</span>' }
+        ] },
+      { h3: '4. Güvenlik durumu ve boot-arg\'lar (macOS)', p: 'AMFI boot-arg\'ları (amfi_get_out_of_my_way, cs_enforcement_disable) ancak güvenlik düşürülmüşse etkilidir; üretim yapılandırmasında yok sayılır. csrutil ve nvram mevcut durumu gösterir.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'csrutil status; nvram boot-args 2>/dev/null', pre: '<span class="c">$</span> csrutil status\nSystem Integrity Protection status: <span class="g">enabled</span>.\n<span class="c">$</span> nvram boot-args\n<span class="c"># (boş) — üretim: amfi_get_out_of_my_way yok; olsa da yok sayılırdı</span>\n<span class="c"># stok bir iPhone\'da bu argümanlar secure boot tarafından hiç okunmaz</span>' }] }
     ]
   },
   quiz: {
@@ -164,14 +249,18 @@ var MODULE = {
       { q: 'AMFI\'nin iki parçası hangileridir?', opts: ['AMFI.kext (çekirdek) ve amfid (kullanıcı-alanı)', 'launchd ve dyld', 'SIP ve Gatekeeper'], answer: 'AMFI.kext (çekirdek) ve amfid (kullanıcı-alanı)',
         ok: 'Doğru. Çekirdekteki AMFI.kext kararı verir ve MACF kancalarına takılır; amfid pahalı imza/sertifika doğrulamasını kullanıcı-alanında yapar.', no: 'İpucu: biri çekirdekte karar verir, diğeri kullanıcı-alanında imza doğrular.' },
       { q: 'İmzası doğrulanamayan bir koda çekirdek ne yapar?', opts: ['Uyarı verip çalıştırır', 'Başlatmaz / çalışan sayfayı SIGKILL ile öldürür', 'İmzayı kendi ekler'], answer: 'Başlatmaz / çalışan sayfayı SIGKILL ile öldürür',
-        ok: 'Doğru. "İmzasız kod çalışmaz" kuralını fiilen uygulayan katman budur: başlatma reddedilir, çalışırken bozulan sayfa anında öldürülür.', no: 'İpucu: AMFI bir zorlayıcı (enforcer); geçersiz imzaya izin vermez.' }
+        ok: 'Doğru. "İmzasız kod çalışmaz" kuralını fiilen uygulayan katman budur: başlatma reddedilir (CS_HARD), çalışırken bozulan sayfa CS_KILL ile anında öldürülür.', no: 'İpucu: AMFI bir zorlayıcı (enforcer); geçersiz imzaya izin vermez.' },
+      { q: 'Trust cache\'te olmayan, App Store dışı bir iOS geliştirici uygulamasının yetkileri nasıl onurlandırılır?', opts: ['Hiçbir şekilde çalışamaz', 'Apple imzalı bir provisioning profile ile', 'Kullanıcı parolasıyla'], answer: 'Apple imzalı bir provisioning profile ile',
+        ok: 'Doğru. embedded.mobileprovision, hangi cihaz + App ID + entitlement kümesinin yetkili olduğunu belgeler; AMFI binary\'nin imzasını ve istediği yetkileri bu profile karşı sınar.', no: 'İpucu: trust cache\'te olmayan geliştirici kodu için yetkiyi belgeleyen, Apple imzalı dosya nedir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 17', title: 'Sandbox', desc: 'Bir süreç hangi dosyalara, syscall\'lara ve servislere erişebilir? Seatbelt profilleri ve mac_syscall.' },
   sources: [
-    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'Bölüm 7, AMFI' },
-    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'kod imzalama zorlaması' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'MACF / mac policy' }
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — *OS Internals Cilt III', note: 'AMFI, amfid, trust cache' },
+    { href: 'https://support.apple.com/guide/security/trust-caches-sec7d38fbf97/web', text: 'Apple Platform Security — Trust caches', note: 'trust cache katmanları' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'imza zorlaması, launch constraints' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/codesign.h', text: 'xnu — bsd/sys/codesign.h', note: 'CS_* bayrakları, csops' },
+    { href: 'https://developer.apple.com/documentation/bundleresources/entitlements', text: 'Apple Developer — Entitlements', note: 'yetkiler ve provisioning' }
   ],
   pageTitle: 'AMFI ve Trust Cache'
 };

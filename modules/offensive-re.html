@@ -8,26 +8,39 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: source→sink taint şeridi (linux-vm .bitstrip'ten uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .arrow { align-self: center; font-family: var(--f-mono); font-size: 14px; color: var(--muted); padding: 0 2px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
   track: 'offensive',
   crumbs: 'ofansif › tersine mühendislik › modül 12',
   eyebrow: 'Ofansif izlek · Modül 12 · Tersine mühendislik',
-  titleHTML: 'Derlenmişi geri okumak: <code>tersine mühendislik</code>',
-  lede: 'Kaynak kodu olmayan bir ikiliyi (binary) nasıl anlarsın? Bu modülde küçük bir programı önce statik (çalıştırmadan), sonra dinamik (çalışırken) analiz edecek; makine kodundan okunur mantığa ve çalışma-anı davranışına ineceksin. Hepsi kendi derlediğin ikili üzerinde.',
-  meta: ['~20 dk', 'ön koşul: assembly temeli, C', 'bağlam: Linux ELF / x86-64'],
-  ethic: '<b>İlke.</b> Tersine mühendislik meşru bir beceridir: bug analizi, kötü amaçlı yazılım (malware) çözümlemesi, birlikte çalışabilirlik ve kendi yazılımını denetleme. Bu modüldeki tüm çalışma <b>kendi derlediğin bir ikili</b> üzerinde yapılır; başkasının yazılımını izinsiz çözmeyi savunmaz.',
+  titleHTML: 'Zafiyet avı için tersine mühendislik: <code>kaynaktan sink\'e</code>',
+  lede: 'Kaynak kodu olmayan bir ikilide (binary) güvenlik açığını nasıl bulursun? Bu modül tersine mühendisliği zafiyet araştırması (vulnerability research) açısından ele alır: bir ikiliyi önce statik (çalıştırmadan), sonra dinamik (çalışırken) analiz edip saldırı yüzeyini haritalar; güvenilmez bir girdiyi (source) tehlikeli bir işleve (sink) kadar izleyip bir bug\'ın assembly\'de nasıl göründüğünü öğrenirsin. Tüm çalışma kendi derlediğin ya da örnek ikili üzerinde — amaç bir açığı anlayıp kapatmak, silah üretmek değil.',
+  meta: ['~30 dk', 'ön koşul: assembly temeli, C, zafiyet sınıfları', 'bağlam: Linux ELF / x86-64', 'derinlik: kitap + araç belgesi + deney'],
+  ethic: '<b>İlke.</b> Tersine mühendislik meşru ve çoğu yerde yasal bir beceridir: zafiyet araştırması, bug analizi ve düzeltme, kötü amaçlı yazılım (malware) çözümlemesi, birlikte çalışabilirlik ve kendi yazılımını denetleme. Bu modüldeki tüm çalışma <b>kendi derlediğin ya da analiz etme iznin olan bir ikili</b> üzerinde, bir açığı <b>anlamak ve kapatmak</b> için yapılır. Kapsam dışı: kırma/piracy, lisans koruması atlatma, silahlandırılmış exploit üretimi ve başkasının yazılımını izinsiz hedefleyen tarifler. Burada bir bug\'ın <em>nasıl göründüğünü</em> öğrenirsin; onu <em>nasıl sömüreceğini</em> değil.',
   intuition: {
     paras: [
-      'Bir derleyici (compiler) kaynak kodu makine koduna çevirir ve bu tek yönlü bir işlem gibi görünür. Ama makine kodu da bir dildir; onu geri okuyabilirsin. Tersine mühendislik, çalıştırılabilir dosyayı insan tarafından anlaşılır hale getirme sanatıdır.',
-      'İki temel yaklaşım vardır. <strong>Statik analiz (static analysis)</strong> ikiliyi çalıştırmadan inceler: baytları assembly\'e çeviren sökücü (disassembler), onu C benzeri bir forma yükselten geri derleyici (decompiler), ve metin/sembol çıkaran araçlar. <strong>Dinamik analiz (dynamic analysis)</strong> ise programı bir hata ayıklayıcıda (debugger) çalıştırıp register\'ları ve belleği canlı izler. İkisi birbirini tamamlar.'
+      'Zafiyet araştırmacısının işi bir ikiliyi insan tarafından anlaşılır hâle getirmekle başlar: makine kodundan assembly\'e, oradan okunur mantığa ve çalışma-anı davranışına inmek. Ama amaç salt anlamak değil, <strong>hatalı bir durumu</strong> aramaktır: bir tamponun sınırını aşan bir kopya, kontrol edilmeyen bir uzunluk, işaret genişletmesiyle (sign-extension) bozulan bir boyut hesabı. Tersine mühendislik burada bir arama stratejisidir.',
+      'İki temel yaklaşım işi paylaşır. <strong>Statik analiz (static analysis)</strong> ikiliyi çalıştırmadan okur: sökücü (disassembler), C benzeri forma yükselten geri derleyici (decompiler), semboller ve string\'ler. <strong>Dinamik analiz (dynamic analysis)</strong> programı bir hata ayıklayıcıda (debugger) çalıştırıp register ve belleği canlı izler. Zafiyet avında ikisi bir döngü kurar: statikle "burada tehlikeli bir çağrı var ve girdiyle besleniyor olabilir" hipotezini kurar, dinamikle gerçek değerlerle sınarsın. Bu modül, statik ve dinamik ayrıntısının derinine inen [[reverse-static]] ve [[reverse-dynamic]] modüllerinin üstüne bir <em>zafiyet avı</em> katmanı koyar.'
     ],
     ideas: [
-      { b: 'Statik: fotoğraf', span: 'Program çalışmadan, tüm kod yolları görünür ama hangisinin gerçekte çalışacağı belirsiz. Sökme (disassembly) ve geri derleme (decompilation) buradadır.' },
-      { b: 'Dinamik: film', span: 'Program çalışırken yalnızca gidilen yol görünür, ama gerçek değerlerle. Kesme noktası (breakpoint) ile durdurup belleğe bakarsın.' },
-      { b: 'Semboller konuşur', span: 'İsimler, metinler (strings) ve semboller ilk ipuçlarıdır. Çıkarılmış (stripped) bir ikilide bunlar silinmiştir; iş zorlaşır.' }
+      { b: 'Source → sink', span: 'Zafiyet avının omurgası: güvenilmez bir girdinin (recv, read, argv) tehlikeli bir işleve (memcpy, strcpy, system) doğru akışını izlemek. Arada bir denetim eksikse orası bir bug adayıdır.' },
+      { b: 'Desen, satır değil', span: 'Bir bug assembly\'de tanınır bir biçimle görünür: eksik bir karşılaştırma, bir sign-extend, tahsisten önce yapılan bir çarpma. Tek tek komut çevirmek değil, bu desenleri tanımak iş görür.' },
+      { b: 'Statik tahmin, dinamik kanıt', span: 'Statik "ne olabilir"i, dinamik "ne oluyor"u gösterir. Bir hipotezi doğrulamak için breakpoint\'te gerçek argümanlara bakarsın.' }
     ]
   },
   lab: {
@@ -86,80 +99,160 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: 'Derinlemesine: derlenmişi geri okumanın yöntemi',
-    html: `<p class="lead">Tersine mühendislik (reverse engineering), kaynağı elinde olmayan bir ikiliyi (binary) insan tarafından anlaşılır hâle getirme disiplinidir: makine kodundan assembly'e, oradan okunur mantığa ve çalışma-anı davranışına inmek. Bu bölüm araçların kendi resmî belgelerine dayanır; tüm çalışma kendi derlediğin ya da analiz etme iznin olan bir ikili üzerinde yapılır. Amaç kırma tarifi değil, kapalı bir bileşeni denetleyebilme becerisidir.</p>
+    heading: 'Derinlemesine: bir ikilide zafiyeti nasıl ararsın?',
+    html: `<p class="lead">Lab bir lisans kontrolünü sökmeyi gösterdi; zafiyet araştırması aynı araçları farklı bir soruyla kullanır: "bu ikilide girdiyle tetiklenebilen hatalı bir durum var mı?". Bu bölüm o yöntemi — saldırı yüzeyini haritalamak, güvenilmez bir kaynaktan (source) tehlikeli bir işleve (sink) veri akışını izlemek, bir bug\'ı assembly\'de tanımak ve araç kutusunu zafiyet avına yöneltmek — kitap ve araç belgesi seviyesinde açar. Statik ve dinamik ayrıntısı için kardeş modüller [[reverse-static]] ve [[reverse-dynamic]]\'tir; buradaki katman o ikisinin <em>zafiyet avı</em> uygulamasıdır. Her şey kendi ya da örnek ikili üzerinde, bir açığı anlamak için.</p>
 
-<h3>1. İki temel mod: static vs dynamic analysis</h3>
-<p>Her tersine mühendislik oturumu iki moddan birine ya da ikisine birden dayanır. İkisi aynı ikiliye farklı pencerelerden bakar ve birbirini doğrular: statik "ne olabilir"i, dinamik "ne oluyor"u gösterir.</p>
+<h3>1. Zafiyet avında statik ile dinamiğin döngüsü</h3>
+<p>İki mod aynı ikiliye farklı pencerelerden bakar ve zafiyet avında birbirini besler. <strong>Statik analiz</strong> tüm kod yollarını çalıştırmadan gösterir (bir fotoğraf): hangi fonksiyonlar var, nereden girdi alınıyor, hangi tehlikeli API\'ler çağrılıyor. <strong>Dinamik analiz</strong> yalnızca gidilen yolu ama gerçek değerlerle gösterir (bir film): breakpoint\'te bir tamponun gerçekten ne kadar dolduğunu görürsün.</p>
 <div class="deflist">
-<div><dt>Static analysis</dt><dd>İkiliyi <strong>çalıştırmadan</strong> incelemek. Tüm kod yolları (code paths) görünür ama hangisinin gerçekte yürüyeceği belirsizdir — bir fotoğraf gibi. Disassembly, decompilation, symbol ve string çıkarımı bu moddadır. Zararlı yazılım (malware) analizinde tercih edilir: şüpheli kodu çalıştırmadan okursun.</dd></div>
-<div><dt>Dynamic analysis</dt><dd>Programı bir debugger ya da instrumentation aracıyla <strong>çalıştırırken</strong> izlemek. Yalnızca gidilen yol görünür ama register ve bellek gerçek değerlerle okunur — bir film gibi. Breakpoint, single-step, bellek inceleme ve çağrı izleme (tracing) buradadır.</dd></div>
+<div><dt>Statikle harita çıkar</dt><dd>Önce ikilinin iskeletini kur: giriş noktaları, parser\'lar, tehlikeli çağrıların (sink) çapraz referansları (xref). Amaç "nereye bakılacağını" daraltmak — kocaman bir ikiliyi komut komut okumak mümkün değildir.</dd></div>
+<div><dt>Dinamikle hipotezi sına</dt><dd>Statik bir aday verir ("şu memcpy girdiyle besleniyor olabilir"). Dinamikle o noktaya breakpoint koyup argümanları gerçek değerlerle okur, kontrollü bir girdiyle sınırın aşılıp aşılmadığını gözlersin. Statik tahmini doğrulamak ya da çürütmek buradadır.</dd></div>
 </div>
-<p>Pratikte önce statik analizle harita çıkarılır (fonksiyonlar, string'ler, ilgi çeken dallar), sonra dinamik analizle o haritadaki hipotez gerçek değerlerle sınanır.</p>
+<p>Pratikte avcı bu döngüyü onlarca kez döner: statik bir şüphe → dinamik bir deney → statiğe geri dönüp bağlamı genişletmek. Zafiyet araştırmasının günlük ritmi budur.</p>
+<div class="manpage src-book"><div class="ref">Andriesse · Practical Binary Analysis — statik + dinamik</div><p>Kitap, ikili analizinin gücünün statik ve dinamiğin <i>birlikte</i> kullanımından geldiğini vurgular: statik analiz bütün kod yollarını kapsar ama hangisinin gerçekte yürüdüğünü bilemez; dinamik analiz gerçek değerleri verir ama yalnızca çalıştırılan yolu görür. Zafiyet avında doğru yöntem, statikle adayları daraltıp dinamikle doğrulamaktır. (Türkçe özet; metin birebir aktarılmamıştır.)</p></div>
 
-<h3>2. Disassembler ve decompiler: makine kodunu yükseltmek</h3>
-<p>Statik analizin iki seviyesi vardır. Bir <strong>disassembler</strong> ham baytları işlemci komutlarına (assembly) çevirir; bir <strong>decompiler</strong> bir adım daha gider ve assembly'i C benzeri, okunur bir sözde-koda yükseltir. NSA'nın açık kaynak yaptığı Ghidra bu alanın en bilinen ücretsiz aracıdır ve tam bir SRE (software reverse engineering) çatısıdır.</p>
-<div class="manpage src-docs"><div class="ref">Ghidra · README</div><p class="orig">Ghidra is a software reverse engineering (SRE) framework developed by NSA's Research Directorate for NSA's cybersecurity mission.</p><p>Ghidra, NSA Araştırma Direktörlüğü'nün kendi siber güvenlik görevi için geliştirdiği ve sonradan açık kaynak yaptığı bir software reverse engineering çatısıdır. İçinde disassembler, decompiler, script motoru ve çapraz referans (cross-reference) görünümleri bir arada gelir; aynı ikiliye hem assembly hem C benzeri pencereden bakmanı sağlar.</p></div>
-<p>radare2/rizin ve ticari IDA Pro aynı işi farklı arayüzlerle yapar. Bir decompiler çıktısı her zaman <em>temsilîdir</em>: derleyicinin ürettiği assembly'den geri üretilmiş bir tahmindir, orijinal kaynak kod değil. Değişken adları, yorumlar ve tip bilgisi çoğu zaman kaybolmuştur; analist bunları bağlamdan yeniden kurar.</p>
-
-<h3>3. Dinamik analiz: debugger ve instrumentation</h3>
-<p>Dinamik tarafın klasik aracı debugger'dır. GNU projesinin gdb'si, bir programın içinde çalışırken ne olup bittiğini görmeni sağlar — standart man/manual tanımı bu amacı tek cümlede özetler.</p>
-<div class="manpage src-docs"><div class="ref">GNU gdb · manual</div><p class="orig">GDB, the GNU Project debugger, allows you to see what is going on 'inside' another program while it executes -- or what another program was doing at the moment it crashed.</p><p>gdb, başka bir programın yürürken "içinde" ne olduğunu — ya da çöktüğü (crash) anda ne yapmakta olduğunu — görmeni sağlar. Pratikte bu, bir fonksiyona breakpoint koyup programı orada durdurmak, argümanları ve register'ları (ör. <code>$rdi</code>) gerçek değerleriyle okumak demektir. Lab'daki <code>check_license</code> örneğinde statik tahmini canlı gözlemle doğrulamak tam olarak budur.</p></div>
-<p>Debugger'ın ötesinde, çalışan bir sürece kod enjekte ederek davranışını izleyen <strong>dynamic instrumentation</strong> araçları vardır. Frida bu alanın en yaygınıdır ve kendini doğrudan geliştiriciler ile tersine mühendisler için tanımlar.</p>
-<div class="manpage src-docs"><div class="ref">Frida · tagline</div><p class="orig">Dynamic instrumentation toolkit for developers, reverse-engineers, and security researchers.</p><p>Frida, geliştiriciler, reverse-engineer'lar ve güvenlik araştırmacıları için bir dynamic instrumentation araç takımıdır. Çalışan bir uygulamaya küçük script'ler enjekte edip fonksiyon çağrılarını yakalamanı (hook), argümanları ve dönüş değerlerini okumanı/değiştirmeni sağlar. Kaynak kod gerektirmez; bu yüzden kapalı kaynak bir uygulamanın gerçek çalışma-anı davranışını gözlemlemekte güçlüdür.</p></div>
-
-<h3>4. Bir bug'ı ikilide bulmak: semboller, string'ler, patch diffing</h3>
-<p>Analist bir ikiliye körlemesine dalmaz; en ucuz ipuçlarından başlar. <code>strings</code> gömülü metinleri (anahtar, URL, hata mesajı) saniyeler içinde döker; <code>nm</code>/<code>readelf</code> sembol tablosundan fonksiyon haritasını çıkarır. ELF ve Mach-O modüllerinde gördüğün dosya yapısı tam da bu araçların okuduğu haritadır.</p>
+<h3>2. Zafiyet avcısının araç kutusu</h3>
+<p>Analiz tek araçla değil, bir kutuyla yapılır; hepsi aynı ikiliye farklı açıdan bakar. Zafiyet avında en çok iş gören dört aile:</p>
 <div class="deflist">
-<div><dt>Symbol &amp; string keşfi</dt><dd>İsimler ve metinler ilk yön levhasıdır: <code>check_license</code> gibi bir sembol mantığın nerede olduğunu doğrudan söyler. <strong>Stripped</strong> (çıkarılmış) bir ikilide semboller silinmiştir; iş desen ve çapraz referansa kalır.</dd></div>
-<div><dt>Patch diffing</dt><dd>Bir yama (patch) yayımlandığında, yama öncesi ve sonrası ikilileri karşılaştırmak düzeltilen fonksiyonu — dolayısıyla kapatılan açığın yerini — ortaya çıkarır. Savunmada hızlı değerlendirme için; saldırıda "n-day" tespiti için kullanılan iki ucu keskin bir tekniktir.</dd></div>
+<div><dt>Ghidra (ücretsiz, NSA)</dt><dd>Tam bir SRE (software reverse engineering) çatısı: disassembler, decompiler, script motoru ve çapraz referans görünümleri bir arada. Bir fonksiyonun sözde-C\'sini bir bakışta okumak ve tehlikeli bir çağrının tüm xref\'lerini listelemek için açık ara en erişilebilir seçenek.</dd></div>
+<div><dt>IDA Pro (ticari standart)</dt><dd>Uzun yıllar sektör standardı; Hex-Rays decompiler\'ı, güçlü grafik görünümü ve FLIRT imza tanıması ile bilinir. IDA Free sürümü eğitim için yeterlidir.</dd></div>
+<div><dt>Binary Ninja (ticari, modern)</dt><dd>Çok katmanlı ara temsili (BNIL/LLIL/MLIL/HLIL) ve güçlü API\'siyle, otomasyon ve kendi analiz geçişlerini yazmak için tercih edilir.</dd></div>
+<div><dt>radare2 / rizin (açık kaynak)</dt><dd>Komut satırı odaklı, betiklenebilir çatı. Kali gibi dağıtımlarda gelir; <code>r2 -A</code> otomatik analiz yapar, <code>pdf</code> fonksiyon söker, <code>axt</code> xref verir. Deney bölümünde bunu kullanacağız.</dd></div>
+</div>
+<p>İki disassembly stratejisi arasındaki fark zafiyet avında önemlidir: <strong>linear sweep</strong> (objdump) baştan sona sırayla çözer ve gömülü veride kayabilir; <strong>recursive descent</strong> (IDA/Ghidra) kontrol akışını izleyip yalnızca ulaşılan kodu çözer, bu yüzden daha doğrudur ama dolaylı dalları (jump table, vtable) kaçırabilir. Decompiler bir adım öteye gidip assembly\'i C benzeri sözde-koda yükseltir — ama çıktı her zaman <em>temsilîdir</em>, orijinal kaynak değil; değişken adları uydurmadır (<code>v1</code>, <code>a2</code>). Bu ayrımların tam anlatımı: [[reverse-static]].</p>
+<div class="manpage src-book"><div class="ref">Eagle · The IDA Pro Book — xref ile gezinme</div><p>Kitap, büyük bir ikilide verimli çalışmanın anahtarının çapraz referansları (cross-references) kullanmak olduğunu öğretir: bir fonksiyona, bir string\'e ya da bir global değişkene <i>nereden</i> atıf yapıldığını görmek, kodu baştan sona okumadan ilgili yerlere atlamayı sağlar. Zafiyet avcısı tehlikeli bir API\'nin tüm çağrı yerlerini xref ile listeleyip incelemeye oradan başlar. (Türkçe özet.)</p></div>
+
+<h3>3. İkilideki saldırı yüzeyi: girdi nereden giriyor?</h3>
+<p>Bir zafiyetin önkoşulu, saldırganın <em>etkileyebildiği</em> veridir. Bu yüzden avın ilk adımı <strong>saldırı yüzeyini (attack surface)</strong> haritalamaktır: programın dış dünyadan veri aldığı tüm noktalar. İkilide bunları girdi-işleme kodunu ve onu besleyen çağrıları bularak tespit edersin:</p>
+<div class="deflist">
+<div><dt>Girdi kaynakları (source)</dt><dd>Komut satırı argümanları (<code>argv</code>), ortam değişkenleri (<code>getenv</code>), dosya okuma (<code>read</code>, <code>fread</code>, <code>mmap</code>), ağ (<code>recv</code>, <code>recvfrom</code>), IPC ve soketler. Bunların import tablosunda görünmesi "bu program dışarıdan veri alıyor" demektir.</dd></div>
+<div><dt>Parser\'lar</dt><dd>Dosya formatı, protokol, seri hale getirme (deserialization) ayrıştırıcıları saldırı yüzeyinin kalbidir: ham, güvenilmez baytı yapıya çevirirler ve uzunluk/tip alanlarını okurlar — bir uzunluk alanının kör güvenle kullanılması klasik bir bug kaynağıdır.</dd></div>
+<div><dt>Giriş noktaları (entry points)</dt><dd>Bir kütüphanede dışa aktarılan (export) fonksiyonlar, bir sürücüde <code>ioctl</code> işleyicileri, bir servis için IPC/RPC uçları. Saldırganın doğrudan ulaşabildiği yüzey budur.</dd></div>
+</div>
+<p>Pratik yöntem: <code>nm -D</code> / <code>readelf -s</code> ile import tablosunu çıkar, girdi alan çağrıları işaretle, sonra her birinden ileriye doğru veri akışını izle. "Bu <code>recv</code>\'in döndürdüğü tampon nereye gidiyor?" sorusu seni bir sonraki adıma — sink\'e — götürür. Hangi bug sınıfının peşinde olduğun bu haritayı yönlendirir: [[offensive-bugclasses]].</p>
+
+<h3>4. Source → sink: veri akışını izlemek</h3>
+<p>Zafiyet avının omurgası <strong>veri akışı (data-flow) analizidir</strong>: saldırganın kontrol ettiği bir değerin (<strong>source</strong>) güvenli olmayan bir işleme (<strong>sink</strong>) ulaşıp ulaşmadığını, yolda yeterince denetlenip denetlenmediğini izlemek. Girdi "kirli" (tainted) sayılır; bir sink\'e yeterli kontrol olmadan ulaşırsa orası bir bug adayıdır. Tipik kaynaklar ve en sık tehlikeli sink\'ler:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">source</span><span class="nm">argv / getenv</span></div>
+  <div class="bitcell k"><span class="r">source</span><span class="nm">read / fread</span></div>
+  <div class="bitcell k"><span class="r">source</span><span class="nm">recv / recvfrom</span></div>
+  <span class="arrow">→</span>
+  <div class="bitcell wide"><span class="r">akış (taint)</span><span class="nm">parser · uzunluk alanı · boyut hesabı</span></div>
+  <span class="arrow">→</span>
+  <div class="bitcell sec"><span class="r">sink</span><span class="nm">memcpy</span></div>
+  <div class="bitcell sec"><span class="r">sink</span><span class="nm">strcpy / sprintf</span></div>
+  <div class="bitcell sec"><span class="r">sink</span><span class="nm">alloca</span></div>
+  <div class="bitcell sec"><span class="r">sink</span><span class="nm">system / exec</span></div>
+  <span class="legend">Mavi: saldırganın kontrol ettiği kaynaklar. Kırmızı: tehlikeli sink\'ler. Arada denetim (bounds check, doğrulama) eksikse akış bir zafiyettir. memcpy/strcpy/sprintf/alloca → bellek güvenliği; system/exec → komut enjeksiyonu.</span>
+</div>
+<div class="deflist">
+<div><dt>Bellek-yazan sink\'ler</dt><dd><code>memcpy</code>, <code>strcpy</code>, <code>strcat</code>, <code>sprintf</code>, <code>gets</code>, <code>alloca</code>: uzunluğu kontrol edilmeyen bir kopya sabit tampon taşmasına (buffer overflow) yol açar. <code>alloca</code> ayrıca saldırgan-kontrollü boyutla stack\'i kaydırır. Avcı bu çağrıların <em>uzunluk/boyut argümanının</em> nereden geldiğine bakar.</dd></div>
+<div><dt>Komut/biçim sink\'leri</dt><dd><code>system</code>, <code>popen</code>, <code>execve</code> (komut enjeksiyonu); <code>printf</code> ailesine kullanıcı girdisinin doğrudan biçim dizesi (format string) olarak verilmesi. Bunlar bellek bozmadan da ciddi sonuç doğurur.</dd></div>
+<div><dt>Boyut/indeks hesapları</dt><dd>Sink\'in kendisi kadar, ona verilen boyutu <em>hesaplayan</em> aritmetik de kritiktir: <code>len + header</code> tamsayı taşmasına (integer overflow), işaretli/işaretsiz karışması küçük bir tahsise, sonra büyük bir kopyaya dönüşebilir. Bug çoğu zaman sink\'te değil, ondan bir-iki satır önceki hesaptadır.</dd></div>
+</div>
+<p>Statik araçlar bu izi yarı-otomatik çıkarabilir (Ghidra/Binary Ninja\'da bir değerin tanımına/kullanımına gitmek), ama ağır yük analistindir: decompiler sözde-kodunda değeri geriye doğru takip edip "bu kullanıcıdan mı geliyor, yolda doğrulandı mı?" sorusunu yanıtlarsın. Bulunan bug sınıfının ne olduğu — taşma, UAF, tip karışıklığı — ayrı bir modülün konusudur: [[offensive-bugclasses]].</p>
+
+<h3>5. Bir bug assembly\'de nasıl görünür?</h3>
+<p>Zafiyet, kaynak kod olmadan da tanınabilir bir <strong>desen</strong> bırakır. Komut komut çevirmek yerine bu eş-biçimleri aramak, avı hızlandırır. Birkaç klasik:</p>
+<div class="deflist">
+<div><dt>Eksik bounds check</dt><dd>Güvenli kodda bir kopyadan önce bir <code>cmp</code> + koşullu atlama (uzunluğu tampon boyutuyla karşılaştırma) beklersin. O <code>cmp</code> yoksa ve girdi uzunluğu doğrudan <code>memcpy</code>\'nin boyutuna gidiyorsa, orada denetim atlanmış demektir. "Olması gereken karşılaştırmanın yokluğu" en güçlü ipuçlarından biridir.</dd></div>
+<div><dt>Sign-extension tuzağı</dt><dd>İşaretli bir 32-bit değer (<code>movsxd</code> ile 64-bit\'e genişletilir) negatifse, işaretsiz bir boyut bağlamında devasa bir sayıya döner. Disassembly\'de <code>movsx</code>/<code>movsxd</code> gördüğünde "bu değer boyut/indeks olarak mı kullanılıyor?" diye sorman gerekir — işaretli karşılaştırma (<code>jl</code>/<code>jg</code>) ile işaretsiz (<code>jb</code>/<code>ja</code>) arasındaki fark burada bug\'a döner.</dd></div>
+<div><dt>Tahsisten önce boyut hesabı</dt><dd>Klasik taşma: <code>malloc(n * boyut)</code> ya da <code>malloc(len + k)</code> çarpımı/toplaması taşarsa küçük bir tampon ayrılır, sonra o tampona büyük bir kopya yapılır. Assembly\'de <code>imul</code>/<code>add</code> ardından <code>call malloc@plt</code> ve daha sonra aynı <em>kontrol edilmemiş</em> uzunlukla bir <code>memcpy</code> görürsen, aradaki taşma kontrolünün olup olmadığına bakarsın.</dd></div>
+<div><dt>Off-by-one ve döngü sınırı</dt><dd>Bir kopyalama döngüsünde sınır karşılaştırması <code>jle</code> yerine <code>jl</code> (ya da tersi) ise bir bayt fazla yazılır — stack\'te komşu bir değişkeni ya da kaydedilmiş bir işaretçiyi bozabilir. Döngünün geri-kenarındaki (back-edge) koşulu okumak gerekir.</dd></div>
+</div>
+<p>Bu desenleri okumak, register/flag/çağrı sözleşmesi bilgisini gerektirir: bir <code>cmp</code>\'nin arkada hangi flag\'i bıraktığı, <code>movsxd</code>\'nin ne yaptığı, bir argümanın hangi register\'da geldiği. O temelin tamamı [[reverse-asm]]\'dedir; burada o bilgiyi "bug nasıl görünür?" sorusuna yönelttik.</p>
+
+<h3>6. Sembol kurtarma: stripped ikilide yapıyı geri kazanmak</h3>
+<p>Gerçek hedefler neredeyse her zaman <strong>stripped</strong>\'tir: <code>strip</code> komutu yerel sembol adlarını siler, geriye yalnızca dinamik bağlama için zorunlu olan import/export (<code>.dynsym</code>) kalır. Fonksiyon adları gidince araç onları <code>sub_4011a0</code> gibi adreslerle adlandırır. Yapıyı yine de birkaç yoldan kurtarırsın:</p>
+<div class="deflist">
+<div><dt>Kütüphane imzaları (FLIRT / Function ID)</dt><dd>IDA\'nın <strong>FLIRT</strong>\'ü ve Ghidra\'nın <strong>Function ID</strong>\'si, statik bağlanmış kütüphane fonksiyonlarını (ör. <code>strlen</code>, <code>memcpy</code>) bayt örüntüsünden tanıyıp isimlendirir. Böylece "bu adsız fonksiyon aslında <code>strcpy</code>" bilgisini geri kazanır, sink analizini sürdürebilirsin.</dd></div>
+<div><dt>Tip ve struct kurtarma</dt><dd>Decompiler yalnızca ofsetleri görür (<code>[rax+8]</code>, <code>[rax+16]</code>); bunlardan bir yapının alanlarını tahmin etmek zorundadır. Bir struct\'ı doğru tanımlamak, bir uzunluk alanının nerede durduğunu ve dolayısıyla bir taşmanın neyi bozacağını anlamayı sağlar — zafiyet avında struct kurtarma lüks değil zorunluluktur.</dd></div>
+<div><dt>Hata ayıklama bilgisi (debug info)</dt><dd>Eğer varsa <strong>DWARF</strong> sembolleri (ya da ayrı bir <code>.debug</code> dosyası, PDB) işi çok kolaylaştırır: tipler, değişken adları ve satır bilgisi geri gelir. Üretim ikilileri bunları çoğu zaman taşımaz; açık kaynak projelerin "debug" paketleri ya da sızmış semboller analizde altın değerindedir.</dd></div>
+<div><dt>Üst-düzey metadata</dt><dd>Objective-C/Swift ikililerinde çalışma-anı için gömülü sınıf/metot metadata\'sı, strip edilse bile metot adlarını geri verir — Apple platformunda sembol kurtarmanın güçlü bir yoludur: [[macos-objc-re]]. C++ ikililerinde ise RTTI ve vtable yapıları benzer ipuçları taşır.</dd></div>
 </div>
 
-<h3>5. Anti-RE ve etik çerçeve</h3>
-<p>Yazılımlar tersine mühendisliği zorlaştırmak için <strong>obfuscation</strong> (kodu okunmaz kılma), <strong>anti-debug</strong> (debugger varlığını tespit edip davranış değiştirme), string şifreleme ve sanallaştırma gibi teknikler kullanır. Bunlar maliyeti artırır ama mutlak koruma sağlamaz: yeterli zamanla statik ve dinamik analiz birbirini tamamlayarak obfuscation'ı çözer, anti-debug kontrolleri ise çalışma-anında atlatılabilir. Güvenlik mühendisliğinin değişmez ilkesidir — gizlilikle güvenlik (security through obscurity) tek başına savunma değildir.</p>
-<p>Tersine mühendislik meşru ve çoğu yerde yasal bir beceridir: birlikte çalışabilirlik (interoperability), malware analizi, bug avı ve kendi yazılımını denetleme. Yine de yasal sınır ülkeye ve lisansa göre değişir. İlke nettir: analizini yalnızca <strong>kendi ikililerinde ya da açık izinli (yetkili) hedeflerde</strong> uygula; başkasının yazılımını izinsiz çözmek ya da koruma kırmak bu modülün kapsamı dışındadır.</p>`
+<h3>7. Dinamik analizi zafiyet avına yöneltmek</h3>
+<p>Statik bir aday verdiğinde, dinamik analiz onu gerçek değerlerle sınar. Zafiyet avında debugger\'ın klasik kullanımı: şüpheli sink\'e breakpoint koy, kontrollü bir girdiyle çalıştır, argümanları (kaynak işaretçisi, boyut) oku ve sınırın aşılıp aşılmadığını gözle.</p>
+<div class="deflist">
+<div><dt>Debugger (gdb / lldb / WinDbg)</dt><dd>Breakpoint, register/bellek inceleme, adım adım yürütme. Bir <code>memcpy</code>\'de dur, <code>$rdi</code> (hedef), <code>$rsi</code> (kaynak), <code>$rdx</code> (uzunluk) oku; uzunluk tampon boyutundan büyükse hipotez doğrulanır. Linux\'ta gdb, Apple\'da lldb, Windows\'ta WinDbg aynı rolü oynar.</dd></div>
+<div><dt>İzleyiciler (ltrace / strace)</dt><dd>Tek tek adımlamadan davranışı gözlemlemek: <code>ltrace</code> kütüphane çağrılarını (<code>strcpy("...", "...")</code>), <code>strace</code> sistem çağrılarını gösterir. Bir programın hangi dosyaya/sokete dokunduğunu ve hangi tehlikeli fonksiyonu hangi argümanla çağırdığını saniyeler içinde verir.</dd></div>
+<div><dt>Dinamik ikili enstrümantasyon (DBI)</dt><dd><strong>DynamoRIO</strong>, <strong>Intel Pin</strong> ve <strong>Frida</strong>: hedefin koduna analiz kodu dokuyup süreç içinde çalıştırır. Durak maliyeti olmadan milyonlarca olayı toplayabilir — her komutu/bloğu saymak (kapsam ölçümü), bir fonksiyonu kancalayıp argümanlarını kaydetmek, taint izlemek için kullanılır. Silahlandırılmış kullanımı ve uygulamanın bunu nasıl tespit ettiği ayrı bir modülde: [[offensive-instrumentation]].</dd></div>
+</div>
+<p>Debugger "durdur-bak-devam et" ritmindeyken DBI "akışı durdurmadan araya gir" mantığındadır; zafiyet avında ikisi de işe yarar. Debugger\'ın perde arkası (ptrace, INT3, single-step) [[reverse-dynamic]] modülündedir.</p>
+<div class="manpage src-docs"><div class="ref">Frida · tagline</div><p class="orig">Dynamic instrumentation toolkit for developers, reverse-engineers, and security researchers.</p><p>Frida, geliştiriciler, reverse-engineer\'lar ve güvenlik araştırmacıları için bir dynamic instrumentation araç takımıdır. Çalışan bir uygulamaya küçük script\'ler enjekte edip fonksiyon çağrılarını yakalamanı (hook), argümanları ve dönüş değerlerini okumanı/değiştirmeni sağlar. Kaynak kod gerektirmez; bu yüzden kapalı kaynak bir bileşenin gerçek çalışma-anı davranışını ve bir sink\'e giren değerleri gözlemlemekte güçlüdür.</p></div>
+
+<h3>8. Sembolik ve concolic execution: yola matematikle akıl yürütmek</h3>
+<p>Elle veri akışı izlemek pahalıdır; bazı yollar yalnızca çok özel girdilerle tetiklenir. <strong>Sembolik yürütme (symbolic execution)</strong> girdileri somut değerler yerine <em>sembolik değişkenler</em> olarak ele alır ve programı çalıştırırken her dalda bir <strong>yol koşulu (path constraint)</strong> biriktirir. Sonra bir <strong>SMT çözücü</strong> (ör. Z3), "şu hatalı duruma (buggy state) ulaştıran girdi var mı?" sorusunu çözer — varsa somut girdiyi üretir. <strong>Concolic</strong> (concrete + symbolic) yürütme, ölçeklenebilmek için somut bir çalıştırmayı sembolik akıl yürütmeyle birleştirir.</p>
+<div class="deflist">
+<div><dt>angr (açık kaynak)</dt><dd>Python tabanlı ikili analiz çatısı; sembolik yürütme, CFG kurtarma ve veri akışı analizini bir arada sunar. Bir zafiyet araştırmacısı angr ile "şu tehlikeli bloğa ulaşan girdi" ya da "şu karşılaştırmayı geçiren değer" sorularını otomatikleştirir.</dd></div>
+<div><dt>KLEE (kaynak/LLVM üzerinde)</dt><dd>LLVM bitcode üzerinde çalışan sembolik yürütme motoru; yüksek kod kapsamıyla otomatik test girdileri üretmesiyle bilinir. Kaynağı olan ya da LLVM\'e kaldırılabilen hedeflerde güçlüdür.</dd></div>
+</div>
+<p>Sınır: <strong>yol patlaması (path explosion)</strong>. Dallar üstel çoğaldığı için sembolik yürütme büyük programda tek başına tıkanır; bu yüzden pratikte hedefli (belirli bir fonksiyona ya da duruma yönelik) ve fuzzing ile birlikte kullanılır. Kavramsal değeri büyüktür ama sihir değildir — araç, "bu yola giden girdi matematiksel olarak var mı?" sorusunu çözer, zafiyeti sizin yerinize yorumlamaz.</p>
+
+<h3>9. Diffing: bir yamanın neyi düzelttiğini bulmak (savunma bakışı)</h3>
+<p>Bir güvenlik yaması yayımlandığında, yama öncesi ve sonrası ikilileri karşılaştırmak düzeltilen fonksiyonu — dolayısıyla kapatılan açığın yerini — ortaya çıkarır. Buna <strong>patch diffing</strong> (ya da <strong>bindiff</strong>) denir: iki ikilinin fonksiyonlarını eşler, değişen temel blokları ve eklenen kontrolleri gösterir. Yeni bir <code>cmp</code>/bounds check eklenmişse, orası kapatılan bug\'ın tam yeridir.</p>
+<p>Bu iki ucu keskin bir tekniktir. <strong>Savunma tarafında</strong> önemi nettir: bir yama çıktığı anda açığın konumu diffing ile <em>herkese</em> görünür hâle gelir; henüz güncellemeyenler için bu bir "1-day/n-day" penceresidir. Dersin tersi: <strong>hızlı yama uygulamak</strong> hayatidir, çünkü yamanın kendisi açığı ifşa eder. Bu yüzden savunma, yama yayın hızını ve dağıtımını bir yarış olarak ele alır; gerçek olayların nasıl işlediği [[offensive-cases]] modülünde. (Bu modül diffing\'i bir <em>anlama ve hızlı yama</em> aracı olarak öğretir; bir hedefi kırma tarifi olarak değil.)</p>
+
+<h3>10. Kapsam, korpus ve anti-RE: avın sınırları</h3>
+<p>Elle RE her yolu taramaz; <strong>fuzzing</strong> ile ölçeklenir. Tersine mühendislik burada iki şekilde besler: (1) <strong>korpus (corpus)</strong> çıkarmak — ikilideki gömülü örnek girdiler, sihirli baytlar ve format bilgisi, fuzzer\'a iyi tohumlar verir; (2) <strong>kapsam (coverage)</strong> rehberliği — DBI ya da derleyici enstrümantasyonuyla hangi blokların çalıştığını ölçüp fuzzer\'ı yeni yollara yönlendirmek. RE ile anlaşılan parser yapısı, fuzzer\'ın "geçerli ama bozuk" girdiler üretmesini sağlar. Fuzzing\'in kendisi ayrı bir modüldür: [[offensive-fuzzing]].</p>
+<p>Öte yandan yazılımlar analizi zorlaştırır: <strong>obfuscation</strong> (kodu okunmaz kılma), <strong>packing</strong> (gerçek kodu çalışma-anına kadar şifreli/sıkıştırılmış tutma), string şifreleme, anti-debug ve sanallaştırma. Bir packer, statik görüntünün artık gerçek kod olmadığı anlamına gelir — çözmek için çalışma-anında bellekten açılmış (unpacked) hâli yakalamak gerekir: [[malware-unpacking]]. Bunlar maliyeti artırır ama <strong>mutlak koruma sağlamaz</strong>: yeterli zamanla statik ve dinamik analiz birbirini tamamlayarak obfuscation\'ı çözer, anti-debug çalışma-anında atlatılabilir. Güvenlik mühendisliğinin değişmez ilkesi — gizlilikle güvenlik (security through obscurity) tek başına savunma değildir. İlke de nettir: analizini yalnızca <strong>kendi ya da izinli ikililerde</strong>, bir açığı anlamak için uygula.</p>`
   },
   underHood: {
-    heading: 'Araç kutusu: hangi araç ne verir?',
-    html: '<p class="prose">Tersine mühendislik tek bir araçla değil, bir araç kutusuyla yapılır. Hepsi aynı ikiliye farklı pencerelerden bakar; usta analist bunları birbirini doğrulamak için birlikte kullanır.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Araç</th><th>Statik / Dinamik</th><th>Ne verir</th></tr></thead><tbody>' +
-      '<tr><td><code>file</code></td><td>Statik</td><td>Dosya türü, mimari, stripped/PIE bilgisi</td></tr>' +
-      '<tr><td><code>strings</code></td><td>Statik</td><td>Gömülü metinler — ilk ve en ucuz ipuçları</td></tr>' +
-      '<tr><td><code>nm</code> / <code>readelf</code></td><td>Statik</td><td>Semboller, bölümler (sections), ELF yapısı</td></tr>' +
-      '<tr><td><code>objdump -d</code></td><td>Statik</td><td>Sökme (disassembly): makine kodu → assembly</td></tr>' +
-      '<tr><td>Ghidra / IDA / radare2</td><td>Statik</td><td>Geri derleme (decompilation): → C benzeri; grafik, çapraz referans</td></tr>' +
-      '<tr><td><code>gdb</code> / lldb</td><td>Dinamik</td><td>Breakpoint, register/bellek inceleme, adım adım yürütme</td></tr>' +
-      '<tr><td><code>ltrace</code> / <code>strace</code></td><td>Dinamik</td><td>Kütüphane ve sistem çağrısı izleme</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">ELF ve Mach-O modüllerinde gördüğün dosya yapısı, bu araçların okuduğu haritadır: semboller sembol tablosundan, metinler veri bölümlerinden, kod <code>.text</code>/<code>__TEXT</code>\'ten gelir. Çıkarılmış (stripped) bir ikilide semboller silinmiştir; o zaman analist desenlerden ve çapraz referanslardan ilerler.</p>'
+    heading: 'Kaputun altında: bir zafiyet-avı iş akışı (triage → sink → source)',
+    html: '<p class="prose">Zafiyet avcısı kocaman bir ikiliyi baştan sona okumaz; bir hattı izler. Bir ikiliyi eline aldığından "işte besleme-noktası, işte denetimsiz kopya" diyene kadarki tipik zincir — tersine mühendisliğin zafiyet araştırmasına uygulanmış hâli:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">1 · Triyaj (triage)</span><span class="where">file · strings · nm -D · readelf</span><p>İkiliyi tanı: mimari, PIE/NX/canary korumaları, stripped mı? Import tablosundan tehlikeli sink\'leri (<code>strcpy</code>, <code>memcpy</code>, <code>system</code>) ve girdi kaynaklarını (<code>recv</code>, <code>read</code>) işaretle. Nereye bakılacağını daraltan en ucuz adım.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">2 · Sök ve haritala</span><span class="where">objdump / Ghidra / r2 -A</span><p>Fonksiyonları, CFG\'yi ve çağrı grafiğini çıkar. Recursive descent ile kontrol akışını izle; stripped ise FLIRT/Function ID ve prolog taramasıyla fonksiyon sınırlarını kurtar. Artık bir "harita" var.</p></div></li>' +
+      '<li class="boundary"><div>harita hazır · şimdi tehlikeli noktaya in</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">3 · Sink\'i bul (xref)</span><span class="where">axt / xrefs-to</span><p>Tehlikeli bir çağrının (ör. <code>memcpy@plt</code>) tüm çapraz referanslarını listele. Her çağrı yeri bir aday: "buraya verilen boyut nereden geliyor?" sorusu avın merkezidir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">4 · Kaynağa geri izle (data-flow)</span><span class="where">decompiler + elle taint</span><p>Sink\'in uzunluk/kaynak argümanını geriye doğru takip et: bir sabit mi, yoksa <code>recv</code>/<code>read</code>\'ten gelen kullanıcı verisi mi? Yolda bir bounds check var mı? Source\'a ulaşıp denetim bulamazsan bir bug adayın var.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">5 · Dinamikle doğrula</span><span class="where">gdb breakpoint · ltrace · DBI</span><p>Sink\'e breakpoint koy, kontrollü bir girdiyle çalıştır, argümanları (<code>$rsi</code> kaynak, <code>$rdx</code> uzunluk) gerçek değerlerle oku. Hipotez tutuyorsa açığı anlamış olursun; bundan sonrası düzeltme (patch) ve raporlamadır.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Dikkat: zincir <strong>source ↔ sink</strong> ekseninde döner. Triyaj hem kaynakları hem sink\'leri bulur; harita onları bağlar; xref sink\'ten, data-flow source\'a doğru gider; dinamik adım ikisi arasındaki yolun gerçekten saldırgan-kontrollü olduğunu kanıtlar. Bulunan hatanın hangi sınıfa girdiği ([[offensive-bugclasses]]) ve nasıl bir ilkele dönüştüğü ayrı modüllerin işidir — bu modül <em>bulma ve anlama</em> katmanında durur.</p>'
   },
   tryIt: {
+    heading: 'Kendin dene',
     items: [
-      { h3: '1. Kendi hedefini derle ve sök (disassemble)', p: 'Kaynağı olan bir programı derleyip sanki kaynağı yokmuş gibi analiz et. check_license fonksiyonunu objdump ile sök.',
-        shells: [{ label: 'terminal', copy: 'gcc -g -O0 -o re_demo re_demo.c && objdump -d re_demo | grep -A15 "<check_license>:"', pre: '<span class="c">$</span> gcc -g -O0 -o re_demo re_demo.c\n<span class="c">$</span> objdump -d re_demo | grep -A15 "&lt;check_license&gt;:"\n<span class="y">0000000000001169 &lt;check_license&gt;:</span>\n  116d:  push   %rbp\n  ...\n  118a:  call   1070 &lt;strcmp@plt&gt;\n  1191:  sete   %al             <span class="c"># eşitse 1</span>' }] },
-      { h3: '2. strings + nm ile keşif', p: 'Çalıştırmadan, yalnızca metin ve sembollere bakarak programın ne yaptığını tahmin et. Çoğu zaman bir anahtar ya da ipucu doğrudan görünür.',
-        shells: [{ label: 'terminal', copy: 'strings re_demo | grep -iE "atlas|anahtar"; nm re_demo | grep " T "', pre: '<span class="c">$</span> strings re_demo | grep -iE "atlas|anahtar"\n<span class="hi">ATLAS-2026</span>\nkullanim: ./re_demo &lt;anahtar&gt;\n<span class="c">$</span> nm re_demo | grep " T "\n0000000000001169 T <span class="g">check_license</span>\n0000000000001199 T main' }] },
-      { h3: '3. gdb ile canlı izle', p: 'Fonksiyona breakpoint koy, çalıştır, argümanı gerçek değeriyle gör. Statik tahmini dinamik gözlemle doğrula.',
-        shells: [{ label: 'terminal', copy: 'gdb -q -ex "break check_license" -ex "run ATLAS-2026" -ex "info args" ./re_demo', pre: '<span class="c">$</span> gdb -q ./re_demo\n<span class="c">(gdb)</span> break check_license\n<span class="c">(gdb)</span> run ATLAS-2026\n<span class="g">Breakpoint 1, check_license (key=0x7fff…a9b8 "ATLAS-2026")</span>\n<span class="c">(gdb)</span> x/s $rdi\n0x7fff…a9b8:  "ATLAS-2026"' }] }
+      { h3: '1. Örnek hedefi derle ve triyaj yap', p: 'Sabit tamponlu, denetimsiz bir kopya içeren küçük bir program yaz (yalnızca analiz için). Önce triyaj: import tablosunda tehlikeli sink görünüyor mu? Linux\'ta doğrulanabilir.',
+        shells: [
+          { label: 'vuln.c', copy: '#include <stdio.h>\n#include <string.h>\nvoid kopya(char *in){ char buf[16]; strcpy(buf, in); puts(buf); }\nint main(int argc, char **argv){ if(argc>1) kopya(argv[1]); return 0; }', pre: '<span class="c">// vuln.c — yalnızca analiz için; sabit tampon, denetimsiz kopya</span>\n<span class="pa">#include</span> &lt;stdio.h&gt;\n<span class="pa">#include</span> &lt;string.h&gt;\n<span class="y">void</span> kopya(<span class="y">char</span> *in){ <span class="y">char</span> buf[<span class="y">16</span>]; strcpy(buf, in); puts(buf); }\n<span class="y">int</span> main(<span class="y">int</span> argc, <span class="y">char</span> **argv){ <span class="y">if</span>(argc&gt;<span class="y">1</span>) kopya(argv[<span class="y">1</span>]); <span class="y">return</span> <span class="y">0</span>; }' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc -g -O0 -fno-stack-protector vuln.c -o vuln && nm -D vuln | grep -E "strcpy|system|gets"', pre: '<span class="c">$</span> gcc -g -O0 -fno-stack-protector vuln.c -o vuln\n<span class="c">$</span> nm -D vuln | grep -E "strcpy|system|gets"\n                 <span class="y">U</span> strcpy@GLIBC_2.2.5   <span class="c"># U = import → tehlikeli sink mevcut</span>\n<span class="c">$</span> file vuln\nvuln: ELF 64-bit LSB pie executable, x86-64, ... not stripped' }
+        ] },
+      { h3: '2. objdump: sink\'i ve eksik denetimi sök', p: 'kopya fonksiyonunu Intel sözdizimiyle çöz. Girdi (source, rsi) doğrudan strcpy\'ye (sink) gidiyor; arada hiçbir uzunluk karşılaştırması (cmp) yok. "Olması gereken kontrolün yokluğu" bir bug desenidir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'objdump -d -M intel vuln | sed -n "/<kopya>:/,/ret/p"', pre: '<span class="c">$</span> objdump -d -M intel vuln | sed -n "/&lt;kopya&gt;:/,/ret/p"\n0000000000001169 &lt;kopya&gt;:\n    1169:\tf3 0f 1e fa          \tendbr64\n    116d:\t55                   \tpush   rbp\n    116e:\t48 89 e5             \tmov    rbp,rsp\n    1171:\t48 83 ec 20          \tsub    rsp,0x20\n    1175:\t48 89 7d e8          \tmov    QWORD PTR [rbp-0x18],rdi   <span class="c">; in (source)</span>\n    1179:\t48 8b 55 e8          \tmov    rdx,QWORD PTR [rbp-0x18]\n    117d:\t48 8d 45 f0          \t<span class="y">lea    rax,[rbp-0x10]</span>            <span class="c">; buf[16] (dest)</span>\n    1181:\t48 89 d6             \tmov    rsi,rdx                   <span class="c">; src = in</span>\n    1184:\t48 89 c7             \tmov    rdi,rax                   <span class="c">; dst = buf</span>\n    1187:\te8 d4 fe ff ff       \t<span class="y">call   1060 &lt;strcpy@plt&gt;</span>         <span class="c"># sink — cmp/bounds yok</span>\n    ...\n    1195:\tc3                   \tret\n<span class="c"># 16 baytlık buf\'a sınırsız girdi kopyalanıyor: taşma adayı</span>' }] },
+      { h3: '3. radare2: otomatik analiz + sink\'e xref', p: 'r2 -A otomatik analiz yapar; axt (analyze xrefs to) bir sembolün tüm çağrı yerlerini verir. Büyük bir ikilide "strcpy nereden çağrılıyor?" sorusunu saniyeler içinde yanıtlar. radare2 Kali\'de kuruludur; değilse: sudo apt install radare2.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'r2 -A -q -c "axt sym.imp.strcpy" vuln', pre: '<span class="c">$</span> r2 -A -q -c "axt sym.imp.strcpy" vuln\n<span class="y">kopya</span> 0x1187 [CALL:--x] call sym.imp.strcpy\n<span class="c"># tek xref: kopya+0x1e → inceleme buradan başlar</span>\n<span class="c">$</span> r2 -A -q -c "pdf @ sym.kopya" vuln | grep -E "strcpy|lea|mov rsi"\n│ 0x0000117d  lea rax, [rbp-0x10]      ; buf\n│ 0x00001181  mov rsi, rdx            ; src = in (source)\n│ 0x00001187  call sym.imp.strcpy     ; sink' }] },
+      { h3: '4. gdb: sink\'te dur, kaynak ve uzunluğu gör', p: 'strcpy\'ye breakpoint koy, kontrollü bir girdiyle çalıştır. $rdi = hedef tampon (16 bayt), $rsi = kaynak (senin girdin). Girdi 16 baytı aşıyorsa taşma hipotezi doğrulanır. Statik tahmini dinamik gözlemle sınarsın.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gdb -batch -ex "break strcpy" -ex "run $(python3 -c \'print(\\"A\\"*32)\')" -ex "x/s $rsi" -ex "p/d $rdi - $rsp" ./vuln', pre: '<span class="c">$</span> gdb -batch -ex "break strcpy" \\\n      -ex "run $(python3 -c \'print(\\"A\\"*32)\')" \\\n      -ex "x/s \\$rsi" -ex "finish" ./vuln\nBreakpoint 1, __strcpy_avx2 () ...\n<span class="y">0x7fffffffe2a0:\t\'A\' &lt;repeats 32 times&gt;</span>   <span class="c"># $rsi = source: 32 bayt</span>\n<span class="c"># hedef buf yalnızca 16 bayt → 32 baytlık kopya sınırı aşıyor</span>\n<span class="c"># (yalnızca gözlem; sömürü değil — açığı doğruladık)</span>' }] },
+      { h3: '5. ltrace: davranışı adımlamadan gör', p: 'ltrace kütüphane çağrılarını (strcpy dahil) argümanlarıyla gösterir; hangi tehlikeli fonksiyonun hangi veriyle çağrıldığını tek bakışta verir. Not: birçok dağıtımda varsayılan kurulu değildir ve statik bağlı ikililerde çalışmaz.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ltrace ./vuln AAAABBBBCCCC', pre: '<span class="c">$</span> ltrace ./vuln AAAABBBBCCCC\n<span class="c"># yoksa: sudo apt install ltrace</span>\n<span class="hi">strcpy</span>(0x7fff...e2a0, <span class="g">"AAAABBBBCCCC"</span>)          = 0x7fff...e2a0\nputs(<span class="g">"AAAABBBBCCCC"</span>AAAABBBBCCCC)             = 13\n+++ exited (status 0) +++\n<span class="c"># source → sink akışı tek satırda görünür: girdi doğrudan strcpy\'ye gitti</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Statik analiz ile dinamik analiz arasındaki temel fark nedir?', opts: ['Statik daha hızlıdır', 'Statik çalıştırmadan, dinamik çalışırken inceler', 'Dinamik yalnızca kaynak kodla çalışır'], answer: 'Statik çalıştırmadan, dinamik çalışırken inceler',
-        ok: 'Doğru. Statik tüm kod yollarını çalıştırmadan gösterir (fotoğraf); dinamik yalnızca gidilen yolu ama gerçek değerlerle gösterir (film).', no: 'İpucu: biri programı çalıştırır, diğeri çalıştırmaz.' },
-      { q: 'Bir sökücü (disassembler) ile geri derleyici (decompiler) arasındaki fark nedir?', opts: ['Aynı şeydir', 'Sökücü assembly, decompiler C benzeri üretir', 'Decompiler programı çalıştırır'], answer: 'Sökücü assembly, decompiler C benzeri üretir',
-        ok: 'Doğru. objdump makine kodunu assembly\'e çevirir; Ghidra/IDA bir adım ileri gidip okunur C benzeri bir form üretir.', no: 'İpucu: hangisi daha üst seviye, insana daha yakın çıktı verir?' },
-      { q: 'Bir ikilide analize başlamak için en ucuz ilk adım genelde hangisidir?', opts: ['gdb ile breakpoint', 'strings ile metinlere bakmak', 'Tüm fonksiyonları decompile etmek'], answer: 'strings ile metinlere bakmak',
-        ok: 'Doğru. strings saniyeler sürer ve gömülü anahtar, URL, hata mesajı gibi ipuçlarını çoğu zaman doğrudan verir.', no: 'İpucu: en az emekle en çok bilgi veren, çalıştırmadan yapılan adım hangisi?' }
+      { q: 'Zafiyet avında "source → sink" analizi neyi izler?', opts: ['Programın çalışma süresini', 'Saldırgan-kontrollü bir girdinin (source) tehlikeli bir işleve (sink) akışını ve yolda denetlenip denetlenmediğini', 'Yalnızca derleyici sürümünü'], answer: 'Saldırgan-kontrollü bir girdinin (source) tehlikeli bir işleve (sink) akışını ve yolda denetlenip denetlenmediğini',
+        ok: 'Doğru. Girdi "kirli" (tainted) sayılır; bir sink\'e yeterli kontrol olmadan ulaşırsa orası bir bug adayıdır. memcpy/strcpy/system tipik sink\'lerdir.', no: 'İpucu: source = güvenilmez girdi, sink = tehlikeli işlev. Aradaki yol izlenir.' },
+      { q: 'Disassembly\'de bir tampon kopyasından önce beklenen cmp/bounds-check yoksa bu ne anlama gelir?', opts: ['Kod optimize edilmiştir', 'Bir denetim atlanmış olabilir — taşma adayı bir desen', 'İkili stripped\'tir'], answer: 'Bir denetim atlanmış olabilir — taşma adayı bir desen',
+        ok: 'Doğru. "Olması gereken karşılaştırmanın yokluğu" en güçlü bug ipuçlarından biridir; girdi uzunluğu doğrudan kopyaya gidiyorsa taşma olabilir.', no: 'İpucu: güvenli kopya önce uzunluğu tampon boyutuyla karşılaştırır.' },
+      { q: 'Patch diffing (bindiff) savunma açısından neden hızlı yamayı zorunlu kılar?', opts: ['Yama ikiliyi küçültür', 'Yama öncesi/sonrası farkı, kapatılan açığın yerini herkese ifşa eder (1-day penceresi)', 'Diffing yalnızca kaynak kodla çalışır'], answer: 'Yama öncesi/sonrası farkı, kapatılan açığın yerini herkese ifşa eder (1-day penceresi)',
+        ok: 'Doğru. Yamanın eklediği kontrol, bug\'ın tam yerini gösterir; güncellemeyenler için bu bir risk penceresidir — bu yüzden hızlı dağıtım kritiktir.', no: 'İpucu: yamanın kendisi neyi düzelttiğini ele verir.' },
+      { q: 'Sembolik/concolic yürütmenin (angr/KLEE) temel pratik sınırı nedir?', opts: ['Yalnızca x86\'da çalışması', 'Yol patlaması (path explosion): dallar üstel çoğaldığı için büyük programda tıkanması', 'Decompiler gerektirmesi'], answer: 'Yol patlaması (path explosion): dallar üstel çoğaldığı için büyük programda tıkanması',
+        ok: 'Doğru. Bu yüzden hedefli (belirli duruma yönelik) ve fuzzing ile birlikte kullanılır; tek başına her yolu çözemez.', no: 'İpucu: her dal yeni yollar doğurur; sayıları nasıl büyür?' }
     ]
   },
-  next: { eyebrow: 'Sıradaki · Ofansif izlek tamamlandı', title: 'Katalog ve diğer izlekler', desc: 'Ofansif izleğin temel modülleri tamam. Ana sayfadan Linux, Android ve macOS/iOS izleklerine dönebilir, zincirleri birlikte okuyabilirsin.', href: '../index.html' },
+  next: { eyebrow: 'Sıradaki · Ofansif izlek', title: 'Bug sınıfları ve fuzzing', desc: 'Bu modül bir açığı nasıl bulup anlayacağını gösterdi. Sırada bulunan hatanın hangi sınıfa girdiği ([[offensive-bugclasses]]) ve avı ölçeklendiren fuzzing ([[offensive-fuzzing]]) var. Katalogdan diğer izleklere de dönebilirsin.', href: '../index.html' },
   sources: [
-    { href: 'https://ghidra-sre.org/', text: 'Ghidra', note: 'NSA, ücretsiz decompiler' },
-    { href: 'https://rada.re/n/', text: 'radare2 / rizin', note: 'açık kaynak RE çatısı' },
-    { href: 'https://github.com/pwndbg/pwndbg', text: 'pwndbg', note: 'gdb için exploit/RE eklentisi' },
-    { href: 'https://sourceware.org/gdb/current/onlinedocs/gdb/', text: 'gdb el kitabı' },
-    { href: 'https://pwn.college/', text: 'pwn.college', note: 'uygulamalı RE ve pwn dersleri' }
+    { href: 'https://nostarch.com/binaryanalysis', text: 'Andriesse — Practical Binary Analysis', note: 'statik/dinamik, CFG, data-flow (birincil)' },
+    { href: 'https://nostarch.com/idapro2', text: 'Eagle — The IDA Pro Book', note: 'xref, FLIRT, decompiler' },
+    { href: 'https://nostarch.com/malware', text: 'Sikorski & Honig — Practical Malware Analysis', note: 'triyaj, dinamik analiz, anti-RE' },
+    { href: 'https://ghidra-sre.org/', text: 'Ghidra', note: 'NSA, ücretsiz decompiler + xref' },
+    { href: 'https://github.com/radareorg/radare2', text: 'radare2 / rizin', note: 'r2 -A, axt, pdf' },
+    { href: 'https://angr.io/', text: 'angr', note: 'sembolik/concolic yürütme' },
+    { href: 'https://klee-se.org/', text: 'KLEE', note: 'LLVM üzerinde sembolik yürütme' },
+    { href: 'https://www.zynamics.com/bindiff.html', text: 'BinDiff', note: 'patch diffing / 1-day' },
+    { href: 'https://frida.re/docs/javascript-api/', text: 'Frida JS API', note: 'DBI / runtime hook' },
+    { href: 'https://sourceware.org/gdb/current/onlinedocs/gdb/', text: 'gdb el kitabı', note: 'breakpoint, inceleme' }
   ],
   pageTitle: 'Tersine Mühendislik'
 };

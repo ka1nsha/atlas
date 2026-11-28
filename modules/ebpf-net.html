@@ -1,0 +1,238 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Ağ: XDP ve tc</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.path { display: grid; gap: 4px; }
+.path .node { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 11px; font-size: 12.5px; display: flex; align-items: center; gap: 9px; opacity: .5; transition: opacity .15s, border-color .15s, background .15s; }
+.path .node.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.path .node .lv { font-family: var(--f-mono); font-size: 10.5px; color: var(--muted); margin-left: auto; }
+.path .node.xdp { border-left: 4px solid var(--track); }
+.path .arrow { text-align: center; color: var(--muted); font-size: 11px; }
+.verdicts { display: grid; grid-template-columns: repeat(auto-fit,minmax(110px,1fr)); gap: 7px; margin-top: 12px; }
+.verdicts .vd { border: 1.5px solid var(--line); border-radius: 9px; padding: 7px 10px; text-align: center; }
+.verdicts .vd b { font-family: var(--f-mono); font-size: 11.5px; color: var(--track); }
+.verdicts .vd p { margin: 3px 0 0; font-size: 11px; color: var(--muted); }
+/* paket başlığı / xdp_md bit şeridi (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'ebpf',
+  crumbs: 'eBPF › ağ › modül 5',
+  eyebrow: 'Modül 5 · eBPF · Ağ',
+  titleHTML: 'XDP ve tc: paketleri çekirdeğin en dibinde işlemek',
+  lede: 'Bir ağ paketi çekirdek yığınının tepesine çıkmadan önce, eBPF ona en erken noktada dokunabilir. XDP paketi sürücü seviyesinde — soket bile oluşmadan — işler; tc ise biraz daha yukarıda, daha fazla bağlamla. Bu modül eBPF ağ programlarının paket yolundaki yerini, verdict\'lerini ve neden bu kadar hızlı olduklarını gösterir.',
+  meta: ['~30 dk', 'ön koşul: eBPF mimari + ağ temeli', 'alan: XDP · tc · AF_XDP', 'derinlik: kaynak + kernel/Cilium docs + deney'],
+  intuition: {
+    paras: [
+      'Normalde bir paket geldiğinde çekirdek onu bir dizi katmandan geçirir: sürücü → ağ yığını (IP, TCP) → soket → uygulama. Her katman işlem ve bellek maliyetidir. Bir DDoS saldırısında saniyede milyonlarca kötü paketi bu yolun sonuna kadar taşımak sistemi boğar. <b>XDP (eXpress Data Path)</b> bu israfı keser: eBPF programını <b>sürücünün hemen ardına</b>, paket daha bir <code>sk_buff</code> bile olmadan, hatta bazı donanımda NIC\'in kendisinde çalıştırır.',
+      'XDP programı her paket için basit bir <b>verdict</b> döner: <code>XDP_PASS</code> (yığına devam), <code>XDP_DROP</code> (anında at — DDoS filtresi), <code>XDP_TX</code> (geldiği yere geri gönder — yük dengeleme), <code>XDP_REDIRECT</code> (başka arayüze/CPU\'ya yönlendir). Bu kararın sürücü seviyesinde ve derlenmiş kodla verilmesi, XDP\'yi aşırı hızlı yapar. <b>tc (traffic control)</b> ise biraz daha yukarıda çalışır: <code>sk_buff</code> oluştuktan sonra, yani paket hakkında daha çok bilgiyle ama biraz daha maliyetle; hem gelen hem giden trafiği görebilir.'
+    ],
+    ideas: [
+      { b: 'En erken nokta', span: 'XDP paketi yığına girmeden sürücüde işler; bu yüzden DROP kararı en ucuzdur — reddedilen paket hiç kaynak harcamaz.' },
+      { b: 'Verdict ile karar', span: 'PASS/DROP/TX/REDIRECT; her paket için tek bir hızlı karar. Filtre, yük dengeleyici ve hızlandırıcı bu kararlarla kurulur.' },
+      { b: 'XDP vs tc', span: 'XDP daha erken ve hızlı (yalnızca gelen); tc daha fazla bağlam ve iki yön (gelen+giden), biraz daha maliyet.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir paket, iki müdahale noktası',
+    intro: 'Gelen bir paketin yolunu izle ve XDP ile tc\'nin nerede devreye girdiğini, bir DDoS filtresinin neden XDP\'de en ucuz olduğunu gör.',
+    codeLabel: 'paket yolu',
+    cmd: '(gelen paket)',
+    foot: 'Kavramsal. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// XDP programı (sürücü seviyesi)</span>' },
+      { t: 'int xdp_filtre(struct xdp_md *ctx) {' },
+      { t: '  if (kotu_kaynak(ctx)) return XDP_DROP;' },
+      { t: '  return XDP_PASS;' },
+      { t: '}' },
+      { t: '<span class="c">// tc programı (sk_buff seviyesi)</span>' },
+      { t: 'int tc_siniflandir(struct __sk_buff *skb) { ... }' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Paket NIC\'e gelir', node: 0,
+        text: 'Bir paket ağ kartına (NIC) ulaşır. Henüz çekirdek için bir veri yapısı (<code>sk_buff</code>) oluşturulmadı — paket yalnızca ham baytlar. Normalde sürücü şimdi onu yığına taşıyacak.',
+        term: ['paket NIC\'te', 'henüz sk_buff yok'] },
+      { pc: [1,2,3,4,5], title: 'XDP: en erken karar', node: 1,
+        text: 'Sürücü paketi yığına vermeden önce <b>XDP programı</b> çalışır. Program kaynağı/boyutu/bayrakları kontrol eder. Kötüyse <code>XDP_DROP</code> döner ve paket <b>burada ölür</b> — hiç <code>sk_buff</code> oluşmaz, hiç yığın işlemi olmaz. DDoS filtresinin en ucuz olduğu yer tam burasıdır.',
+        term: ['xdp_filtre çalıştı', 'kotu_kaynak → XDP_DROP', 'paket atıldı, kaynak harcanmadı'] },
+      { pc: [6,7], title: 'tc: daha fazla bağlamla', node: 2,
+        text: 'XDP\'yi geçen (PASS) paket için <code>sk_buff</code> oluşturulur. Şimdi <b>tc programı</b> devreye girebilir: artık paket hakkında daha çok meta veri var ve hem gelen hem <b>giden</b> trafik görülebilir. Sınıflandırma, şekillendirme (shaping) ve politika burada uygulanır.',
+        term: ['sk_buff oluştu', 'tc_siniflandir: meta veriyle karar', 'gelen + giden görünür'] },
+      { pc: [], title: 'Yığın ve uygulama', node: 3,
+        text: 'Kalan paket normal yolculuğuna devam eder: IP/TCP işleme, soket, uygulama. eBPF\'in değeri, <b>çoğu kararı bu pahalı yola girmeden</b> vermesidir. Böylece yük dengeleyiciler (XDP_TX/REDIRECT), DDoS kalkanları (XDP_DROP) ve gözlem, çekirdeği yeniden derlemeden, çok yüksek paket hızlarında çalışır.',
+        term: ['IP → TCP → soket → uygulama', '(yalnızca geçmesine izin verilen paketler)'] }
+    ],
+    render: function (s, el, u) {
+      var nodes = [
+        { t: 'NIC (ağ kartı)', lv: 'donanım', k: '' },
+        { t: 'XDP programı', lv: 'sürücü · en erken', k: 'xdp' },
+        { t: 'tc programı', lv: 'sk_buff · iki yön', k: '' },
+        { t: 'Ağ yığını → uygulama', lv: 'IP/TCP/soket', k: '' }
+      ];
+      var path = '<p class="lab-label">Paket yolu</p><div class="path">' +
+        nodes.map(function (n, i) {
+          var sep = i > 0 ? '<div class="arrow">↓</div>' : '';
+          return sep + '<div class="node ' + n.k + (i === s.node ? ' on' : '') + '"><span>' + n.t + '</span><span class="lv">' + n.lv + '</span></div>';
+        }).join('') + '</div>';
+      var vd = '<p class="lab-label" style="margin-top:12px">XDP verdict\'leri</p><div class="verdicts">' +
+        [['XDP_PASS', 'yığına devam'], ['XDP_DROP', 'anında at (DDoS)'], ['XDP_TX', 'geri gönder (LB)'], ['XDP_REDIRECT', 'başka arayüz/CPU']].map(function (v) {
+          return '<div class="vd"><b>' + v[0] + '</b><p>' + v[1] + '</p></div>';
+        }).join('') + '</div>';
+      el.innerHTML = path + vd;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: paket yolundaki eBPF kancaları',
+    html: `<p class="lead">İnteraktif lab bir paketin iki müdahale noktasını (XDP ve tc) gösterdi. Asıl ayrıntı, bu kancaların paket yolunda tam olarak nereye düştüğünde, hangi bağlamı (context) ve hangi verdict'leri taşıdıklarında, doğrulayıcının (verifier) paket ayrıştırmayı nasıl zorladığında ve neden iptables'tan kat kat hızlı olduklarında saklı. Bu bölüm o katmanı kernel kaynağı ve docs seviyesinde açar. Kaynaklar birincil (kernel.org/networking, Cilium docs) olarak verilmiştir; kitaplar yalnızca paraphrase edilmiştir.</p>
+
+<h3>1. XDP: sürücüdeki en erken kanca ve üç çalışma modu</h3>
+<p><strong>XDP (eXpress Data Path)</strong>, RX (receive) yolunun en erken noktasıdır: paket sürücünün RX halkasından (ring) alınır alınmaz, çekirdek onu bir <code>sk_buff</code>'a (socket buffer — çekirdeğin paket meta-yapısı) dönüştürmeden <em>önce</em> eBPF programı çalışır. <code>sk_buff</code> ayırmak (allocation) ve doldurmak başlı başına bir maliyettir; XDP bu maliyetin önünde durduğu için reddedilen paket neredeyse hiç kaynak harcamaz. Üç çalışma modu vardır:</p>
+<div class="deflist">
+<div><dt>native / driver XDP</dt><dd>Sürücünün kendi RX fonksiyonunda, DMA ile gelen ham tampon üzerinde çalışır. En hızlı moddur; sürücünün <code>ndo_bpf</code> arayüzünü desteklemesi gerekir (ixgbe, i40e, mlx5, veth gibi). Native desteği sürücüye bağlıdır — bu yüzden deneyde <code>ethtool -i</code> ile sürücüyü kontrol ederiz.</dd></div>
+<div><dt>generic / SKB XDP</dt><dd>Sürücü native XDP bilmiyorsa çekirdek genel yolda, <code>sk_buff</code> oluştuktan <em>sonra</em> bir dönüş noktasında programı çalıştırır (<code>do_xdp_generic</code>). İşlevsel olarak aynıdır ama hız avantajının çoğunu kaybeder; test ve geriye-dönük uyumluluk içindir.</dd></div>
+<div><dt>offloaded XDP</dt><dd>Program NIC donanımına (akıllı ağ kartı, ör. Netronome NFP) yüklenir ve paket ana işlemciye hiç ulaşmadan kartta işlenir. En düşük gecikme, ama donanım ve verifier kısıtları en sıkı olandır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/networking — XDP / AF_XDP</div><p>XDP programı sürücünün RX yolunda, <code>sk_buff</code> metadata'sı kurulmadan çalışır ve her paket için bir action (verdict) döner. Native modda sürücü desteği şarttır; generic mod bir fallback olarak çekirdek yığınının içinde çalışır ve native modun performansını sağlamaz.</p></div>
+
+<h3>2. XDP verdict'leri: beş kelimede paketin kaderi</h3>
+<p>XDP programı her paket için <code>enum xdp_action</code>'dan bir değer döner. Bu beş verdict, DDoS filtresinden yük dengeleyiciye kadar her şeyin yapı taşıdır:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">0</span><span class="nm">XDP_ABORTED</span></div>
+  <div class="bitcell sec"><span class="r">1</span><span class="nm">XDP_DROP</span></div>
+  <div class="bitcell k"><span class="r">2</span><span class="nm">XDP_PASS</span></div>
+  <div class="bitcell"><span class="r">3</span><span class="nm">XDP_TX</span></div>
+  <div class="bitcell wide"><span class="r">4</span><span class="nm">XDP_REDIRECT</span></div>
+  <span class="legend">uapi/linux/bpf.h · enum xdp_action — sayısal değerler sabittir.</span>
+</div>
+<div class="deflist">
+<div><dt>XDP_DROP</dt><dd>Paket anında atılır; <code>sk_buff</code> hiç oluşmaz. Maliyeti neredeyse sıfır — saniyede on milyonlarca kötü paketi düşürmenin yolu budur. Büyük ölçekli DDoS savunmasının temeli.</dd></div>
+<div><dt>XDP_PASS</dt><dd>Paket normal çekirdek yığınına devam eder; sürücü onu <code>sk_buff</code>'a çevirir ve IP/TCP işleme başlar. "Bu paketle işim yok" demektir.</dd></div>
+<div><dt>XDP_TX</dt><dd>Paket, üzerinde değişiklik yapıldıktan sonra <em>geldiği aynı NIC'ten</em> geri gönderilir. Program başlıkları (MAC/IP) yeniden yazarsa bu bir L4 yük dengeleyiciye dönüşür: paketi arka uca yönlendir, yığına hiç girme.</dd></div>
+<div><dt>XDP_REDIRECT</dt><dd>Paket başka bir hedefe yönlendirilir: başka bir ağ aygıtı (DEVMAP), başka bir CPU (CPUMAP) ya da bir kullanıcı-alanı soketi (XSKMAP → AF_XDP). Hedef bir map'ten okunur; asıl iş <code>xdp_do_redirect()</code>'te yapılır. Map tabanlı olması, programı yeniden yüklemeden hedefleri değiştirebilmek demektir.</dd></div>
+<div><dt>XDP_ABORTED</dt><dd>Program hatası/beklenmeyen durum. Davranışı DROP gibidir ama ek olarak <code>xdp_exception</code> tracepoint'ini tetikler — hata ayıklama için "buraya düşmemeliydi" sinyali.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">uapi/linux/bpf.h — enum xdp_action</div><p>Çekirdek bu sabitleri <code>XDP_ABORTED=0</code>, <code>XDP_DROP</code>, <code>XDP_PASS</code>, <code>XDP_TX</code>, <code>XDP_REDIRECT</code> olarak tanımlar. Sürücünün XDP işleyicisi (ör. <code>bpf_prog_run_xdp()</code> çağrısının dönüşü) bu değere göre paketi atar, yığına verir, geri yollar veya <code>xdp_do_redirect()</code>'e devreder.</p></div>
+
+<h3>3. xdp_md bağlamı ve sınır-denetimli paket ayrıştırma</h3>
+<p>XDP programı paketi <code>struct xdp_md</code> bağlamı üzerinden görür. Bu yapı paketin kendisini kopyalamaz; yalnızca ham baytlara iki işaretçi verir: <code>data</code> (paketin başı) ve <code>data_end</code> (son+1). Ayrıca <code>data_meta</code> (programlar arası küçük metadata alanı), <code>ingress_ifindex</code> ve <code>rx_queue_index</code> alanları vardır. Programın işi bu iki işaretçi arasında başlıkları (Ethernet → IP → TCP/UDP) elle yürümektir — buna <strong>direct packet access</strong> denir.</p>
+<p>Burada kritik kural şudur: bir başlığa erişmeden önce programın, erişeceği baytların <code>data_end</code>'i aşmadığını <em>açıkça kontrol etmesi</em> gerekir. Yani <code>if (data + sizeof(eth) &gt; data_end) return XDP_PASS;</code> gibi bir sınır denetimi olmadan <code>eth-&gt;h_proto</code> okunamaz. Bu bir stil tercihi değil: <strong>verifier</strong> (doğrulayıcı) sınır denetimi kanıtlanmamış her paket erişimini reddeder, program yüklenmez. Böylece kötü biçimli bir paket çekirdeği okuma-dışı (out-of-bounds) erişime sürükleyemez. Doğrulayıcının bu güvenliği nasıl zorladığı ayrı bir konudur: [[ebpf-verifier]].</p>
+<div class="manpage src-code"><div class="ref">C/ident/xdp_md · C/ident/xdp_buff</div><p>Kullanıcı-görünür <code>struct xdp_md</code> alanları (<code>data</code>, <code>data_end</code>, <code>data_meta</code>, <code>ingress_ifindex</code>, <code>rx_queue_index</code>) yükleme anında çekirdek-içi <code>struct xdp_buff</code>'a çevrilir (context rewrite). <code>data</code>/<code>data_end</code> işaretçileri doğrulayıcı tarafından "paket işaretçisi" olarak izlenir; sınırı kanıtlanmamış bir dereference programı reddettirir.</p></div>
+
+<h3>4. tc/clsact BPF: sk_buff seviyesi, iki yön, direct-action</h3>
+<p>XDP yalnızca gelen (ingress) trafiği ve yalnızca ham baytları görür. Bir adım yukarıda <strong>tc (traffic control) BPF</strong> vardır: program <code>sk_buff</code> üzerinde, yani çekirdek paketi tam bir veri yapısına çevirdikten sonra çalışır. Bağlamı <code>struct __sk_buff</code>'tır ve XDP'nin göremediği şeyleri görür: hem <strong>ingress hem egress</strong> (giden) yön, yönlendirme/soket metadata'sı, VLAN etiketleri. Karşılığında biraz daha maliyetlidir çünkü <code>sk_buff</code> zaten ayrılmıştır.</p>
+<p>tc BPF, <code>clsact</code> adında özel bir qdisc'e (queueing discipline — kuyruk disiplini) bağlanır; bu qdisc hem ingress hem egress kancası sunar. Modern kullanım <strong>direct-action (da)</strong> kipindedir: sınıflandırıcı (classifier) ayrı bir "action" nesnesi kurmak yerine verdict'i doğrudan döner — <code>TC_ACT_OK</code> (devam), <code>TC_ACT_SHOT</code> (düşür), <code>TC_ACT_REDIRECT</code> (yönlendir). Program paketi değiştirebilir ve <code>bpf_redirect()</code> / <code>bpf_redirect_neigh()</code> yardımcılarıyla başka aygıta iletebilir. (Yeni çekirdekler — 6.6+ — bunun link-tabanlı, çok-programlı bir ardılı olan <code>tcx</code> kancasını da sunar.)</p>
+<div class="manpage src-docs"><div class="ref">docs.cilium.io/bpf — tc (traffic control)</div><p>tc BPF programları <code>sk_buff</code> bağlamında çalışır, ingress ve egress yönünü de kapsar ve direct-action kipinde verdict'i (<code>TC_ACT_OK</code>, <code>TC_ACT_SHOT</code>, <code>TC_ACT_REDIRECT</code>) doğrudan döner. XDP'den daha fazla bağlam ve yetenek sunar; bedeli, paketin yığına girip <code>sk_buff</code> olarak temsil edilmiş olmasıdır.</p></div>
+
+<h3>5. Soket ve cgroup seviyesi programlar</h3>
+<p>Paket yolunun daha da yukarısında, tek tek soketlere veya cgroup'lara bağlanan program türleri vardır. Bunlar paketi yönlendirmekten çok <em>bağlantıyı</em> ve <em>politikayı</em> yönetir:</p>
+<div class="deflist">
+<div><dt>socket filter</dt><dd><code>setsockopt(SO_ATTACH_BPF)</code> ile bir sokete bağlanan filtre. Bu, klasik BPF'in (cBPF — <code>tcpdump</code>/libpcap'in kullandığı filtre dili) modern ardılıdır: program, sokete gelen her paket için "kaç bayt tutulsun" döner; 0 dönerse paket o sokete düşmez.</dd></div>
+<div><dt>sk_skb + sockmap</dt><dd>Bir <code>SOCKMAP</code> map'indeki soketler arasında L7 (uygulama katmanı) yönlendirme. <code>bpf_sk_redirect_map()</code> ile bir soketin verisi, yığının TCP kısmına uğramadan doğrudan başka bir sokete aktarılabilir — service mesh'te sidecar proxy'yi kısaltmanın yolu.</dd></div>
+<div><dt>sockops</dt><dd>TCP bağlantısının yaşam döngüsü olaylarına (bağlantı kuruldu, retransmit vb.) bağlanır; soket seçeneklerini ayarlayabilir ve soketleri sockmap'e ekleyebilir. Cilium'un soket-tabanlı yük dengelemesinin bir parçası.</dd></div>
+<div><dt>cgroup/skb</dt><dd>Bir cgroup'a bağlı ingress/egress filtresi. "Bu cgroup (konteyner) şu adrese çıkamaz" gibi <em>konteyner başına ağ politikası</em> tam burada uygulanır — namespace/cgroup yalıtımının ağ yüzü.</dd></div>
+</div>
+
+<h3>6. AF_XDP: zero-copy kullanıcı-alanı paket yolu</h3>
+<p>Bazı uygulamalar (yüksek hızlı paket işleme, kendi TCP/IP yığınını taşıyan sistemler) paketi doğrudan kullanıcı alanında, çekirdek yığınına hiç uğratmadan işlemek ister. <strong>AF_XDP</strong> bunun için bir soket adres ailesidir. Çalışma şekli XDP ile birleşir: bir XDP programı <code>XDP_REDIRECT</code> ile paketi bir <code>XSKMAP</code>'e yönlendirir, paket doğrudan kullanıcı-alanı soketinin RX halkasına düşer.</p>
+<p>Mekanizmanın kalbi <strong>UMEM</strong>'dir: kullanıcı alanının ayırıp çekirdeğe kaydettiği bir bellek bölgesi; paket çerçeveleri burada yaşar. Dört halka (ring) bu bölgeyi yönetir: <code>FILL</code> (boş çerçeveleri çekirdeğe sun), <code>RX</code> (dolu gelen çerçeveler), <code>TX</code> (gönderilecek çerçeveler), <code>COMPLETION</code> (gönderimi biten çerçeveler). Sürücü destekliyorsa <strong>zero-copy</strong> kipinde çalışır: paket NIC'ten doğrudan UMEM'e DMA edilir, hiç kopyalanmaz. Destek yoksa copy kipine düşer. Böylece DPDK benzeri kernel-bypass hızına, çekirdeğin sürücü ve güvenlik altyapısını kaybetmeden ulaşılır.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/networking/af_xdp — UMEM ve halkalar</div><p>AF_XDP, UMEM adlı paylaşılan bir bellek bölgesi ve dört halka (FILL/RX/TX/COMPLETION) üzerinden çalışır. Bir XDP programı paketi XSKMAP üzerinden sokete yönlendirir; sürücü ve mod destekliyorsa paket zero-copy olarak doğrudan UMEM'e yazılır, aksi halde kopyalanır.</p></div>
+
+<h3>7. Maps: akış tabloları ve yük dengeleyici arka uçları</h3>
+<p>XDP/tc programları saniyede milyonlarca kez çalışır ve her çağrı birbirinden bağımsızdır (durum tutmaz). Durum — bir akışın (flow) hangi arka uca gittiği, bir kaynağın kaç paket gönderdiği, hangi IP'nin kara listede olduğu — <strong>map</strong>'lerde yaşar. Map'ler programın tek kalıcı belleği ve kullanıcı alanıyla tek köprüsüdür: [[ebpf-maps]].</p>
+<div class="deflist">
+<div><dt>hash / LRU_HASH</dt><dd>Akış tabloları (flow table): bağlantı 5'lisinden (src/dst IP, port, protokol) arka uca O(1) eşleme. LRU çeşidi, tablo dolunca en eski girişi atar — bağlantı izleme (conntrack) için doğal.</dd></div>
+<div><dt>per-CPU maps</dt><dd>Her CPU'nun kendi kopyasını tuttuğu sayaçlar: kilit (lock) olmadan, çekişmesiz güncelleme. Yüksek paket hızında istatistik toplamanın yolu.</dd></div>
+<div><dt>DEVMAP / CPUMAP / XSKMAP</dt><dd><code>XDP_REDIRECT</code>'in hedef tabloları: sırasıyla ağ aygıtı, işleme CPU'su ve AF_XDP soketi. Hedefi değiştirmek için programı değil map'i güncellemek yeter.</dd></div>
+</div>
+<p>Meta'nın açık kaynaklı L4 yük dengeleyicisi <strong>Katran</strong> bu deseni doğrudan kullanır: gelen paketi XDP'de yakalar, tutarlı özetleme (consistent hashing) ile bir arka uç seçer, paketi kapsülleyip (encapsulation) <code>XDP_TX</code> ile yollar — hiçbir paket kullanıcı-alanı proxy'sine uğramaz. Arka uç havuzu ve seçim tabloları map'lerde durduğu için havuz, trafik akarken güncellenebilir.</p>
+
+<h3>8. Cilium: Kubernetes ağını iptables yerine eBPF ile kurmak</h3>
+<p>Cilium, bir Kubernetes kümesinin ağını baştan sona eBPF (çoğunlukla tc BPF, kenar için XDP) üzerine kurar. Üç işi birleştirir:</p>
+<ul>
+<li><strong>Servis yük dengeleme (kube-proxy replacement):</strong> Klasik <code>kube-proxy</code>, her Service için iptables/IPVS kuralları üretir. Cilium bunun yerine Service→backend eşlemesini eBPF map'lerinde tutar ve bağlantıyı mümkünse <em>soket seviyesinde</em> (connect anında, sockops ile) doğrudan arka uca bağlar — paket hiç NAT zincirinden geçmez.</li>
+<li><strong>Ağ politikası:</strong> Her uç noktaya (endpoint) bir kimlik (identity) atanır; "hangi kimlik hangi kimliğe/porta konuşabilir" kuralı tc BPF'de uygulanır ve ihlal <code>DROP</code> edilir. Bu, gözlemle-ve-uygula desenidir: [[ebpf-security]].</li>
+<li><strong>Gözlemlenebilirlik:</strong> Aynı kancalar akışları, reddedilen bağlantıları ve DNS'i görür.</li>
+</ul>
+<div class="manpage src-docs"><div class="ref">docs.cilium.io — kube-proxy replacement</div><p>Cilium, Service yük dengelemesini iptables yerine eBPF map aramalarıyla yapar ve mümkün olduğunda bağlantıyı soket seviyesinde doğrudan arka uca yönlendirir. Ölçek büyüdükçe iptables'ın kural sayısına bağlı maliyeti artarken, map tabanlı arama sabit kalır.</p></div>
+
+<h3>9. Performans: neden iptables/netfilter'dan hızlı?</h3>
+<p>İki temel neden var. <strong>Birincisi konum:</strong> XDP, <code>netfilter</code> kancalarından (<code>PREROUTING</code> vb.) ve <code>sk_buff</code> ayırmadan <em>önce</em> çalışır — iptables'ın gördüğü bir paketin maliyetinin çoğu, XDP'de reddedilen paket için hiç oluşmaz. <strong>İkincisi veri yapısı:</strong> Klasik iptables, kuralları doğrusal bir zincir olarak değerlendirir; her paket, eşleşene kadar kuralları sırayla tarar — maliyet kural sayısıyla doğrusal (O(n)) büyür. Binlerce Service'li bir Kubernetes kümesinde bu zincir devasa olur. eBPF ise aramayı bir hash map'te yapar: kural/arka uç sayısından bağımsız, sabit zamanlı (O(1)). Dolayısıyla fark, küçük kümede önemsizken ölçekte uçuruma dönüşür.</p>
+<p>Not: Bu bir "iptables kötü" hikâyesi değil; netfilter esnek ve olgun bir çerçevedir. Mesele, çok sayıda kural + çok yüksek paket hızı senaryosunda doğrusal taramanın ve erken-değil-geç konumun maliyetidir. XDP'nin sürücü seviyesinde çalışması, kesme (interrupt) ve NAPI işleme bağlamıyla da ilişkilidir: [[linux-interrupts]]. eBPF'in genel mimarisi, JIT ve program türleri için: [[ebpf-arch]]; ağ dışı gözlem ve telemetri için: [[linux-ebpf]].</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir paketin kanca zinciri',
+    html: '<p class="prose">Gelen bir paketin RX yolunda hangi eBPF kancasının ne zaman ve hangi dosyada devreye girdiği (sürücü → XDP → sk_buff → tc → yığın). Fonksiyon adları gerçek çekirdek tanımlayıcılarıdır; bağlantılar Elixir kaynak tarayıcısına gider.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NIC + sürücü RX (NAPI)</span><span class="where">drivers/net/ethernet/… · donanım</span><p>Paket NIC\'e gelir, DMA ile RAM\'e yazılır, kesme/NAPI sürücünün RX fonksiyonunu uyandırır. Henüz <code>sk_buff</code> yok — yalnızca ham tampon.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_prog_run_xdp" target="_blank" rel="noopener">bpf_prog_run_xdp()</a><span class="where">include/linux/filter.h</span><p>Native XDP: sürücü, ham paketi <code>struct xdp_buff</code> olarak bu çağrıya verir. Program <code>enum xdp_action</code> döner (PASS/DROP/TX/REDIRECT/ABORTED). DROP burada biter; sk_buff hiç ayrılmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/xdp_do_redirect" target="_blank" rel="noopener">xdp_do_redirect()</a><span class="where">net/core/filter.c</span><p>Verdict <code>XDP_REDIRECT</code> ise: hedef map\'ten (DEVMAP/CPUMAP/XSKMAP) okunur ve paket başka aygıta, CPU\'ya veya AF_XDP soketine yollanır — yığına hiç girmeden.</p></div></li>' +
+      '<li class="boundary"><div>sk_buff sınırı · XDP_PASS sonrası</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__netif_receive_skb_core" target="_blank" rel="noopener">__netif_receive_skb_core()</a><span class="where">net/core/dev.c</span><p>PASS edilen paket artık <code>sk_buff</code>\'tır ve genel alım yoluna girer. Generic XDP (<code>do_xdp_generic</code>) tam da bu noktada, native desteği olmayan sürücüler için çalışır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/sch_handle_ingress" target="_blank" rel="noopener">sch_handle_ingress()</a> → <a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/tcf_classify" target="_blank" rel="noopener">tcf_classify()</a><span class="where">net/core/dev.c · net/sched/cls_api.c</span><p>clsact qdisc\'in ingress kancası: tc BPF programı <code>struct __sk_buff</code> bağlamıyla çalışır, direct-action verdict\'i (OK/SHOT/REDIRECT) döner. (Egress tarafında aynı iş <code>sch_handle_egress</code> ile yapılır.)</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">netfilter + IP/TCP yığını → soket</span><span class="where">net/ipv4/… · net/core/…</span><p>Kalan paket netfilter kancalarından, IP/TCP işlemeden geçer ve hedef sokete ulaşır. cgroup/skb ve socket-filter programları bu uçta devreye girer. eBPF\'in değeri: çoğu kararı bu pahalı yola girmeden, yukarıdaki kancalarda vermiş olmaktır.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Sürücüyü ve XDP native desteğini öğren', p: 'XDP native modu sürücüye bağlıdır. <code>ethtool -i</code> hangi sürücünün paketi taşıdığını söyler; buradan native XDP desteği olup olmadığını (mlx5, i40e, ixgbe, veth gibi) tahmin edebilirsin. Arayüz adını kendi makinendekiyle değiştir (<code>ip link</code> ile bul).',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ethtool -i eth0', pre: '<span class="c">$</span> ethtool -i eth0\ndriver: <span class="y">e1000e</span>\nversion: 6.5.0-kali3-amd64\nfirmware-version: 0.5-4\n<span class="c"># sürücü adı native XDP desteğinin ipucudur; sanal makinede çoğu kez virtio_net görürsün</span>' }] },
+      { h3: '2. Bir arayüze XDP bağlı mı?', p: '<code>ip link show</code>, bir arayüze XDP programı bağlıysa bunu satırında gösterir (<code>xdp</code> / <code>xdpgeneric</code> ve program id). Hiçbir şey görünmüyorsa o arayüzde XDP yoktur — temiz bir sistemde beklenen budur.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ip link show', pre: '<span class="c">$</span> ip link show\n1: lo: &lt;LOOPBACK,UP,LOWER_UP&gt; mtu 65536 ...\n2: eth0: &lt;BROADCAST,MULTICAST,UP,LOWER_UP&gt; mtu 1500 ...\n    link/ether 52:54:00:ab:cd:ef brd ff:ff:ff:ff:ff:ff\n<span class="c"># XDP bağlıysa eth0 satırında şöyle görünür (örnek):</span>\n<span class="c">#   ... xdp/id:91 ...   veya   prog/xdp id 91</span>' }] },
+      { h3: '3. Kanca envanteri: bpftool net show', p: '<code>bpftool</code>, çekirdeğe bağlı XDP ve tc programlarını tek yerde listeler. Dikkat: <code>bpftool</code> birçok dağıtımda varsayılan kurulu değildir — yoksa <code>linux-tools</code>/<code>bpftool</code> paketini kurman gerekir. Root ister.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool net show', pre: '<span class="c">$</span> sudo bpftool net show\nxdp:\n\ntc:\n\nflow_dissector:\n<span class="c"># boş bölümler: hiç XDP/tc programı bağlı değil (temiz sistem)</span>\n<span class="c"># bpftool yoksa:  sudo apt install bpftool   (veya linux-tools-$(uname -r))</span>' }] },
+      { h3: '4. tc/clsact qdisc\'lerini gör', p: 'tc BPF programları <code>clsact</code> qdisc\'ine bağlanır. <code>tc qdisc show</code> arayüzlerdeki qdisc\'leri listeler; <code>clsact</code> görürsen o arayüzde tc kancaları hazır demektir. Temiz sistemde tipik olarak yalnızca <code>noqueue</code>/<code>fq_codel</code> görürsün.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'tc qdisc show', pre: '<span class="c">$</span> tc qdisc show\nqdisc noqueue 0: dev lo root refcnt 2\nqdisc fq_codel 0: dev eth0 root refcnt 2 limit 10240p ...\n<span class="c"># tc BPF bağlıysa ayrıca şuna benzer bir satır olur:</span>\n<span class="c">#   qdisc clsact ffff: dev eth0 parent ffff:fff1</span>' }] },
+      { h3: '5. eBPF/ağ çekirdek ayarları', p: 'Çekirdek, eBPF JIT derleyicisini ve sertleştirmesini <code>/proc/sys/net/core</code> altındaki ayarlarla kontrol eder. JIT, eBPF bytecode\'unu yerel makine koduna çevirir — ağ programlarının hızının bir parçası. (<code>1</code>=açık, <code>0</code>=kapalı; dağıtıma göre değişir.)',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/sys/net/core/bpf_jit_enable /proc/sys/net/core/bpf_jit_harden', pre: '<span class="c">$</span> cat /proc/sys/net/core/bpf_jit_enable\n1\n<span class="c">$</span> cat /proc/sys/net/core/bpf_jit_harden\n0\n<span class="c"># bpf_jit_enable=1 → JIT açık; harden=0 → ek sertleştirme kapalı (tipik masaüstü)</span>' }] },
+      { h3: '6. XDP\'yi gerçekten denemek (kendi lab\'ında)', p: 'Üretime dokunmadan XDP yazmayı öğrenmenin en temiz yolu resmi öğreticidir; adım adım, kendi sanal makinende. Çekirdek ağacındaki <code>samples/bpf</code> ve <code>tools/testing/selftests/bpf</code> de okunabilir referanslardır.',
+        shells: [{ label: 'not', copy: 'git clone https://github.com/xdp-project/xdp-tutorial', pre: '<span class="c">$</span> git clone https://github.com/xdp-project/xdp-tutorial\n<span class="c"># adım adım XDP: paket ayrıştırma, verdict, redirect — yalnızca test VM\'inde</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Bir DDoS filtresi neden XDP\'de (sürücü seviyesi) en ucuzdur?', opts: ['XDP daha çok bellek kullanır', 'Kötü paket sk_buff oluşmadan, yığına hiç girmeden düşürülür; reddedilen paket neredeyse hiç kaynak harcamaz', 'XDP paketleri şifreler'], answer: 'Kötü paket sk_buff oluşmadan, yığına hiç girmeden düşürülür; reddedilen paket neredeyse hiç kaynak harcamaz',
+        ok: 'Doğru. En erken noktada DROP = en ucuz. Bu yüzden büyük ölçekli DDoS savunması XDP kullanır.', no: 'İpucu: paket ne kadar erken düşerse o kadar az kaynak harcar.' },
+      { q: 'XDP ile tc arasındaki temel fark nedir?', opts: ['Aynıdırlar', 'XDP daha erken/hızlıdır ve yalnızca gelen trafiği görür; tc sk_buff seviyesinde, daha fazla bağlamla ve hem gelen hem giden trafiği görür', 'tc yalnızca donanımda çalışır'], answer: 'XDP daha erken/hızlıdır ve yalnızca gelen trafiği görür; tc sk_buff seviyesinde, daha fazla bağlamla ve hem gelen hem giden trafiği görür',
+        ok: 'Doğru. Hız (XDP) vs bağlam+iki yön (tc) ödünü.', no: 'İpucu: biri daha erken ve tek yön, diğeri daha yukarıda ve iki yön.' },
+      { q: 'Cilium neden Kubernetes ağında iptables yerine eBPF kullanır?', opts: ['Moda olduğu için', 'Ölçek büyüdükçe iptables\'ın doğrusal kural taraması yavaşlarken, eBPF map tabanlı aramalar sabit zamanlı kalır', 'eBPF daha az güvenli olduğu için'], answer: 'Ölçek büyüdükçe iptables\'ın doğrusal kural taraması yavaşlarken, eBPF map tabanlı aramalar sabit zamanlı kalır',
+        ok: 'Doğru. Binlerce servis/kuralda map tabanlı sabit-zaman arama, doğrusal taramayı yener.', no: 'İpucu: kural sayısı arttıkça iki yaklaşımın maliyeti nasıl değişir?' },
+      { q: 'Bir XDP programı paket başlığına erişmeden önce neden data_end ile sınır denetimi yapmak zorundadır?', opts: ['Kod okunaklı olsun diye', 'Verifier, sınırı kanıtlanmamış her paket erişimini reddeder; bu denetim olmadan program yüklenmez', 'data_end paketi şifreler'], answer: 'Verifier, sınırı kanıtlanmamış her paket erişimini reddeder; bu denetim olmadan program yüklenmez',
+        ok: 'Doğru. Direct packet access güvenli olsun diye doğrulayıcı (verifier) sınır denetimini zorunlu kılar — kötü biçimli paket çekirdeği OOB erişime sürükleyemez.', no: 'İpucu: paket erişimini kim denetler ve kabul etmezse ne olur?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · eBPF Modül 6', title: 'Güvenlik: LSM-BPF ve runtime tespit', desc: 'eBPF ile güvenlik kararlarına katılmak ve çalışma-zamanı tehdit tespiti.' },
+  sources: [
+    { href: 'https://docs.kernel.org/networking/filter.html', text: 'Kernel: BPF ve ağ (filter)', note: 'birincil referans' },
+    { href: 'https://docs.kernel.org/networking/af_xdp.html', text: 'Kernel: AF_XDP', note: 'UMEM + halkalar' },
+    { href: 'https://docs.cilium.io/en/stable/bpf/', text: 'Cilium BPF reference guide', note: 'XDP · tc · maps' },
+    { href: 'https://docs.cilium.io/en/stable/network/kubernetes/kubeproxy-free/', text: 'Cilium: kube-proxy replacement', note: 'eBPF servis LB' },
+    { href: 'https://elixir.bootlin.com/linux/latest/C/ident/xdp_md', text: 'xdp_md / xdp_buff', note: 'XDP bağlamı (kaynak)' },
+    { href: 'https://elixir.bootlin.com/linux/latest/C/ident/xdp_do_redirect', text: 'xdp_do_redirect', note: 'REDIRECT yolu (net/core/filter.c)' },
+    { href: 'https://github.com/facebookincubator/katran', text: 'Katran (Meta)', note: 'XDP tabanlı L4 yük dengeleyici' },
+    { href: 'https://github.com/xdp-project/xdp-tutorial', text: 'XDP tutorial', note: 'uygulamalı öğretici' },
+    { href: 'https://isovalent.com/books/learning-ebpf/', text: 'Liz Rice — Learning eBPF', note: 'ağ bölümü (paraphrase)' }
+  ],
+  pageTitle: 'Ağ: XDP ve tc'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

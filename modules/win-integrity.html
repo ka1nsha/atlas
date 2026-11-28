@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Bütünlük: MIC, UAC ve kod bütünlüğü</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* lab: bütünlük katmanları */
+.layers { display: grid; gap: 8px; }
+.layers .ly { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 10px 13px; opacity: .5; transition: opacity .15s, border-color .15s, background .15s; }
+.layers .ly.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.layers .ly h4 { margin: 0; font-size: 13.5px; display: flex; justify-content: space-between; gap: 10px; }
+.layers .ly h4 .tag { font-family: var(--f-mono); font-size: 11px; color: var(--muted); }
+.layers .ly p { margin: 5px 0 0; font-size: 12.5px; color: var(--muted); }
+.layers .ly.on p { color: var(--ink); }
+.layers .ly .stops { font-size: 11.5px; color: var(--ok); margin-top: 4px; }
+/* IL merdiveni / mandatory policy bit şeritleri (linux-vm .bitstrip ailesi) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .sub { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'windows',
+  crumbs: 'windows › bütünlük › modül 12',
+  eyebrow: 'Modül 12 · Windows · Bütünlük: MIC, UAC, kod bütünlüğü',
+  titleHTML: 'DACL\'in üstündeki katmanlar: <code>MIC</code>, <code>UAC</code> ve kod bütünlüğü',
+  lede: 'Token–SID–DACL üçlüsü "kim neye erişebilir"i söyler. Ama Windows bunun üstüne, aynı kullanıcı içinde bile süreçleri birbirinden yalıtan ve çalışan kodun kaynağına güvenen bir bütünlük (integrity) mimarisi kurar. Bu modül o mimariyi iki eksende açar: <b>özne bütünlüğü</b> — Mandatory Integrity Control, UIPI, UAC\'ın bölünmüş token\'ı, AppContainer; ve <b>kod bütünlüğü</b> — Driver Signature Enforcement, HVCI/VBS, WDAC, PPL/ELAM, Credential Guard. İkisi de DACL\'in izin verdiği şeyi dahi, kök yetkinin bile aşamadığı sınırlarla kısıtlar.',
+  meta: ['~40 dk', 'ön koşul: güvenlik mimarisi (token/SID/ACL)', 'platform: Windows 10/11', 'kaynak: Microsoft Learn + Windows Internals', 'derinlik: docs + kitap + deney'],
+  ethic: 'Bu modül UAC baypasını, BYOVD\'yi ve rootkit tekniklerini yalnızca hangi korumanın onları hedeflediğini açıklamak için adlandırır; silahlandırılmış kod ya da baypas reçetesi vermez. Amaç savunma katmanlarını ve neden böyle kurulduklarını anlamaktır.',
+  intuition: {
+    paras: [
+      'Erişim denetimi (access check, [[win-security-model]]) tek başına yetmez: bir web tarayıcısının içerik işleyen süreci ile kullanıcının belgeleri <em>aynı kullanıcı kimliğine</em> aittir, yani DACL ikisine de izin verir. Renderer ele geçirilirse DACL\'e göre belgelere yazabilmesi gerekirdi. Windows bunu önlemek için DACL\'in <b>altına ve üstüne</b> ikinci bir eksen koyar: <strong>Mandatory Integrity Control (MIC)</strong>. Her özneye ve nesneye bir <b>bütünlük seviyesi (integrity level)</b> verilir ve düşük bütünlükteki bir süreç, DACL izin verse bile daha yüksek bütünlükteki bir nesneye <em>yazamaz</em> (no-write-up). Sandbox\'ın, UAC\'ın ve korumalı mod tarayıcıların temeli budur.',
+      'İkinci soru şudur: <em>bu kod gerçekten çalışmalı mı?</em> Erişim denetimi veriye erişimi yönetir; <strong>kod bütünlüğü (code integrity)</strong> ise <b>hangi kodun yürütülebileceğini</b> yönetir. Driver Signature Enforcement imzasız çekirdek sürücüsünü reddeder; HVCI (hypervisor-enforced code integrity) çekirdek bellek sayfalarının imzalı ve "ya yazılır ya çalıştırılır" (W^X) olmasını hipervizörle garanti eder — çekirdeğin kendisi ele geçse bile. WDAC uygulama düzeyinde beyaz liste (allow-list) uygular. En altta <strong>VBS (Virtualization-Based Security)</strong> durur: "en yetkili bileşen" artık normal çekirdek değil, hipervizörün altındaki secure kernel\'dir (VTL1). Bu, güven sınırını çekirdeğin bile dışına taşıyan modern Windows güvenlik cephesidir.'
+    ],
+    ideas: [
+      { b: 'Bütünlük ≠ izin', span: 'DACL "kime izin var"; MIC "yukarı yazamazsın" der. MIC, DACL evet dese bile düşük bütünlükten yükseğe yazmayı keser — no-write-up.' },
+      { b: 'UAC bir sınır değil', span: 'Yönetici iki token taşır; gündelik işler Medium IL filtered token\'da koşar. Microsoft UAC\'ı bir güvenlik sınırı değil, bir ayrışma/kolaylık katmanı sayar.' },
+      { b: 'Güven sınırı yükselir', span: 'DSE/PatchGuard çekirdekle aynı seviyede; HVCI/VBS kararı VTL1\'e taşır. Kök yetki bile VTL1 belleğini değiştiremez.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir kernel saldırısı katmanlara nasıl çarpar?',
+    intro: 'Bir saldırganın imzasız bir sürücüyle çekirdeğe girip bir güvenlik callback\'ini silmeye çalıştığını varsay. Her adımda hangi koruma katmanının yolu kestiğini izle. (Bu, kod-bütünlüğü ekseninin savunma şemasıdır; saldırı reçetesi değildir.)',
+    codeLabel: 'kavramsal senaryo',
+    cmd: '(lab · savunma analizi)',
+    foot: 'Bu bir savunma şemasıdır; saldırı reçetesi değildir. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// saldırganın hedefi:</span>' },
+      { t: '// imzasız sürücü yükle' },
+      { t: '// SSDT / callback yapısını yamala' },
+      { t: '// EDR\'ı kör et' },
+      { t: '<span class="c">// her adım bir katmana çarpar</span>' }
+    ],
+    steps: [
+      { pc: [2], title: 'İmzasız sürücü → DSE', on: 0,
+        text: '<b>Driver Signature Enforcement</b> imzasız kernel sürücüsünün yüklenmesini reddeder. Saldırgan ya geçerli imzalı ama zafiyetli bir sürücüyü kötüye kullanmaya (BYOVD) zorlanır ya da burada durur. Bu, saldırı yüzeyini meşru-imzalı sürücülerle sınırlar.',
+        term: ['sürücü yükleme: imza yok → REDDEDİLDİ', 'DSE: imzasız kod çekirdeğe giremez'] },
+      { pc: [3], title: 'SSDT yaması → PatchGuard', on: 1,
+        text: 'Saldırgan bir şekilde çekirdekte kod çalıştırsa ve SSDT\'yi veya başka bir kritik yapıyı yamalasa, <b>Kernel Patch Protection (PatchGuard)</b> bu yapıları periyodik denetler. Bir uyuşmazlık görülürse sistem bilerek <code>CRITICAL_STRUCTURE_CORRUPTION</code> ile çöker — kurcalama gizli kalamaz.',
+        term: ['SSDT bütünlük denetimi: UYUŞMAZLIK', 'PatchGuard → bug check (bilinçli çökme)'] },
+      { pc: [4], title: 'EDR\'ı susturmak → PPL', on: 2,
+        text: 'Saldırgan güvenlik sürecini sonlandırmak/kurcalamak isterse, <b>Protected Process Light</b> engel olur: EDR/AV süreçleri PPL ile korunur ve normal yönetici bile onların belleğine yazamaz ya da onları öldüremez. Savunmanın kendisi bir güven sınırıyla sarılıdır.',
+        term: ['OpenProcess(EDR) → ERİŞİM REDDEDİLDİ (PPL)', 'güvenlik süreci korunuyor'] },
+      { pc: [5], title: 'Kod bütünlüğü → HVCI', on: 3,
+        text: 'En güçlü katman: <b>VBS/HVCI</b> hipervizör yardımıyla çekirdek belleğinde "yazılabilir VE çalıştırılabilir" sayfaların olmasını engeller ve yalnızca imzalı kod sayfalarının çalışmasına izin verir. Çekirdeğin kendisi bile bu kuralı değiştiremez — çünkü kuralı daha ayrıcalıklı bir secure kernel (VTL1) uygular. Birçok klasik rootkit tekniği burada donanımla imkânsızlaşır.',
+        term: ['yeni kernel kodu: imzasız → çalıştırılamaz', 'HVCI (VTL1): kök yetki bile aşamaz'] }
+    ],
+    render: function (s, el, u) {
+      var ls = [
+        { h: 'DSE', tag: 'sürücü imzası', p: 'İmzasız kernel sürücüsünü reddeder.', stops: 'durdurur: imzasız sürücü girişi' },
+        { h: 'PatchGuard (KPP)', tag: 'kritik yapı denetimi', p: 'SSDT/callback kurcalamasını tespit eder, sistemi çökertir.', stops: 'durdurur: SSDT/DKOM yaması (tespit)' },
+        { h: 'PPL', tag: 'süreç koruması', p: 'Güvenlik süreçlerini yöneticiden bile korur.', stops: 'durdurur: EDR\'ı susturma' },
+        { h: 'VBS / HVCI', tag: 'hipervizör · kod bütünlüğü', p: 'İmzasız kernel kodunu donanımla engeller.', stops: 'durdurur: imzasız kernel kodu (imkânsızlık)' }
+      ];
+      el.innerHTML = '<p class="lab-label">Bütünlük katmanları</p><div class="layers">' +
+        ls.map(function (x, i) {
+          var on = (i === s.on) ? ' on' : '';
+          return '<div class="ly' + on + '"><h4>' + x.h + '<span class="tag">' + x.tag + '</span></h4><p>' + x.p +
+            '</p><div class="stops">✓ ' + x.stops + '</div></div>';
+        }).join('') + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: bütünlüğün iki ekseni',
+    html: `<p class="lead">Bu bölüm bütünlüğü iki eksende açar. <strong>Özne bütünlüğü</strong> — aynı kullanıcı içinde süreçleri yalıtan Mandatory Integrity Control, UIPI, UAC ve AppContainer — DACL\'in izin verdiğini dahi kısıtlar. <strong>Kod bütünlüğü</strong> — DSE, HVCI/VBS, WDAC, PPL/ELAM, Credential Guard — hangi kodun hangi güven seviyesinde çalışabileceğini belirler. Anlatım Microsoft Learn belgelerine ve <i>Windows Internals</i> kitabına dayanır; metin birebir aktarılmaz, Türkçe özetlenir. MIC/UAC\'ın temel tanıtımı [[win-security-model]] modülündedir; burada aynı mekanizmaları spec ve kitap seviyesinde derinleştirip kod bütünlüğüyle birleştiririz.</p>
+
+<h3>1. Mandatory Integrity Control: DACL\'in altındaki zorunlu kat</h3>
+<p>DACL <em>discretionary</em>\'dir: kaynağın sahibi kuralı belirler. MIC ise <strong>mandatory</strong> (zorunlu)\'dur: kural sahibin elinde değildir, sistem dayatır. Her token ve her securable nesne bir <strong>integrity level (IL)</strong> taşır; nesnenin IL\'i, SACL içindeki bir <strong>mandatory label ACE</strong>\'sinde (<code>SYSTEM_MANDATORY_LABEL_ACE</code>) bir SID olarak tutulur. Varsayılan politika <strong>no-write-up</strong>: token\'ın IL\'i nesnenin label\'ından düşükse, yazma istekleri <em>DACL\'e bakılmadan önce</em> reddedilir. Böylece "aynı kullanıcı, farklı güven" ayrımı mümkün olur — bir Low IL süreç, kullanıcının Medium IL belgelerine DACL evet dese bile yazamaz.</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">S-1-16-0 · 0x0000</span><span class="nm">Untrusted</span><span class="sub">anonim / çok kısıtlı token</span></div>
+  <div class="bitcell sec"><span class="r">S-1-16-4096 · 0x1000</span><span class="nm">Low</span><span class="sub">AppContainer, korumalı mod tarayıcı sekmesi</span></div>
+  <div class="bitcell k"><span class="r">S-1-16-8192 · 0x2000</span><span class="nm">Medium</span><span class="sub">sıradan kullanıcı süreçleri (varsayılan)</span></div>
+  <div class="bitcell ok"><span class="r">S-1-16-12288 · 0x3000</span><span class="nm">High</span><span class="sub">yükseltilmiş (elevated) yönetici</span></div>
+  <div class="bitcell ok"><span class="r">S-1-16-16384 · 0x4000</span><span class="nm">System</span><span class="sub">SYSTEM / çekirdek hizmetleri</span></div>
+  <span class="legend">IL bir SID\x27dir (identifier authority 16). RID değeri 0x1000 adımlarla artar; ortada Medium Plus (0x2100) gibi ara seviyeler de tanımlı. Kural: düşük IL yüksek nesneye yazamaz.</span>
+</div>
+<p>Label ACE\'si yalnızca "hangi seviye"yi değil, <em>hangi politikanın</em> uygulanacağını da taşır. Mandatory policy üç bayrağın birleşimidir — varsayılan yalnızca ilkidir:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">0x1</span><span class="nm">NO_WRITE_UP</span><span class="sub">düşük IL, yüksek nesneye yazamaz (varsayılan)</span></div>
+  <div class="bitcell"><span class="r">0x2</span><span class="nm">NO_READ_UP</span><span class="sub">düşük IL, yüksek nesneyi okuyamaz — süreç token\x27larına uygulanır (sandbox için kritik)</span></div>
+  <div class="bitcell"><span class="r">0x4</span><span class="nm">NO_EXECUTE_UP</span><span class="sub">düşük IL, yüksek nesneyi çalıştıramaz / çağıramaz</span></div>
+  <span class="legend">SYSTEM_MANDATORY_LABEL_* policy bitleri. Çoğu dosya yalnızca NO_WRITE_UP taşır; bu yüzden Low bir süreç Medium bir dosyayı okuyabilir ama yazamaz. NO_READ_UP\x27ın asıl değeri, yüksek IL süreçlerin belleğine/token\x27ına erişimi kesmesidir.</span>
+</div>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Mandatory Integrity Control</div><p>Belge MIC\'i, erişim denetiminde DACL kontrolünden <em>önce</em> uygulanan bir bütünlük mekanizması olarak tanımlar: her principal ve securable nesne bir integrity level taşır; label nesnenin SACL\'inde bir SID (identifier authority 16) olarak tutulur. Varsayılan no-write-up politikasıyla, token\'ın seviyesi nesnenin label\'ından düşükse yazma erişimi engellenir. Seviyeler Untrusted &lt; Low &lt; Medium &lt; High &lt; System olarak sıralıdır.</p></div>
+<div class="manpage src-book"><div class="ref">Windows Internals · Böl. 7 — Integrity levels</div><p>Kitap integrity level\'ı erişim denetiminin "sıfırıncı aşaması" gibi anlatır: SRM token\'ın IL\'ini nesnenin mandatory label\'ıyla kıyaslar ve politika no-write-up ise düşük-özneden-yüksek-nesneye yazmayı DACL değerlendirilmeden keser. Vurgu: IL bir <em>izin</em> değil bir <em>tavan</em>dır — token ne kadar yetkili olursa olsun, kendi seviyesinin üstündeki nesnelere yazamaz. Bir sürecin IL\'i, onu başlatan token\'dan miras alınır ve çalışırken düşürülebilir ama kendiliğinden yükseltilemez. (paraphrase)</p></div>
+
+<h3>2. UIPI: pencere mesajı sınırı ve shatter saldırıları</h3>
+<p>MIC yalnızca dosya/registry gibi kernel nesnelerini korumaz; GUI dünyasında da bir karşılığı vardır: <strong>UIPI (User Interface Privilege Isolation)</strong>. Klasik Windows\'ta aynı masaüstündeki her pencere birbirine mesaj (window message) gönderebiliyordu. Bir saldırgan düşük yetkili bir süreçten, yüksek yetkili bir sürecin penceresine özenle hazırlanmış mesajlar (ör. <code>WM_TIMER</code>, <code>WM_COPYDATA</code>) yollayıp o süreçte kod çalıştırabiliyordu — buna <strong>shatter attack</strong> denir.</p>
+<p>UIPI bunu bütünlük ekseniyle keser: <b>düşük IL bir süreç, daha yüksek IL bir pencereye mesaj gönderemez</b>. Mesaj sessizce düşürülür. İstisnalar açıkça yönetilir: bir süreç belirli mesajları beyaz listeye almak için <code>ChangeWindowMessageFilter(Ex)</code> çağırır. Böylece UIPI, MIC\'in "no-write-up" fikrini pencere mesajı düzeyine taşır — GUI, bütünlük sınırını delen bir yan kapı olmaktan çıkar.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · UIPI / ChangeWindowMessageFilter</div><p>Belge, UIPI\'nin düşük bütünlükteki süreçlerin yüksek bütünlükteki süreçlerin pencerelerine mesaj enjekte etmesini engellediğini anlatır. Daha ayrıcalıklı bir süreç belirli mesajları açıkça kabul etmek isterse message filter\'ı değiştirir; aksi halde düşük IL\'den gelen mesajlar engellenir. Amaç, pencere mesajı mekanizmasının bir yetki yükseltme kanalına dönüşmesini önlemektir.</p></div>
+
+<h3>3. UAC içi: bölünmüş token, consent ve secure desktop</h3>
+<p>Bir yönetici hesabıyla oturum açtığında LSA sana <em>iki</em> token üretir ve ilişkilendirir (linked tokens): tam yetkili bir yönetici token\'ı (<b>High IL</b>, tüm güçlü privilege\'lar açık) ve ondan süzülmüş bir <strong>filtered token</strong> (<b>Medium IL</b>, Administrators grubu <code>UseForDenyOnly</code>\'ye indirgenmiş, <code>SeDebug</code>/<code>SeTakeOwnership</code> gibi güçlü privilege\'lar sökülmüş). Gündelik süreçlerin hepsi <b>filtered token</b> altında koşar: yönetici olsan bile normalde Medium IL\'desin ve admin yetkilerini taşımıyorsun. <strong>User Account Control (UAC)</strong>\'ın kalbi bu <em>split token</em>\'dır.</p>
+<p>Yükseltme (elevation) gerektiğinde <strong>Application Information Service (AppInfo)</strong> devreye girer ve <code>consent.exe</code> aracılığıyla onay istemini <strong>secure desktop</strong>\'ta gösterir — normal masaüstünden yalıtılmış, başka süreçlerin ekran görüntüsü alıp tıklama taklit edemediği ayrı bir masaüstü. Kullanıcı onaylarsa AppInfo sürece tam yetkili linked token\'ı verir ve süreç High IL\'de başlar. Böylece "yöneticiyim" ile "şu an yönetici yetkileriyle çalışıyorum" ayrışır.</p>
+<p>Bir uygulama ne tür yükseltme istediğini, manifest\'indeki <code>requestedExecutionLevel</code> ile bildirir: <code>asInvoker</code> (yükseltme yok, çağıranın token\'ı), <code>highestAvailable</code> (mümkünse yükselt) ya da <code>requireAdministrator</code> (mutlaka High IL). Ek olarak Windows, kullanıcı dostu olmak için bazı imzalı sistem ikililerine <strong>auto-elevation</strong> tanır: belirli Microsoft-imzalı binary\'ler ve COM nesneleri, uygun bir manifest (<code>autoElevate=true</code>) ve güvenilen bir dizinden (ör. <code>System32</code>) çalıştıklarında kullanıcıya sormadan yükselir.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · UAC ve virtualization</div><p>Kitap UAC\'ın özünün split token olduğunu anlatır: LSA oturum açışta yönetici için iki token üretip ilişkilendirir; filtered olanı varsayılan süreçlere bağlanır, elevation ise bağlı tam token\'ı yeni süreç için etkinleştirmekten ibarettir. Eski uygulamalar için ek olarak dosya/registry sanallaştırması tanımlanır (<code>Program Files</code>\'a ya da <code>HKLM</code>\'ye yazma girişimini kullanıcı başına bir konuma, ör. <code>VirtualStore</code>\'a yönlendirme) — amaç least-privilege\'ı bozan eski yazılımı kırmadan Medium IL\'de tutmaktır. (paraphrase)</p></div>
+
+<h3>4. "UAC bir güvenlik sınırı değil" — ve baypaslar bir kavram olarak</h3>
+<p>Microsoft, UAC\'ın bir <em>güvenlik sınırı (security boundary)</em> olmadığını açıkça söyler: amaç kötü amaçlı kodu durdurmak değil, geliştiricileri ve kullanıcıları least-privilege\'a alıştıran bir <b>ayrışma/kolaylık katmanı</b> sunmaktır. Bunun pratik anlamı: aynı masaüstünde zaten Medium IL\'de kod çalıştırabilen bir saldırgan için, onaysız High IL\'ye geçmek "sömürülen bir zafiyet" değil, <em>tasarımın kapsamadığı</em> bir sınıf sayılır. İşte <strong>UAC bypass</strong>\'lar bu boşlukta yaşar.</p>
+<p>Bunları kavramsal olarak tanımak savunma için önemlidir (bu modül silahlandırılmış teknik vermez, yalnızca bir baypasın <em>neyi</em> başarması gerektiğini sınıflandırır):</p>
+<div class="deflist">
+<div><dt>Auto-elevating binary\'yi kandırmak</dt><dd>Zaten sessizce yükselen güvenilir bir sistem aracını, saldırganın kontrol ettiği bir yan işi (ör. bir DLL yükleme, bir alt süreç başlatma) yapmaya yönlendirmek — confused deputy. Savunma: auto-elevate listesinin dar tutulması, güvenilen dizin/imza doğrulaması.</dd></div>
+<div><dt>COM elevation moniker kötüye kullanımı</dt><dd>Yükseltilmiş çalışan bazı COM nesnelerini (elevated COM) Medium IL\'den çağırıp onların yetkisini ödünç almak. Savunma: COM nesnelerinin çağıran IL\'ini doğrulaması.</dd></div>
+<div><dt>Registry / ortam manipülasyonu</dt><dd>Auto-elevate bir sürecin okuduğu bir registry anahtarını ya da ortam değişkenini (Medium IL\'den yazılabilir bir yerde) önceden kurcalayıp onu saldırgan komutuna yönlendirmek. Savunma: yüksek IL süreçlerin düşük IL yazılabilir girdilere güvenmemesi.</dd></div>
+</div>
+<p>Hepsi aynı dersi verir: bu teknikler bir <em>bug</em> değil, UAC\'ın <em>tasarım sınırını</em> kullanır — bu yüzden "düzeltilmeleri" bazen zaman alır ve asıl savunma, kritik işler için gerçek bir güvenlik sınırına (ayrı kullanıcı, ayrı oturum, VBS) güvenmektir. Silahlandırılmış analiz ve kamuya açık vakalar Ofansif izlekte ele alınır: [[win-offense]].</p>
+
+<h3>5. Protected Mode ve AppContainer: Low IL sandbox</h3>
+<p>MIC\'in sandbox potansiyeli ilk kez <strong>Protected Mode</strong> ile (eski Internet Explorer) kullanıldı: içerik işleyen süreç Low IL\'de koşar, böylece ele geçse bile kullanıcının Medium IL dosyalarına yazamaz. Modern karşılığı <strong>AppContainer</strong>\'dır: süreç yine Low IL\'dedir <em>ve</em> token\'ı bir <b>package SID</b> (identifier authority 15, <code>S-1-15-2-…</code>) ile damgalanır; ayrıca yalnızca açıkça verilmiş <b>capability SID</b>\'lerini (<code>S-1-15-3-…</code>) taşır. Erişim kararı artık sadece kullanıcı SID\'ine değil, bu capability\'lere de bakar: AppContainer\'daki süreç, kullanıcı o kaynağa erişebilse bile ilgili capability\'si yoksa erişemez — yani bir <em>allow-list</em> sandbox\'ı.</p>
+<p>AppContainer\'ın ayrıntısı ve capability SID modeli [[win-security-model]] modülündedir; UWP uygulamaları ve modern tarayıcı renderer\'ları bu kutuda koşar ve Windows\'un genel sandbox/izolasyon teknolojileri [[win-defense]]\'de ele alınır. Kavram olarak bu, [[android-sandbox]]\'taki per-app izin + GID modeliyle akrabadır: ikisi de "ele geçen bileşen yalnızca kendisine verileni görsün" der.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · AppContainer isolation</div><p>Belge AppContainer\'ı, bir sürecin yalnızca kendisine açıkça verilen kaynaklara erişebildiği bir izolasyon mekanizması olarak tanımlar: süreç düşük ayrıcalıkla (Low IL) çalışır, benzersiz bir package kimliğine sahiptir ve ağ, dosya kütüphaneleri, cihazlar gibi yetenekler ancak uygulama bildiriminde beyan edilip capability olarak verildiğinde erişilebilir. Varsayılan erişim yoktur; model allow-list temellidir.</p></div>
+
+<h3>6. Kod bütünlüğü (CI) ve Driver Signature Enforcement</h3>
+<p>Buraya kadar <em>özne</em> bütünlüğüydü. İkinci eksen <strong>kod bütünlüğü (Code Integrity, CI)</strong>: çekirdeğin, yürütülecek kodun imzasını doğrulaması. En görünür parçası <strong>Driver Signature Enforcement (DSE)</strong>\'dir: 64-bit Windows, çekirdek moduna yüklenecek her sürücünün geçerli bir dijital imza taşımasını zorunlu kılar. Üretici sürücüyü imzalar; donanım sürücüleri ayrıca Microsoft\'un <strong>WHQL</strong> (Windows Hardware Quality Labs) süreciyle imzalanır. İmzasız bir sürücü yükleme girişimi reddedilir — lab\'daki ilk katman budur.</p>
+<p>DSE\'nin zayıf noktası imzasız koda karşı olmasıdır, <em>zafiyetli</em> koda karşı değil: saldırgan geçerli imzalı ama güvenlik açığı olan bir sürücüyü yükleyip onun üzerinden çekirdek belleğine yazabilir. Bu tekniğe <strong>BYOVD (Bring Your Own Vulnerable Driver)</strong> denir ([[win-driver-anatomy]]). Microsoft\'un yanıtı bir <b>zafiyetli sürücü engelleme listesi</b> (vulnerable driver blocklist) tutmak ve bunu HVCI/WDAC ile zorlamaktır. Böylece "imzalı = güvenli" varsayımının deliği kapatılmaya çalışılır.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Kernel-Mode Code Signing Policy (DSE)</div><p>Belge, 64-bit Windows\'ta çekirdek moduna yüklenen sürücülerin geçerli bir imza taşıması gerektiğini anlatır: imza doğrulanamayan bir sürücü yüklenmez. İmzalama güven zincirine (trusted root) dayanır ve donanım sürücüleri WHQL imzasıyla dağıtılır. Test/geliştirme için test-signing modu vardır ama bu, sistemde görünür bir uyarı ve ayrı bir güven modeli gerektirir.</p></div>
+
+<h3>7. HVCI / Memory Integrity: hipervizörün garanti ettiği W^X</h3>
+<p>DSE "yüklenirken imzalı mıydı"yı denetler; ama çekirdekte zaten kod çalıştırabilen bir saldırgan, çalışma anında yeni, imzasız kod sayfaları oluşturmayı deneyebilir. <strong>HVCI (Hypervisor-enforced Code Integrity, kullanıcı arayüzünde "Memory Integrity")</strong> bunu kapatır: çekirdek-modu kod bütünlüğü denetimini, normal çekirdeğin (VTL0) <em>dışındaki</em> bir güven alanında — VBS\'in secure kernel\'inde (VTL1) — çalıştırır. Kural ikilidir: çekirdek bellek sayfaları ya <b>yazılabilir ya da çalıştırılabilir</b>, ikisi birden asla (W^X); ve bir sayfa çalıştırılabilir yapılmadan önce imzası VTL1 tarafından doğrulanır.</p>
+<p>Kritik nokta şudur: <b>çekirdeğin kendisi bile bu kuralı değiştiremez</b>, çünkü sayfa tablolarının yürütme izinleri VTL0\'dan değil VTL1\'den yönetilir (ikinci seviye adres çevirisi / SLAT ile donanımsal olarak ayrılır). Bu, çekirdek tam ele geçse dahi imzasız kernel kodu çalıştırmayı ve çoğu klasik rootkit primitifini imkânsıza yakın kılar — ve BYOVD\'ye karşı en etkili tek savunma katmanlarından biridir ([[offensive-kernel]]).</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Memory integrity (HVCI)</div><p class="orig">Memory integrity is a critical component that protects and hardens Windows by running kernel mode code integrity within the isolated virtual environment of VBS.</p><p>Memory integrity (HVCI), çekirdek-modu kod bütünlüğü denetimini VBS\'in izole sanal ortamında çalıştırır ve sistemi tehlikeye atabilecek çekirdek bellek tahsislerini kısıtlar. Sonuç: çekirdekte imzasız kod çalıştırmak ve belleği keyfî yürütülebilir yapmak çok zorlaşır — VBS, donanım sanallaştırmasıyla güvenlik sınırlarını çekirdeğin bile dışına taşıyarak "çekirdek ele geçirilse bile" modelini güçlendirir.</p></div>
+
+<h3>8. WDAC, Device Guard, Smart App Control: uygulama beyaz listesi</h3>
+<p>DSE/HVCI çekirdek kodunu yönetir; kullanıcı modunda <em>hangi uygulamaların</em> çalışabileceğini ise <strong>WDAC (Windows Defender Application Control, yeni adıyla App Control for Business)</strong> yönetir. WDAC bir <b>beyaz liste politikası</b>dır: hangi imzalayıcıların, hash\'lerin ya da yolların çalıştırılmasına izin verildiğini bir policy dosyasıyla tanımlar; listede olmayan her şey — meşru görünse bile — reddedilir. Bu, kara-liste (imza) temelli AV\'nin tersidir: "bilinen kötüyü engelle" yerine "bilinen iyiye izin ver".</p>
+<div class="deflist">
+<div><dt>Device Guard</dt><dd>WDAC + HVCI + Secure Boot\'u birlikte paketleyen eski şemsiye ad: kod bütünlüğü politikasını donanım köküne bağlar.</dd></div>
+<div><dt>Smart App Control (SAC)</dt><dd>Windows 11\'de tüketiciye yönelik, bulut-destekli güven kararıyla çalışan hafif bir WDAC uygulaması: imzasız/az bilinen uygulamaları bir reputation hizmetiyle değerlendirip engeller. Temiz kurulumda açılır; kapatılırsa yeniden kurulum olmadan geri açılamaz.</dd></div>
+<div><dt>PPL ve ELAM</dt><dd><b>Protected Process Light</b> AV/EDR süreçlerini korur (lab\'daki katman); <b>ELAM (Early Launch Anti-Malware)</b> ise anti-malware sürücüsünün diğer boot sürücülerinden <em>önce</em> yüklenip onları denetlemesini sağlar — güven zincirini açılışa taşır. PPL\'in süreç-koruma tarafı [[win-process]]\'te açılır.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Application Control (WDAC)</div><p>Belge WDAC\'ı, bir sistemde hangi sürücü ve uygulamaların çalışabileceğini kısıtlayan bir politika mekanizması olarak tanımlar: izin verilen kod imzalayıcı, dosya özelliği ya da reputation temelinde tanımlanır ve politikaya uymayan kod çalıştırılmaz. Politika HVCI ile birlikte zorlandığında ("enforced") kernel düzeyinde dayatılır; bu, imzalı-ama-zafiyetli sürücü engellemenin de taşıyıcısıdır.</p></div>
+
+<h3>9. Credential Guard: sırların VTL1\'e taşınması</h3>
+<p>VBS\'in bir diğer uygulaması doğrudan kimlik doğrulamaya dokunur. Klasik olarak LSASS ([[win-auth]]) kullanıcı sırlarını (NTLM hash\'leri, Kerberos bilet anahtarları) kendi süreç belleğinde tutardı; çekirdek ya da yönetici yetkisi elde eden bir saldırgan bunları okuyup "pass-the-hash / pass-the-ticket" ile yayılabiliyordu. <strong>Credential Guard</strong> bu sırları normal LSASS\'ten alıp VTL1\'deki izole bir süreçte (<code>LSAIso</code>, Isolated User Mode) saklar. VTL0\'daki LSASS yalnızca gerekli kriptografik işlemler için VTL1\'e <em>istek</em> gönderir; ham sırlar hiçbir zaman normal çekirdeğin görebileceği belleğe inmez.</p>
+<p>Sonuç: çekirdeği ele geçiren bir saldırgan bile sırların kendisine değil, yalnızca VTL1\'in sunduğu dar bir arayüze erişir. Bu, "en yetkili bileşen" sorusunun cevabını yine yukarı taşır — kimlik bilgisi hırsızlığını, tek bir süreç belleği okumasından, aşılması çok daha zor bir VTL sınırını delmeye dönüştürür.</p>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Credential Guard</div><p>Belge Credential Guard\'ı, VBS kullanarak sırları normal işletim sisteminden izole eden bir koruma olarak tanımlar: yalnızca ayrıcalıklı sistem yazılımının erişebileceği bir ortamda tutulan kimlik bilgilerine, normal LSASS süreci ya da onu ele geçiren kod doğrudan ulaşamaz. Amaç, pass-the-hash ve pass-the-ticket gibi kimlik bilgisi yeniden kullanım saldırılarını kırmaktır.</p></div>
+
+<h3>10. VBS şemsiyesi: VTL0/VTL1 ve karşılaştırma</h3>
+<p>HVCI, Credential Guard ve diğerleri tek bir temelin uygulamalarıdır: <strong>VBS (Virtualization-Based Security)</strong>. VBS, Windows\'un altına ince bir hipervizör (Hyper-V tabanlı) koyar ve belleği iki <strong>Virtual Trust Level</strong>\'a böler: <b>VTL0</b> (normal dünya — çekirdek ve kullanıcı modu dâhil her zamanki Windows) ve <b>VTL1</b> (secure world — <em>secure kernel</em> ve <em>Isolated User Mode</em>). VTL1, VTL0\'dan donanımsal olarak (SLAT, ikinci seviye sayfa tabloları) izole edilir; VTL0\'ın kök yetkisi bile VTL1 belleğini okuyup yazamaz. Böylece en kritik güvenlik kararları (kod imzası doğrulama, sır saklama, kritik yapı koruması — HyperGuard) çekirdeğin <em>üstünde</em> bir güven seviyesine çıkar.</p>
+<p>Bu fikir Windows\'a özgü değil, bir <em>mimari desen</em>dir. Kavramsal akrabaları:</p>
+<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Eksen</th><th>Windows</th><th>macOS / Android</th></tr></thead><tbody>
+<tr><td>Özne bütünlüğü (aynı kullanıcı içinde)</td><td>MIC (IL + no-write-up), AppContainer</td><td>macOS Sandbox / Seatbelt; Android SELinux + per-app UID — [[android-sandbox]]</td></tr>
+<tr><td>Root/admin\'i bile kısıtlayan sistem bütünlüğü</td><td>WDAC enforced + HVCI</td><td>macOS SIP (root\'u kısıtlar) — [[macos-sip]]</td></tr>
+<tr><td>Çekirdeğin üstünde bir güven seviyesi</td><td>VBS: VTL1 secure kernel</td><td>Apple Silicon PPL/SPTM — [[macos-mitigations]]; ARM TrustZone secure world — [[android-trustzone]]</td></tr>
+<tr><td>Sırların izolasyonu</td><td>Credential Guard (LSAIso, VTL1)</td><td>Secure Enclave / SEP — donanım kök</td></tr>
+</tbody></table></div>
+<p>Özetle Windows, Unix-tarzı tek eksenli (token/DACL) modelin üstüne iki dik eksen ekler: <strong>bütünlük</strong> (MIC/UAC/AppContainer — aynı kullanıcı içinde yalıtım) ve <strong>kod güveni</strong> (DSE/HVCI/WDAC/VBS — hangi kod, hangi seviyede). İkisi de aynı soruyu sorar: <em>bu özne/kod, DACL izin verse bile, gerçekten buna yetkili mi?</em> Çekirdek bütünlüğünün klasik katmanları (PatchGuard, DSE, PPL, HVCI) lab\'da; özne bütünlüğünün temeli ise [[win-security-model]]\'de — bu modül ikisini tek bir "bütünlük" çatısı altında birleştirir.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: iki bütünlük kararı',
+    html: '<p class="prose">Bütünlüğün iki ekseni iki ayrı yerde karar verir. <b>MIC</b> kararı erişim denetiminin içinde, <strong>SeAccessCheck</strong>\'in daha DACL\'e gelmeden önceki aşamasında verilir. <b>Kod bütünlüğü</b> kararı ise sürücü yükleme yolunda, Code Integrity bileşeni (<code>ci.dll</code>) ve HVCI açıksa VTL1\'deki secure kernel tarafından verilir. Aşağıda iki zincir. (Dışa açık API ve sıra Microsoft\'un belgelediği modeldir; bazı iç rutin adları sürümden sürüme değişir ve resmî belgelenmez — bkz. belirsizlikler.)</p>' +
+      '<p class="prose" style="margin-top:12px"><b>Zincir 1 — MIC no-write-up:</b> Low IL bir süreç (ör. tarayıcı renderer\'ı) kullanıcının Medium IL bir belgesine yazmak istiyor; DACL kullanıcıya yazmaya izin veriyor.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CreateFile(..., GENERIC_WRITE, ...)</span><span class="where">user mode · Low IL süreç</span><p>Renderer belgeyi yazmak için açmak ister. Çağrı <code>ntdll!NtCreateFile</code>\'a iner ve bir syscall ile çekirdeğe geçer. Token Low IL taşır.</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · user mode → kernel mode</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ObOpenObjectByName → security descriptor</span><span class="where">ntoskrnl · Object Manager</span><p>Object Manager belgeyi bulur ve security descriptor\'ını alır: owner, DACL ve SACL. SACL içinde nesnenin <strong>mandatory label ACE</strong>\'si (Medium = S-1-16-8192) vardır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SeAccessCheck → mandatory integrity aşaması</span><span class="where">ntoskrnl · Security Reference Monitor</span><p>SRM <em>DACL\'den önce</em> bütünlüğü değerlendirir: token IL\'i (Low) nesnenin label\'ıyla (Medium) kıyaslanır. İstek yazma (write) ve politika <code>NO_WRITE_UP</code> olduğu için, Low &lt; Medium → yazma izni daha bu aşamada elenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">DACL hiç değerlendirilmeden → STATUS_ACCESS_DENIED</span><span class="where">ntoskrnl · SRM</span><p>DACL kullanıcıya yazmaya izin verse bile sıra DACL\'e gelmez; mandatory kontrol zaten write bitini düşürdü. Handle açılmaz, <code>ERROR_ACCESS_DENIED</code> (0x5) döner. (Okuma istenseydi NO_READ_UP yoksa geçerdi.)</p></div></li>' +
+      '<li class="boundary"><div>sonuç · no-write-up: DACL değil bütünlük kesti</div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px"><b>Zincir 2 — DSE / kod bütünlüğü:</b> bir süreç yeni bir çekirdek sürücüsü yüklemek istiyor.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NtLoadDriver(servis)</span><span class="where">user mode · SeLoadDriverPrivilege gerekli</span><p>Sürücü yüklemek ayrıcalıklı bir işlemdir; çağıran <code>SeLoadDriverPrivilege</code> taşımalıdır. İstek çekirdeğe geçer.</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · user → kernel</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">IopLoadDriver → MmLoadSystemImage</span><span class="where">ntoskrnl · I/O + Memory Manager</span><p>Sürücü imajı belleğe haritalanırken, kod bütünlüğü doğrulaması tetiklenir. Bu noktada henüz hiçbir sürücü kodu çalışmadı.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ci.dll · imza / katalog doğrulama</span><span class="where">Code Integrity (ci.dll)</span><p>Code Integrity bileşeni imajın imzasını (embedded ya da güvenli bir katalog üzerinden) güven köküne karşı doğrular. İmza yoksa/geçersizse yükleme reddedilir (DSE). WDAC politikası varsa, imza geçerli olsa bile "izin verilenler listesinde mi" ve "engellenen zafiyetli sürücü mü" de burada sorulur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">HVCI açıksa → VTL1 son sözü söyler</span><span class="where">secure kernel · VTL1</span><p>HVCI etkinse kod bütünlüğü kararı VTL0\'daki çekirdeğe bırakılmaz: imaj sayfalarının yürütülebilir işaretlenmesi VTL1 tarafından onaylanır ve sayfa W^X kuralına tabidir. VTL0 ele geçmiş olsa bile imzasız sayfa çalıştırılamaz.</p></div></li>' +
+      '<li class="boundary"><div>imza + politika geçerse → sürücü yüklenir; yoksa reddedilir</div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Özet: MIC kararı erişim denetiminin içinde, kimliğe değil <em>bütünlük seviyesine</em> göre, DACL\'den önce verilir; kod bütünlüğü kararı ise yükleme yolunda imzaya ve politikaya göre verilir ve HVCI ile çekirdeğin bile dışındaki VTL1\'e taşınır. İki eksen de "DACL izin verse bile" cümlesiyle başlar.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Kendi bütünlük seviyeni gör (whoami /groups)', p: 'Windows deneyi (komutlar bir Windows makinesinde çalıştırılır; çıktı temsilîdir). <code>whoami /groups</code> çıktısının en altında "Mandatory Label" satırı token\'ının integrity level\'ını gösterir. Normal bir süreçte Medium, yükseltilmiş (yönetici olarak çalıştır) bir süreçte High görürsün.',
+        shells: [{ label: 'cmd / PowerShell · Windows · temsilî çıktı', copy: 'whoami /groups', pre: '<span class="c">&gt;</span> whoami /groups\n\nGROUP INFORMATION\n-----------------\nGroup Name                             SID\n====================================== ============\nEveryone                               S-1-1-0\nBUILTIN\\Users                          S-1-5-32-545\n<span class="y">Mandatory Label\\Medium Mandatory Level  S-1-16-8192</span>\n<span class="c"># yükseltilmiş shell\x27de: Mandatory Label\\High Mandatory Level  S-1-16-12288</span>' }] },
+      { h3: '2. Bir sürecin IL\'ini PowerShell ile oku', p: 'Windows deneyi. İki yol: (a) Sysinternals accesschk ile bir PID\'in integrity\'si; (b) Forshaw\'ın NtObjectManager modülüyle ([[win-security-model]] lab\'ında da kullanıldı) doğrudan token IL\'i. accesschk kurulu değilse -il seçeneği yerine Process Explorer\'ın Integrity sütununu da kullanabilirsin.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: 'Get-NtProcess -ProcessId $PID | Select-Object Name, @{N="IL";E={$_.Token.IntegrityLevel}}', pre: '<span class="c">PS&gt;</span> <span class="c"># A) NtObjectManager (Forshaw) kuruluysa:</span>\n<span class="c">PS&gt;</span> Get-NtTokenIntegrityLevel\nMedium\n\n<span class="c">PS&gt;</span> <span class="c"># B) Sysinternals accesschk ile başka bir sürecin IL\x27i:</span>\n<span class="c">&gt;</span> accesschk.exe -p -f 4242\n[4242] app.exe\n  <span class="y">Medium Mandatory Level</span> [No-Write-Up]' }] },
+      { h3: '3. DSE / test-signing durumunu gör (bcdedit)', p: 'Windows deneyi (yükseltilmiş komut istemi gerekir; yalnızca okuma). <code>bcdedit /enum</code> çıktısında <code>testsigning</code> ve <code>nointegritychecks</code> satırları, sürücü imza zorlamasının gevşetilip gevşetilmediğini gösterir. Sağlıklı bir sistemde ikisi de Yes görünmemeli — testsigning Yes ise sistem imzasız/test-imzalı sürücü kabul ediyor demektir.',
+        shells: [{ label: 'cmd (admin) · Windows · temsilî çıktı · yalnızca okuma', copy: 'bcdedit /enum | findstr /i "testsigning nointegritychecks"', pre: '<span class="c">&gt;</span> bcdedit /enum | findstr /i "testsigning nointegritychecks"\ntestsigning             <span class="g">No</span>       <span class="c"># DSE tam yürürlükte</span>\n<span class="c"># nointegritychecks satırı hiç yoksa: varsayılan (checks açık)</span>\n<span class="c"># NOT: değiştirmek (bcdedit /set testsigning on) Secure Boot ile çakışır ve sistemi zayıflatır — yapma.</span>' }] },
+      { h3: '4. HVCI / VBS durumunu sorgula (Win32_DeviceGuard)', p: 'Windows deneyi. <code>Get-CimInstance</code> ile Device Guard WMI sınıfı, VBS ve HVCI\'nin yapılandırılmış mı (available) ve çalışıyor mu (running) olduğunu kodlarla verir. <code>SecurityServicesRunning</code> dizisinde 2 değeri HVCI\'nin (hypervisor-enforced code integrity) aktif olduğunu, <code>VirtualizationBasedSecurityStatus</code> = 2 ise VBS\'in çalıştığını gösterir.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: 'Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\\Microsoft\\Windows\\DeviceGuard', pre: '<span class="c">PS&gt;</span> Get-CimInstance -ClassName Win32_DeviceGuard `\n       -Namespace root\\Microsoft\\Windows\\DeviceGuard |\n       Select VirtualizationBasedSecurityStatus, SecurityServicesRunning\n\nVirtualizationBasedSecurityStatus : <span class="g">2</span>        <span class="c"># 2 = VBS çalışıyor</span>\nSecurityServicesRunning           : {<span class="g">2</span>}      <span class="c"># 2 = HVCI, 1 = Credential Guard</span>' }] },
+      { h3: '5. UAC seviyesini kontrol et (registry)', p: 'Windows deneyi (yalnızca okuma). UAC yapılandırması <code>HKLM\\...\\Policies\\System</code> altındadır. <code>EnableLUA=1</code> UAC\'ın açık olduğunu; <code>ConsentPromptBehaviorAdmin</code> ise yönetici için istem davranışını (2 = secure desktop\'ta onay iste, 0 = sormadan yükselt — zayıf) gösterir. EnableLUA=0 UAC\'ı tamamen kapatır ve split token\'ı yok eder; bu, Medium/High ayrımını ortadan kaldırdığı için önerilmez.',
+        shells: [{ label: 'PowerShell · Windows · temsilî çıktı', copy: '(Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System") | Select EnableLUA, ConsentPromptBehaviorAdmin, PromptOnSecureDesktop', pre: '<span class="c">PS&gt;</span> (Get-ItemProperty "HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System") |\n       Select EnableLUA, ConsentPromptBehaviorAdmin, PromptOnSecureDesktop\n\nEnableLUA                   : <span class="g">1</span>    <span class="c"># UAC açık (split token var)</span>\nConsentPromptBehaviorAdmin  : <span class="g">2</span>    <span class="c"># secure desktop\x27ta onay iste</span>\nPromptOnSecureDesktop       : <span class="g">1</span>    <span class="c"># istem yalıtılmış masaüstünde</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Low integrity\'deki bir tarayıcı renderer\'ı, DACL kullanıcıya yazma izni verse bile Medium integrity bir kullanıcı dosyasına neden yazamaz?', opts: ['DACL\'de bir deny ACE olduğu için', 'Mandatory Integrity Control (no-write-up) yazmayı DACL\'den önce kestiği için', 'Renderer\'ın SID\'i farklı olduğu için'], answer: 'Mandatory Integrity Control (no-write-up) yazmayı DACL\'den önce kestiği için',
+        ok: 'Doğru. MIC, DACL\'in altında zorunlu bir kattır: token IL\'i (Low) nesnenin label\'ından (Medium) düşükse yazma, DACL\'e hiç bakılmadan reddedilir. Sandbox\'ın temeli budur.', no: 'İpucu: access check\'in ilk aşaması DACL değil, bütünlük karşılaştırmasıdır. Düşük IL yüksek nesneye yazabilir mi?' },
+      { q: 'Microsoft neden UAC\'ı bir "güvenlik sınırı" saymaz?', opts: ['UAC şifreleme kullanmadığı için', 'UAC least-privilege\'ı teşvik eden bir ayrışma/kolaylık katmanıdır; aynı masaüstünde kod çalıştıran saldırgan için onaysız yükseltme tasarımın kapsamadığı bir sınıftır', 'UAC yalnızca Home sürümlerinde çalışır'], answer: 'UAC least-privilege\'ı teşvik eden bir ayrışma/kolaylık katmanıdır; aynı masaüstünde kod çalıştıran saldırgan için onaysız yükseltme tasarımın kapsamadığı bir sınıftır',
+        ok: 'Doğru. UAC split token ile "yöneticiyim" ile "şu an yönetici yetkisindeyim"i ayırır ama bir güvenlik sınırı iddia etmez; UAC bypass\'lar bu yüzden bir bug değil tasarım boşluğu sayılır. Gerçek sınır için ayrı kullanıcı/oturum/VBS gerekir.', no: 'İpucu: UAC bir sınır mı yoksa bir kolaylık/ayrışma mı? Baypaslar neden "zafiyet" sayılmaz?' },
+      { q: 'HVCI (Memory Integrity), çekirdek tam ele geçse bile imzasız kernel kodu çalıştırmayı neden engelleyebilir?', opts: ['Çünkü tüm çekirdek belleğini şifreler', 'Çünkü kod bütünlüğü kararını ve sayfa yürütme izinlerini VTL0 çekirdeğinin dışındaki VTL1 secure kernel\'e taşır', 'Çünkü sürücüleri diske yazmadan çalıştırır'], answer: 'Çünkü kod bütünlüğü kararını ve sayfa yürütme izinlerini VTL0 çekirdeğinin dışındaki VTL1 secure kernel\'e taşır',
+        ok: 'Doğru. VBS belleği VTL0/VTL1 olarak böler; sayfaların yürütülebilir işaretlenmesi ve imza doğrulaması VTL1\'den yönetilir. VTL0\'ın kök yetkisi bile VTL1\'i değiştiremediği için imzasız kod W^X kuralını aşamaz.', no: 'İpucu: HVCI kararı normal çekirdekte mi, yoksa ondan daha ayrıcalıklı bir seviyede mi veriliyor?' },
+      { q: 'DSE imzasız sürücüyü reddediyorsa, BYOVD (Bring Your Own Vulnerable Driver) nasıl mümkün olur?', opts: ['Saldırgan DSE\'yi RAM\'den kapatır', 'Saldırgan geçerli imzalı ama zafiyetli bir sürücü yükleyip onun açığı üzerinden çekirdeğe yazar', 'BYOVD yalnızca 32-bit Windows\'ta çalışır'], answer: 'Saldırgan geçerli imzalı ama zafiyetli bir sürücü yükleyip onun açığı üzerinden çekirdeğe yazar',
+        ok: 'Doğru. DSE "imzasız" koda karşıdır, "zafiyetli" koda karşı değil. BYOVD meşru imzalı bir sürücünün açığını kötüye kullanır; savunması zafiyetli sürücü engelleme listesi ve HVCI\'dir.', no: 'İpucu: DSE neyi doğrular — imzanın varlığını mı, kodun güvenli olduğunu mu?' }
+    ]
+  },
+  next: { eyebrow: 'İzlek tamamlandı', title: 'Windows izleği · 12/12', desc: 'Temeller → sürücü → yürütme → callback → rootkit → savunma → güvenlik mimarisi → kimlik → süreç → exploit → injection → bütünlük. Diğer izleklere göz at: macOS SIP/TCC ve Android sandbox aynı "bütünlük" fikrini farklı mekanizmalarla kurar.' },
+  sources: [
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/mandatory-integrity-control', text: 'Microsoft Learn: Mandatory Integrity Control', note: 'integrity level, no-write-up, label ACE' },
+    { href: 'https://learn.microsoft.com/en-us/windows/security/identity-protection/user-account-control/how-user-account-control-works', text: 'Microsoft Learn: How UAC Works', note: 'split token, elevation, secure desktop' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/secauthz/appcontainer-isolation', text: 'Microsoft Learn: AppContainer isolation', note: 'Low IL sandbox, capability SID' },
+    { href: 'https://learn.microsoft.com/en-us/windows/security/hardware-security/enable-virtualization-based-protection-of-code-integrity', text: 'Microsoft Learn: Memory integrity (HVCI/VBS)', note: 'kernel kod bütünlüğü, VTL1' },
+    { href: 'https://learn.microsoft.com/en-us/windows/security/hardware-security/virtualization-based-security-vbs', text: 'Microsoft Learn: Virtualization-Based Security', note: 'VTL0/VTL1, secure kernel' },
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/install/kernel-mode-code-signing-policy--windows-vista-and-later-', text: 'Microsoft Learn: Driver Signature Enforcement', note: 'DSE / kernel-mode imzalama' },
+    { href: 'https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/appcontrol', text: 'Microsoft Learn: App Control (WDAC)', note: 'uygulama allow-listing politikası' },
+    { href: 'https://learn.microsoft.com/en-us/windows/security/identity-protection/credential-guard/', text: 'Microsoft Learn: Credential Guard', note: 'VBS ile LSASS sır izolasyonu' },
+    { href: 'https://www.microsoftpressstore.com/store/windows-internals-part-1-9780135462409', text: 'Windows Internals, Part 1 (7th ed.)', note: 'Böl. 7: Security (IL, UAC, VBS)' },
+    { href: 'https://www.codemachine.com/', text: 'CodeMachine — Windows Kernel araştırması', note: 'CI / DSE iç yapı referansı' }
+  ],
+  pageTitle: 'Bütünlük: MIC, UAC ve kod bütünlüğü'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

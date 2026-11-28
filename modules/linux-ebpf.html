@@ -29,8 +29,18 @@
 .mapbox .mh { font-family: var(--f-mono); font-size: 11px; font-weight: 700; color: var(--track); letter-spacing: .04em; }
 .maprow { display: flex; justify-content: space-between; gap: 8px; font-family: var(--f-mono); font-size: 12.5px; }
 .maprow span:last-child { font-weight: 700; }
+/* komut kodlaması / bpf() komut aileleri için bit şeridi (linux-vm'den) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -39,7 +49,7 @@ var MODULE = {
   eyebrow: 'Modül 15 · Linux · Gözlemlenebilirlik',
   titleHTML: '<code>eBPF</code>: çekirdeği yeniden derlemeden içinden izlemek',
   lede: 'Çalışan bir çekirdeğin içinde ne olup bittiğini görmek için eskiden ya özel modül yazmak ya da çekirdeği yeniden derlemek gerekirdi. eBPF, çekirdeğe güvenli küçük programlar yükleyip olaylara bağlamana izin verir; önce bir doğrulayıcı (verifier) programın güvenli olduğunu kanıtlar. Bu modülde bir eBPF programının yüklenip olay saymasının yolculuğunu izleyeceksin.',
-  meta: ['~15 dk', 'ön koşul: syscall, kesme modülleri', 'çekirdek: Linux 6.x'],
+  meta: ['~25 dk', 'ön koşul: syscall, kesme modülleri', 'çekirdek: Linux 6.x', 'derinlik: man + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'eBPF (extended Berkeley Packet Filter), çekirdek içinde çalışan küçük bir sanal makinedir (virtual machine). Sen bir program yazarsın, o bytecode\'a derlenir ve <code>bpf()</code> sistem çağrısıyla çekirdeğe gönderilir. Program bir olaya — bir sistem çağrısının girişine, bir ağ paketine, bir fonksiyon çağrısına (kprobe) — bağlanır ve o olay her gerçekleştiğinde çalışır.',
@@ -108,65 +118,136 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: güvenli çekirdek programları",
-    html: `<p class="lead">eBPF, çekirdeği yeniden derlemeden veya bir kernel module yüklemeden onun içinde küçük programlar çalıştırmanı sağlar — observability, ağ ve güvenlik için devrim niteliğinde. Sırrı, bir verifier'ın her programı çalıştırmadan önce güvenli olduğunu <strong>kanıtlamasıdır</strong>. Bu bölüm bpf(2) man sayfasına dayanır.</p>
+    heading: "Derinlemesine: çekirdeğin içinde güvenle kod çalıştırmak",
+    html: `<p class="lead">eBPF, çalışan bir çekirdeği yeniden derlemeden ve bir kernel module yüklemeden onun içine küçük, güvenli programlar yerleştirmene izin verir. Bu modül eBPF'i bir <strong>gözlem (observability) aracı</strong> olarak tanıtır: ne olduğu, bir programın yüklenmekten çalışmaya yolculuğu, neden çökertmeden güvendiğin ve hangi katmanlardan geçtiği. Her alt başlık, konuyu kendi başına ele alan ayrı eBPF modüllerine yol gösterir — burası haritadır, derinlik orada.</p>
 
-<h3>1. bpf() syscall: program çekirdeğe nasıl girer?</h3>
-<p>Her şey tek bir multiplexer syscall üzerinden döner: bpf(). İlk argüman olan <code>cmd</code> hangi işlemin yapılacağını belirler — <code>BPF_PROG_LOAD</code> bytecode'u yükler, <code>BPF_MAP_CREATE</code> ve <code>BPF_MAP_LOOKUP_ELEM</code> map'leri yönetir.</p>
-<div class="manpage"><div class="ref">2 bpf · DESCRIPTION</div><p class="orig">The bpf() system call performs a range of operations related to extended Berkeley Packet Filters.</p><p>Tek bir syscall; program yükleme, map yönetimi ve attach işlemlerinin tümünü üstlenir. Yüklenen program, <strong>çalışana kadar güvenli</strong> olan bir komut kümesidir: "Each eBPF program is a set of instructions that is safe to run until its completion."</p></div>
-
-<h3>2. Verifier: neden bu kadar kısıtlı?</h3>
-<p>Kullanıcı alanından gelen kod çekirdekte, çekirdek ayrıcalığıyla çalışacaksa, çökmemesi veya güvenliği delmemesi mutlak zorunluluktur. Bunu bir in-kernel verifier sağlar: programı yüklemeden önce tüm olası yürütme yollarını statik olarak simüle eder.</p>
-<div class="manpage"><div class="ref">2 bpf · DESCRIPTION</div><p class="orig">An in-kernel verifier statically determines that the eBPF program terminates and is safe to execute.</p><p>Verifier iki şeyi kanıtlamak zorundadır: program <strong>sonlanır</strong> (sınırsız loop olamaz — bu yüzden klasik eBPF'te geriye atlama yasaktı; modern çekirdeklerde bounded loop izinlidir) ve her bellek erişimi <strong>sınır içindedir</strong>. Kanıtlanamazsa program <code>-EINVAL</code> ile reddedilir.</p></div>
-<p>İlke şudur: "güvenli olduğu kanıtlanamayan reddedilir". Bu yüzden aslında güvenli olan bazı programlar bile, verifier onları analiz edemediği için reddedilebilir — eBPF yazmanın en sinir bozucu ama en koruyucu yanı budur.</p>
-
-<h3>3. JIT: bytecode'dan native koda</h3>
-<p>Doğrulanan program yorumlanmaz; performans için mimariye özel makine koduna çevrilir.</p>
-<div class="manpage"><div class="ref">2 bpf · NOTES</div><p class="orig">The kernel contains a just-in-time (JIT) compiler that translates eBPF bytecode into native machine code</p><p>JIT compilation sayesinde bir eBPF programı, elle yazılmış bir çekirdek fonksiyonuna yakın hızda koşar; bu yüzden yüksek hacimli ağ (XDP) veya izleme yollarında bile maliyeti kabul edilebilir kalır.</p></div>
-
-<h3>4. Program türleri: nereye bağlanır?</h3>
-<p>Bir eBPF programının <strong>type</strong>'ı, hangi olaya attach edilebileceğini ve hangi helper fonksiyonlarına erişebileceğini belirler:</p>
-<div class="deflist">
-<div><dt>kprobe / kretprobe</dt><dd>Herhangi bir çekirdek fonksiyonunun giriş veya çıkışına bağlanır. Dinamik, ama fonksiyon adına/ABI'sine bağımlı.</dd></div>
-<div><dt>tracepoint</dt><dd>Çekirdeğe önceden yerleştirilmiş kararlı izleme noktaları; kprobe'dan daha stabildir.</dd></div>
-<div><dt>uprobe</dt><dd>Kullanıcı alanı programlarının fonksiyonlarına bağlanır.</dd></div>
-<div><dt>XDP</dt><dd>Ağ sürücüsünün en erken noktasında paket işler — DDoS filtreleme, load balancing.</dd></div>
-<div><dt>tc</dt><dd>Traffic control katmanında paket sınıflandırma ve şekillendirme.</dd></div>
-<div><dt>LSM</dt><dd>Linux Security Module kancalarına bağlanır — eBPF ile dinamik güvenlik politikası.</dd></div>
+<h3>1. eBPF nedir: çekirdeğin içindeki küçük sanal makine</h3>
+<p>eBPF (extended Berkeley Packet Filter), çekirdek içinde koşan, kumlanmış (sandboxed) bir <strong>sanal makinedir (virtual machine)</strong>. Kendi komut kümesi (instruction set), 11 yazmacı (register: r0–r10) ve 512 baytlık sabit bir yığını (stack) vardır. Sen küçük bir program yazarsın, LLVM/clang bunu eBPF bytecode'una derler, <code>bpf()</code> sistem çağrısıyla çekirdeğe gönderirsin; çekirdek onu bir olaya (event) bağlar ve o olay her gerçekleştiğinde çalıştırır. Popüler benzetmeyle: tarayıcıdaki JavaScript sayfa olaylarında nasıl koşuyorsa, eBPF de çekirdek olaylarında öyle koşar — "çekirdek için JavaScript".</p>
+<p>Fark, bu sanal makinenin bilerek <em>sınırlı</em> olmasıdır. Rastgele bir dilin tamamı değil, sonlanacağı ve çekirdeği bozamayacağı <strong>kanıtlanabilen</strong> bir komut alt kümesidir. Tek bir eBPF komutu 64 bite kodlanır:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">bit 0–7</span><span class="nm">opcode</span></div>
+  <div class="bitcell"><span class="r">8–11</span><span class="nm">dst_reg</span></div>
+  <div class="bitcell"><span class="r">12–15</span><span class="nm">src_reg</span></div>
+  <div class="bitcell"><span class="r">16–31</span><span class="nm">offset (±)</span></div>
+  <div class="bitcell wide"><span class="r">32–63</span><span class="nm">immediate (sabit)</span></div>
+  <span class="legend">Bir eBPF komutu = işlem kodu + iki yazmaç + dallanma ofseti + 32-bit sabit. 64-bit sabit yükleyen "wide" komut iki slota (128 bit) yayılır.</span>
 </div>
-
-<h3>5. Maps: user space ile kernel arasında köprü</h3>
-<p>Bir eBPF programı izole çalışır; sonuçları dışarı taşımanın veya yapılandırma almanın yolu map'lerdir.</p>
-<div class="manpage"><div class="ref">2 bpf · DESCRIPTION</div><p class="orig">They allow sharing of data between eBPF kernel programs, and also between kernel and user-space applications.</p><p>Program bir olayda map'e sayaç/kayıt yazar; user space aynı map'i okur. Çekirdekten veri çıkarmanın asıl mekanizması budur.</p></div>
 <div class="deflist">
-<div><dt>hash / array</dt><dd>Anahtar-değer veya indeksli depolama; sayaçlar ve yapılandırma için.</dd></div>
-<div><dt>per-CPU</dt><dd>Her CPU'ya ayrı kopya — kilit (lock) olmadan yüksek hızlı sayım.</dd></div>
-<div><dt>ring buffer</dt><dd>Çekirdekten user space'e verimli olay akışı (perf buffer'ın modern halefi).</dd></div>
+<div><dt>r0</dt><dd>Dönüş değeri; helper çağrılarının ve programın sonucunu taşır.</dd></div>
+<div><dt>r1–r5</dt><dd>Çağrı argümanları; bir helper fonksiyonuna girerken parametreler buradadır.</dd></div>
+<div><dt>r6–r9</dt><dd>Çağrı boyunca korunan (callee-saved) yazmaçlar.</dd></div>
+<div><dt>r10</dt><dd>Salt-okunur çerçeve işaretçisi (frame pointer): 512 baytlık yığının tepesini gösterir; program yazamaz, yalnızca ondan ofsetle erişir.</dd></div>
 </div>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/bpf · Instruction Set</div><p>Çekirdek belgeleri eBPF komut kümesini resmî olarak tanımlar: 64-bit sabit boyutlu komutlar, 11 adet 64-bit yazmaç, 512 baytlık yığın. Bu ISA, cBPF'in (klasik BPF, yalnızca 2 yazmaç) genişletilmiş halidir — "extended" buradan gelir. Mimariden bağımsız bu bytecode, yükleme anında hedef CPU'nun native komutlarına çevrilir. Ayrıntı için ayrı modül: [[ebpf-arch]].</p></div>
 
-<h3>6. Araçlar ve güvenlik</h3>
-<p>Ham bytecode yazmak zordur; pratikte <strong>bcc</strong>, <strong>bpftrace</strong> ve <strong>libbpf</strong> kullanılır. Modern yaklaşım CO-RE'dir (Compile Once – Run Everywhere): program bir kez derlenir, çekirdeğin BTF tip bilgisi sayesinde farklı kernel sürümlerinde yeniden derlenmeden çalışır. Ayrıntı için <a href="https://ebpf.io/" target="_blank" rel="noopener">ebpf.io</a>.</p>
-<p>Güvenlik tarafında: eBPF güçlü olduğu için bir attack surface de oluşturur — geçmişte verifier hataları ayrıcalık yükseltmeye yol açtı. Bu yüzden ayrıcalıksız (unprivileged) eBPF çoğu dağıtımda kapalıdır (<code>/proc/sys/kernel/unprivileged_bpf_disabled</code>); program yüklemek genellikle <code>CAP_BPF</code> veya <code>CAP_SYS_ADMIN</code> gerektirir.</p>`
+<h3>2. Büyük resim: yüklemekten çalışmaya altı adım</h3>
+<p>Bir eBPF programının hikâyesi hep aynı boru hattını (pipeline) izler. Üstteki laboratuvarın görselleştirdiği akış tam olarak budur:</p>
+<div class="flowcol" style="margin:14px 0">
+  <div class="node"><span class="nl">1 · derle</span><span class="nd">C/bpftrace kaynağı → LLVM → eBPF bytecode</span></div>
+  <div class="arrowdn">↓</div>
+  <div class="node"><span class="nl">2 · yükle</span><span class="nd">bpf(BPF_PROG_LOAD) ile bytecode çekirdeğe girer</span></div>
+  <div class="arrowdn">↓</div>
+  <div class="node good"><span class="nl">3 · doğrula</span><span class="nv">verifier: sonlanır mı? sınır içinde mi?</span></div>
+  <div class="arrowdn">↓</div>
+  <div class="node hi"><span class="nl">4 · JIT</span><span class="nd">bytecode → native makine kodu (tam hız)</span></div>
+  <div class="arrowdn">↓</div>
+  <div class="node"><span class="nl">5 · bağla</span><span class="nd">kprobe / tracepoint / XDP / LSM kancasına attach</span></div>
+  <div class="arrowdn">↓</div>
+  <div class="node"><span class="nl">6 · çalış & paylaş</span><span class="nd">olay her olduğunda koşar → map / ring buffer'a yazar</span></div>
+</div>
+<p>Dikkat: 3. ve 4. adım <em>yükleme anında, bir kez</em> olur; asıl ucuz iş 6. adımdadır — olay başına çalışan, önceden güvenliği kanıtlanmış native kod. Bu boru hattının mimari ayrıntısı için: [[ebpf-arch]].</p>
+
+<h3>3. bpf() syscall: tek kapı, çok komut</h3>
+<p>eBPF'in kullanıcı alanıyla tüm alışverişi tek bir <strong>çoğullayıcı (multiplexer) sistem çağrısından</strong> geçer: <code>bpf()</code>. İlk argüman <code>cmd</code> hangi işlemin yapılacağını söyler. Bu, 3. modüldeki syscall mekanizmasının ta kendisidir — yeni bir kapı değil, bilinen kapıdan geçen yeni istekler: [[linux-syscalls]].</p>
+<div class="deflist">
+<div><dt>BPF_PROG_LOAD</dt><dd>Bytecode'u ve program türünü yükler; doğrulayıcıyı burada tetikler. Başarılıysa bir dosya tanımlayıcısı (fd) döner.</dd></div>
+<div><dt>BPF_MAP_CREATE</dt><dd>Bir map oluşturur ve onu temsil eden fd'yi döner.</dd></div>
+<div><dt>BPF_MAP_LOOKUP_ELEM / UPDATE_ELEM</dt><dd>Kullanıcı alanının map'ten okuması / map'e yazması.</dd></div>
+<div><dt>BPF_PROG_ATTACH / BPF_LINK_CREATE</dt><dd>Yüklü programı bir kancaya (hook) bağlar.</dd></div>
+</div>
+<div class="manpage src-posix"><div class="ref">2 bpf · DESCRIPTION</div><p class="orig">The bpf() system call performs a range of operations related to extended Berkeley Packet Filters. ... Each eBPF program is a set of instructions that is safe to run until its completion.</p><p>Tek syscall; program yükleme, map yönetimi ve attach işlemlerinin hepsini üstlenir. Man sayfasının anahtar ifadesi: her eBPF programı <strong>sonlanana kadar güvenli</strong> çalışan bir komut kümesidir. "Güvenli"yi garanti eden şey bir sonraki başlıktır.</p></div>
+<div class="manpage src-code"><div class="ref">kernel/bpf/syscall.c — __sys_bpf(), bpf_prog_load()</div><p>Çekirdekte giriş noktası <code>__sys_bpf()</code>; <code>cmd</code>'e göre dallanır. <code>BPF_PROG_LOAD</code> için <code>bpf_prog_load()</code> programı ayırır, türüne göre izinleri denetler ve doğrulayıcıyı çağırır. Bu dosya, map komutlarının ve attach işlemlerinin de ortak merkezidir.</p></div>
+
+<h3>4. Neden güvenli: doğrulayıcı (verifier)</h3>
+<p>Kullanıcı alanından gelen kod, çekirdek ayrıcalığıyla çalışacaksa çökmemesi ve güvenlik sınırını delmemesi zorunludur. Bunu bir <strong>çekirdek içi doğrulayıcı (in-kernel verifier)</strong> sağlar: programı çalıştırmadan önce, tüm olası yürütme yollarını statik olarak simüle eder.</p>
+<div class="manpage src-posix"><div class="ref">2 bpf · DESCRIPTION</div><p class="orig">An in-kernel verifier statically determines that the eBPF program terminates and is safe to execute.</p><p>Verifier iki şeyi kanıtlamak zorundadır: program <strong>sonlanır</strong> (sınırsız döngü olamaz; bu yüzden klasik eBPF'te geriye atlama tümüyle yasaktı, modern çekirdeklerde ise yalnızca sınırları ispatlanabilen "bounded loop" izinlidir) ve her bellek erişimi <strong>sınır içindedir</strong> (map'in, yığının ya da paket tamponunun dışına taşmaz).</p></div>
+<p>Yöntem bir yönlü graf (DAG) yürüyüşüdür: doğrulayıcı her yazmacın o noktadaki olası değer aralığını (value range) izler, her dalı ayrı ayrı takip eder ve bir karmaşıklık sınırına (complexity limit, modern çekirdeklerde yaklaşık bir milyon komut) kadar devam eder. Kanıtlayamazsa yükleme <code>-EINVAL</code> ile reddedilir. İlke nettir: <strong>"güvenli olduğu kanıtlanamayan reddedilir"</strong>. Bu yüzden aslında güvenli olan bazı programlar bile, doğrulayıcı akıl yürütemediği için reddedilir — eBPF yazmanın en sinir bozucu ama en koruyucu yanı budur. Bu analiz nasıl çalışır, hangi programlar neden reddedilir: [[ebpf-verifier]].</p>
+<div class="manpage src-code"><div class="ref">kernel/bpf/verifier.c — bpf_check()</div><p>Doğrulayıcının çekirdeği <code>bpf_check()</code>'tir. Komutları tarar, bir kontrol-akış grafı kurar, her yürütme durumunu (register + stack izleri) simüle eder ve güvensiz olanı reddeder. Linux çekirdeğinin en karmaşık ve en çok denetlenen tek dosyalarından biridir; eBPF'in güvenlik modelinin kalbi burasıdır.</p></div>
+
+<h3>5. JIT: bytecode'dan native koda</h3>
+<p>Doğrulanan program yorumlanmaz; performans için hedef mimariye özel makine koduna çevrilir. Böylece elle yazılmış bir çekirdek fonksiyonuna yakın hızda koşar — yüksek hacimli ağ (XDP) veya her syscall'da tetiklenen izleme yollarında bile maliyet kabul edilebilir kalır.</p>
+<div class="manpage src-posix"><div class="ref">2 bpf · NOTES</div><p class="orig">eBPF programs can be JIT-compiled into native machine code ... The kernel contains a just-in-time (JIT) compiler.</p><p>JIT (just-in-time) derleyici yoksa ya da kapalıysa çekirdek bir yorumlayıcıyla (interpreter) da çalışabilir; ancak güvenlik sertleştirmesi için birçok sistem <code>CONFIG_BPF_JIT_ALWAYS_ON</code> ile yorumlayıcıyı tamamen kapatır. Doğrulama <em>önce</em>, JIT <em>sonra</em> gelir: yalnızca güvenliği kanıtlanmış bytecode native koda çevrilir.</p></div>
+<div class="manpage src-code"><div class="ref">arch/x86/net/bpf_jit_comp.c — bpf_int_jit_compile()</div><p>x86-64'te JIT çekirdeği <code>bpf_int_jit_compile()</code>; doğrulanmış eBPF komutlarını tek tek x86 makine koduna eşler. Her mimarinin (arm64, riscv, s390...) kendi <code>bpf_jit*</code> dosyası vardır.</p></div>
+
+<h3>6. Program türleri ve bağlanma noktaları (attach points)</h3>
+<p>Bir programın <strong>türü (program type)</strong>, onu hangi olaya bağlayabileceğini, hangi bağlam (context) verisine ve hangi helper'lara erişebileceğini belirler. Gözlem açısından en çok kullanılan kancalar:</p>
+<div class="deflist">
+<div><dt>kprobe / kretprobe</dt><dd>Hemen her çekirdek fonksiyonunun giriş/çıkışına dinamik bağlanır. Klasik olarak bir <code>int3</code> breakpoint tuzağıyla (trap) çalışır — kesme mekanizmasının üstüne kuruludur: [[linux-interrupts]]. Güçlü ama fonksiyon adına/ABI'sine bağımlıdır.</dd></div>
+<div><dt>tracepoint</dt><dd>Çekirdeğe derleme anında yerleştirilmiş, kararlı (stable) izleme noktaları. kprobe'dan daha dayanıklıdır; <code>sys_enter_openat</code> gibi adlar sürümler arası sabit kalır.</dd></div>
+<div><dt>fentry / fexit</dt><dd>BTF tabanlı trampolinlerle fonksiyon giriş/çıkışı — kprobe'dan daha düşük maliyetli, modern tercih (yeni çekirdeklerde).</dd></div>
+<div><dt>uprobe / USDT</dt><dd>Kullanıcı alanı programlarının fonksiyonlarına bağlanır; çekirdek değil uygulama içini izler.</dd></div>
+<div><dt>perf_event</dt><dd>Donanım/yazılım sayaçları ve zamanlayıcı örneklemesi — profilleme (profiling) için.</dd></div>
+<div><dt>XDP / tc</dt><dd>Ağ yolunun en erken (sürücü) ve traffic-control noktalarında paket işler: filtreleme, yönlendirme, yük dengeleme.</dd></div>
+<div><dt>LSM (BPF-LSM)</dt><dd>Linux Security Module kancalarına bağlanır; eBPF ile dinamik güvenlik politikası ve runtime tespit.</dd></div>
+</div>
+<p>İzleme/tracing kancalarının derinliği ([[ebpf-tracing]]), ağ programlarının (XDP/tc) ayrıntısı ([[ebpf-net]]), ve güvenlik kancalarıyla LSM-BPF ([[ebpf-security]], [[linux-lsm]]) kendi modüllerinde işlenir.</p>
+
+<h3>7. Haritalar (maps) ve ring buffer: çekirdek ↔ kullanıcı köprüsü</h3>
+<p>Bir eBPF programı izole koşar; topladığını dışarı taşımanın veya yapılandırma almanın yolu <strong>map'lerdir</strong>. Program bir olayda map'e sayaç/kayıt yazar, kullanıcı alanındaki araç aynı map'i okur. Üstteki laboratuvarda <code>@count[comm]</code> tam olarak bir hash map'tir.</p>
+<div class="manpage src-posix"><div class="ref">2 bpf · DESCRIPTION</div><p class="orig">Maps are a generic data structure for storage of different types of data. They allow sharing of data between eBPF kernel programs, and also between kernel and user-space applications.</p><p>Map'ler çekirdekten veri çıkarmanın (ve çekirdeğe yapılandırma vermenin) asıl mekanizmasıdır. Kullanıcı alanı onlara <code>bpf()</code> komutlarıyla (LOOKUP/UPDATE) erişir.</p></div>
+<div class="deflist">
+<div><dt>hash / array</dt><dd>Anahtar-değer veya indeksli depolama; sayaçlar, histogramlar ve yapılandırma için.</dd></div>
+<div><dt>per-CPU hash / array</dt><dd>Her CPU'ya ayrı kopya — kilit (lock) olmadan, çekişmesiz yüksek hızlı sayım; kullanıcı alanı okurken toplar.</dd></div>
+<div><dt>ring buffer</dt><dd>Çekirdekten kullanıcı alanına verimli, sıralı olay akışı; per-CPU perf buffer'ın modern halefi (tek, paylaşımlı tampon).</dd></div>
+</div>
+<p>Map türlerinin tamamı, ring buffer'ın iç işleyişi ve pinning (map'leri süreç ömründen bağımsız kılmak) için: [[ebpf-maps]].</p>
+
+<h3>8. Yardımcı fonksiyonlar (helpers): programın yapabilecekleri</h3>
+<p>eBPF programı rastgele çekirdek fonksiyonu çağıramaz; yalnızca çekirdeğin sunduğu, beyaz listelenmiş <strong>helper fonksiyonlarını</strong> çağırabilir. Program türü hangi helper'lara izin verildiğini kısıtlar. Tipik gözlem helper'ları: <code>bpf_map_lookup_elem</code> / <code>bpf_map_update_elem</code> (map erişimi), <code>bpf_get_current_pid_tgid</code> ve <code>bpf_get_current_comm</code> (o anki süreç bilgisi), <code>bpf_ktime_get_ns</code> (zaman damgası), <code>bpf_probe_read_kernel</code> (çekirdek belleğini güvenli okuma), <code>bpf_perf_event_output</code> / <code>bpf_ringbuf_output</code> (kullanıcı alanına olay gönderme).</p>
+<div class="manpage src-posix"><div class="ref">7 bpf-helpers · overview</div><p class="orig">This man page documents the set of helper functions that can be called by eBPF programs. ... These functions are restricted to a white-list of helpers callable from eBPF programs.</p><p>Helper kümesi, eBPF'in çekirdekten ne isteyebileceğinin sınırını çizer — hem yetenek hem güvenlik sınırı. Bir helper'ı yanlış bağlamda çağırmak doğrulayıcıda reddedilir.</p></div>
+
+<h3>9. Araç katmanları: ham bpf()'ten bpftrace'e</h3>
+<p>Ham bytecode ve <code>bpf()</code> çağrılarını elle yazmak zordur; pratikte katmanlı araçlar kullanılır. Alttan üste:</p>
+<div class="deflist">
+<div><dt>ham bpf() syscall</dt><dd>En düşük katman; her şeyi elle (fd yönetimi, map kurulumu, attach) yaparsın. Nadiren doğrudan kullanılır.</dd></div>
+<div><dt>libbpf + CO-RE</dt><dd>Resmî C kütüphanesi. CO-RE (Compile Once – Run Everywhere): program bir kez derlenir, çekirdeğin BTF (BPF Type Format) tip bilgisi sayesinde farklı kernel sürümlerinde <em>yeniden derlenmeden</em> çalışır. Yapı alanı ofsetleri yükleme anında yeniden konumlandırılır (relocation).</dd></div>
+<div><dt>BCC</dt><dd>Python/Lua ön yüzü; eskiden her çalıştırmada Clang/LLVM ile derlerdi (hedefte derleyici ister). Hızlı prototip için yaygın.</dd></div>
+<div><dt>bpftrace</dt><dd>Yüksek seviyeli, awk benzeri tek-satırlık izleme dili. Üstteki laboratuvardaki betik bir bpftrace programıdır; perde arkasında bytecode'a derlenip <code>bpf()</code> ile yüklenir.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">ebpf.io · What is eBPF</div><p>eBPF ekosisteminin resmî tanıtımı: program yaşam döngüsü, libbpf/CO-RE, BTF ve araç zinciri. CO-RE'nin BTF ile taşınabilirliği neden çözdüğü ve libbpf iskeletinin (skeleton) nasıl üretildiği ayrı modülde: [[ebpf-core]].</p></div>
+
+<h3>10. Neyin yerini aldı ve güvenlik duruşu</h3>
+<p>eBPF'ten önce çekirdek içini canlı gözlemlemek için ya bir <strong>kernel module</strong> yazmak (bir hata tüm sistemi çökertir) ya da SystemTap gibi, çekirdeğe yüklenen derlenmiş modüller üreten araçlar kullanmak gerekiyordu. eBPF'in devrimi şudur: doğrulayıcı sayesinde program <em>çekirdeği çökertemez</em>; modül yazmaya, yeniden derlemeye veya yeniden başlatmaya gerek kalmaz. Solaris'teki DTrace'in Linux'a geç gelen, güvenli ve programlanabilir karşılığı olarak düşünebilirsin.</p>
+<p>Ama güç, saldırı yüzeyi (attack surface) demektir. Doğrulayıcı bir güvenlik sınırıdır ve geçmişte doğrulayıcı hataları yerel ayrıcalık yükseltmeye (privilege escalation) dönüştü. Bu yüzden savunma amaçlı iki ayar kritiktir: ayrıcalıksız (unprivileged) eBPF çoğu dağıtımda kapalıdır (<code>/proc/sys/kernel/unprivileged_bpf_disabled</code>) ve program yüklemek genellikle <code>CAP_BPF</code> (çekirdek 5.8'den beri <code>CAP_SYS_ADMIN</code>'den ayrılmış) ister; izleme için ek olarak <code>CAP_PERFMON</code> gerekir. eBPF'in kendisinin bir tespit/savunma aracı olarak kullanımı ve verifier'ın saldırı/savunma tarihi için: [[ebpf-security]].</p>`
   },
   underHood: {
-    html: '<p class="prose">Bir eBPF programının çekirdeğe girişi yine <code>bpf()</code> sistem çağrısından geçer; asıl güvence doğrulayıcıdadır. Adlar Elixir\'de kaynak tanımına gider:</p>' +
+    html: '<p class="prose">Bir eBPF programının yüklenmesi tek bir <code>bpf()</code> syscall\'dan geçer; asıl güvence doğrulayıcıdadır, asıl hız JIT\'tedir. Aşağıdaki zincir bir <code>BPF_PROG_LOAD</code>\'un çekirdek içindeki yolunu izler; fonksiyon adları Elixir\'de kaynak tanımına gider:</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/bpf.2.html" target="_blank" rel="noopener">bpf(BPF_PROG_LOAD)</a><span class="where">libbpf / bpftrace</span><p>Derlenen bytecode\'u ve program türünü çekirdeğe gönderir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/bpf.2.html" target="_blank" rel="noopener">bpf(BPF_PROG_LOAD, &amp;attr, size)</a><span class="where">libbpf / bpftrace (kullanıcı alanı)</span><p>Derlenen bytecode\'u, program türünü ve lisans/izin bilgisini bir <code>bpf_attr</code> yapısında çekirdeğe gönderir.</p></div></li>' +
       '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_check" target="_blank" rel="noopener">bpf_check()</a><span class="where">kernel/bpf/verifier.c</span><p>Doğrulayıcı: tüm yürütme yollarını simüle eder, döngüsüzlüğü ve bellek güvenliğini kanıtlar. Geçemezse -EINVAL.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_int_jit_compile" target="_blank" rel="noopener">JIT derleme</a><span class="where">arch/*/net/bpf_jit*</span><p>Doğrulanan bytecode, mimariye özel native makine koduna çevrilir; tam hızda çalışır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">tracepoint / kprobe bağlama</span><span class="where">kernel/trace</span><p>Program ilgili olay noktasına takılır; olay her gerçekleştiğinde çalışır ve haritaya yazar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__sys_bpf" target="_blank" rel="noopener">__sys_bpf()</a><span class="where">kernel/bpf/syscall.c</span><p>bpf() giriş noktası; <code>cmd</code> alanına göre dallanır. <code>BPF_PROG_LOAD</code> için program yükleme yoluna girer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_prog_load" target="_blank" rel="noopener">bpf_prog_load()</a><span class="where">kernel/bpf/syscall.c</span><p>Programı ayırır, türüne göre gereken yetkileri (CAP_BPF vb.) denetler, bytecode\'u kopyalar ve doğrulayıcıyı çağırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_check" target="_blank" rel="noopener">bpf_check()</a><span class="where">kernel/bpf/verifier.c</span><p>Doğrulayıcı: tüm yürütme yollarını simüle eder, sonlanmayı ve bellek güvenliğini kanıtlar. Geçemezse <code>-EINVAL</code> ve program hiç çalışmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_int_jit_compile" target="_blank" rel="noopener">bpf_int_jit_compile()</a><span class="where">arch/x86/net/bpf_jit_comp.c</span><p>Doğrulanan bytecode mimariye özel native makine koduna çevrilir; program artık tam hızda koşar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_raw_tracepoint_open" target="_blank" rel="noopener">attach (BPF_RAW_TRACEPOINT_OPEN / perf ioctl)</a><span class="where">kernel/bpf/syscall.c · kernel/trace</span><p>Ayrı bir bpf()/ioctl çağrısı programı olay noktasına takar. Bundan sonra olay her gerçekleştiğinde JIT\'li kod çalışır ve <code>bpf_map_update_elem</code> ile haritaya yazar.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Not: eBPF çok güçlü olduğu için yetki açısından da hassastır. Yetkisiz kullanıcıların eBPF yüklemesi çoğu dağıtımda kapalıdır (<code>unprivileged_bpf_disabled</code>); doğrulayıcının kendisi de bir güvenlik sınırıdır ve geçmişte doğrulayıcı hataları çekirdek zafiyetine dönüşmüştür.</p>'
+      '<p class="prose" style="margin-top:14px">Not: eBPF güçlü olduğu için yetki açısından hassastır. Yetkisiz kullanıcıların yüklemesi çoğu dağıtımda kapalıdır (<code>unprivileged_bpf_disabled</code>); doğrulayıcının kendisi de bir güvenlik sınırıdır ve geçmişte doğrulayıcı hataları çekirdek zafiyetine dönüşmüştür — ayrıntı: [[ebpf-security]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Yetkisiz eBPF açık mı?', p: 'Bu değer yetkisiz kullanıcıların eBPF programı yükleyip yükleyemeyeceğini söyler: <code>0</code> açık, <code>1</code> yalnızca ağ filtresi, <code>2</code> tamamen kapalı (yalnızca root/CAP_BPF).',
-        shells: [{ label: 'terminal · gerçek çıktı', copy: 'cat /proc/sys/kernel/unprivileged_bpf_disabled', pre: '<span class="c">$</span> cat /proc/sys/kernel/unprivileged_bpf_disabled\n<span class="hi">2</span>   <span class="c"># bu makinede yetkisiz eBPF kapalı</span>' }] },
-      { h3: '2. bpftrace ile dosya açmaları say', p: 'bpftrace kurulu bir sistemde (root ile), her <code>openat</code>\'ı süreç adına göre sayar. Ctrl-C ile durdurunca harita dökülür.',
-        shells: [{ label: 'terminal (temsilî çıktı)', copy: "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_openat { @count[comm] = count(); }'", pre: '<span class="c">$</span> sudo bpftrace -e \'...sys_enter_openat { @count[comm]=count(); }\'\nAttaching 1 probe...\n^C\n\n@count[systemd]: 27\n@count[bash]: 42\n@count[code]: 318' }] },
-      { h3: '3. Yüklü eBPF programlarını listele', p: '<code>bpftool</code> çekirdekte yüklü eBPF programlarını ve haritalarını gösterir; sisteminde arka planda kimlerin eBPF kullandığını görürsün.',
-        shells: [{ label: 'terminal (temsilî çıktı)', copy: 'sudo bpftool prog show', pre: '<span class="c">$</span> sudo bpftool prog show\n12: tracepoint  name count_openat  tag a1b2...\n    loaded_at ...  uid 0\n    xlated 112B  jited 98B  memlock 4096B' }] }
+      { h3: '1. Yetkisiz eBPF açık mı?', p: 'Bu sysctl, ayrıcalıksız (unprivileged) kullanıcıların <code>bpf()</code> çağırıp çağıramayacağını söyler: <code>0</code> açık; <code>1</code> kapalı ve <em>kilitli</em> (bir daha geri açılamaz); <code>2</code> kapalı ama tekrar açılabilir. 5.16+ çekirdeklerde çoğu dağıtım varsayılanı 2\'dir. (Klasik socket filtresi — SO_ATTACH_FILTER — bu syscall\'dan bağımsızdır, bu ayardan etkilenmez.)',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/sys/kernel/unprivileged_bpf_disabled', pre: '<span class="c">$</span> cat /proc/sys/kernel/unprivileged_bpf_disabled\n<span class="hi">2</span>   <span class="c"># ayrıcalıksız eBPF kapalı (geri açılabilir)</span>' }] },
+      { h3: '2. Çekirdekteki izleme noktalarını (tracepoint) gör', p: 'Çekirdek, eBPF\'in bağlanabileceği binlerce kararlı olay noktasını listeler. Laboratuvardaki <code>syscalls:sys_enter_openat</code> bunlardan biridir. (Yol bazı sistemlerde <code>/sys/kernel/tracing/available_events</code>.)',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /sys/kernel/debug/tracing/available_events | head', pre: '<span class="c">$</span> sudo cat /sys/kernel/debug/tracing/available_events | head\nsyscalls:sys_exit_openat\nsyscalls:sys_enter_openat\nsyscalls:sys_enter_execve\nsched:sched_switch\nsched:sched_wakeup\nblock:block_rq_issue\nnet:netif_receive_skb\nkmem:kmalloc\n<span class="c"># ... toplam binlerce olay (wc -l ile sayılabilir)</span>' }] },
+      { h3: '3. bpftrace ile canlı execve izle', p: 'bpftrace kurulu bir sistemde (root gerekir), her <code>execve</code> çağrısında onu yapan sürecin adını (comm) basar — yani sistemde çalıştırılan her yeni programı canlı görürsün. Ctrl-C ile durdurulur.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: "sudo bpftrace -e 'tracepoint:syscalls:sys_enter_execve { printf(\"%s\\n\", comm); }'", pre: '<span class="c">$</span> sudo bpftrace -e \'tracepoint:syscalls:sys_enter_execve { printf("%s\\n", comm); }\'\nAttaching 1 probe...\nbash\nmake\ncc1\nas\nld\n^C' }] },
+      { h3: '4. Yüklü eBPF programlarını ve haritalarını listele', p: '<code>bpftool</code> çekirdekte o an yüklü programları ve map\'leri gösterir; sistemde arka planda kimlerin (systemd, cilium, bir EDR...) eBPF kullandığını görürsün. <code>xlated</code> doğrulanmış bytecode boyutu, <code>jited</code> native kod boyutudur.',
+        shells: [
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool prog show', pre: '<span class="c">$</span> sudo bpftool prog show\n<span class="hi">12</span>: tracepoint  name count_execve  tag a1b2c3d4e5f6\n    loaded_at 2026-... uid 0\n    xlated 112B  jited 98B  memlock 4096B  map_ids 7\n<span class="hi">31</span>: cgroup_skb  name sd_devices  tag ...\n    loaded_at ... uid 0  <span class="c"># systemd cihaz filtresi</span>' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftool map show', pre: '<span class="c">$</span> sudo bpftool map show\n<span class="hi">7</span>: hash  name count  flags 0x0\n    key 16B  value 8B  max_entries 10240  memlock 16384B' }
+        ] },
+      { h3: '5. BPF dosya sistemine (bpffs) bak', p: 'Map ve programlar normalde yükleyen süreç kapanınca kaybolur; <code>/sys/fs/bpf</code> altına "pin"lenerek kalıcı kılınırlar. Burada ne olduğu sistemdeki eBPF kullanıcılarını ele verir (çoğu sade sistemde boştur).',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'ls /sys/fs/bpf', pre: '<span class="c">$</span> ls /sys/fs/bpf\n<span class="c"># çoğu sistemde boş; cilium/systemd/EDR varsa alt dizinler görünür</span>\n<span class="c"># ör.: tc/  xdp/  ya da pin\'lenmiş map adları</span>' }] }
     ]
   },
   quiz: {
@@ -176,16 +257,21 @@ var MODULE = {
       { q: 'eBPF programı topladığı veriyi kullanıcı-alanına nasıl ulaştırır?', opts: ['Doğrudan ekrana yazarak', 'Bir harita (map) üzerinden', 'Dosyaya kaydederek'], answer: 'Bir harita (map) üzerinden',
         ok: 'Doğru. Program sonuçları haritaya yazar; kullanıcı-alanındaki araç (bcc/bpftrace) haritadan okur. Toplama çekirdekte, görüntüleme dışarıda.', no: 'İpucu: çekirdek ile kullanıcı-alanı paylaşılan bir yapı üzerinden konuşur.' },
       { q: 'eBPF\'in en büyük avantajı nedir?', opts: ['Çekirdeği yeniden derlemeden canlı izleme', 'Daha hızlı önyükleme', 'Daha az RAM kullanımı'], answer: 'Çekirdeği yeniden derlemeden canlı izleme',
-        ok: 'Doğru. Çalışan çekirdeğe güvenli programlar takıp olayları gözlemlersin; modül yazmaya veya yeniden derlemeye gerek kalmaz.', no: 'İpucu: eskiden bunun için modül yazmak/yeniden derlemek gerekirdi.' }
+        ok: 'Doğru. Çalışan çekirdeğe güvenli programlar takıp olayları gözlemlersin; modül yazmaya veya yeniden derlemeye gerek kalmaz.', no: 'İpucu: eskiden bunun için modül yazmak/yeniden derlemek gerekirdi.' },
+      { q: 'Boru hattında doğrulama (verifier) ve JIT ne zaman çalışır?', opts: ['Her olayda, program tetiklendikçe', 'Yalnızca yükleme anında, bir kez', 'Harita okunurken'], answer: 'Yalnızca yükleme anında, bir kez',
+        ok: 'Doğru. Doğrulama ve JIT yükleme sırasında bir kez olur; olay başına çalışan şey, güvenliği önceden kanıtlanmış native koddur. Bu yüzden çalışma zamanı maliyeti düşüktür.', no: 'İpucu: pahalı denetim bir kez mi yoksa her olayda mı yapılır?' }
     ]
   },
   next: { eyebrow: 'İzlek tamamlandı · Linux 15/15', title: 'Android izleğine geç', desc: 'Linux temelleri bitti. Android, bu çekirdeğin üstüne kurulu: Zygote fork\'a, Binder IPC\'ye dayanır. Ana sayfadan Android izleğine geçebilirsin.' },
   sources: [
-    { href: 'https://ebpf.io/', text: 'ebpf.io', note: 'resmi giriş ve belgeler' },
+    { href: 'https://man7.org/linux/man-pages/man2/bpf.2.html', text: 'man 2 bpf', note: 'syscall, verifier, map (birincil)' },
+    { href: 'https://man7.org/linux/man-pages/man7/bpf-helpers.7.html', text: 'man 7 bpf-helpers', note: 'helper fonksiyon listesi' },
+    { href: 'https://docs.kernel.org/bpf/', text: 'docs.kernel.org/bpf', note: 'ISA, verifier, map resmi belge' },
+    { href: 'https://ebpf.io/', text: 'ebpf.io', note: 'genel giriş, CO-RE/BTF' },
     { href: 'https://www.brendangregg.com/ebpf.html', text: 'Brendan Gregg — eBPF', note: 'gözlem araçları ve örnekler' },
     { href: 'https://github.com/bpftrace/bpftrace', text: 'bpftrace', note: 'tek-satırlık izleme dili' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/', text: 'linux-insides', note: 'çekirdek kaynak gezintisi' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/verifier.c', text: 'kernel/bpf/verifier.c', note: 'doğrulayıcı, Elixir' }
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/syscall.c', text: 'kernel/bpf/syscall.c', note: '__sys_bpf, bpf_prog_load' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/bpf/verifier.c', text: 'kernel/bpf/verifier.c', note: 'doğrulayıcı (bpf_check)' }
   ],
   pageTitle: 'eBPF ile Gözlem'
 };

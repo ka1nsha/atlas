@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Tracing ve gözlemlenebilirlik</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.hooks { display: grid; gap: 7px; }
+.hooks .hk { border: 1.5px solid var(--line); border-radius: 10px; background: var(--surface); padding: 9px 12px; opacity: .45; transition: opacity .15s, border-color .15s, background .15s; }
+.hooks .hk.on { opacity: 1; border-color: var(--track); background: var(--track-soft); }
+.hooks .hk b { font-family: var(--f-mono); font-size: 12px; color: var(--track); }
+.hooks .hk .s { font-size: 11px; color: var(--muted); } .hooks .hk.on .s { color: var(--ink); }
+.hooks .hk p { margin: 3px 0 0; font-size: 12.5px; color: var(--muted); } .hooks .hk.on p { color: var(--ink); }
+.stab { display: flex; gap: 6px; margin-top: 12px; flex-wrap: wrap; }
+.stab .s { border: 1.5px solid var(--line); border-radius: 20px; padding: 4px 11px; font-size: 11.5px; font-family: var(--f-mono); color: var(--muted); }
+/* bu modüle özel: bayt/alan şeritleri (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* basit karşılaştırma tablosu */
+.cmp { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13.5px; }
+.cmp th, .cmp td { border: 1px solid var(--line); padding: 7px 10px; text-align: left; vertical-align: top; }
+.cmp th { font-family: var(--f-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: var(--surface); }
+.cmp td code { font-size: 12px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'ebpf',
+  crumbs: 'eBPF › tracing › modül 4',
+  eyebrow: 'Modül 4 · eBPF · Gözlemlenebilirlik',
+  titleHTML: 'Tracing: canlı sistemi içeriden izlemek',
+  lede: 'eBPF\'in en yaygın kullanımı gözlemlenebilirliktir (observability): çalışan bir sistemi — hiçbir şeyi yeniden başlatmadan, kaynak kodu değiştirmeden — içeriden izlemek. Bu modül önce dinamik ve statik enstrümantasyon ayrımını kurar; sonra beş izleme kancasını (kprobe/kretprobe, uprobe/uretprobe, tracepoint, USDT, fentry/fexit) bayt seviyesinde açar, bir BPF programının her birine nasıl bağlandığı attach zincirini çekirdek kaynağıyla izler, veriyi map ve ring buffer ile nasıl toplayıp kullanıcı alanına taşıdığını gösterir ve kendi makinende çalıştıracağın gerçek bpftrace deneyleriyle bitirir.',
+  meta: ['~28 dk', 'ön koşul: eBPF mimari + maps', 'çekirdek: Linux x86-64', 'derinlik: docs + çekirdek kaynağı + deney'],
+  intuition: {
+    paras: [
+      'Geleneksel izleme araçları (log, metrik) uygulamanın <b>önceden ne yazacağına karar verdiği</b> şeyi gösterir. Bir sorun çıktığında çoğu zaman tam ihtiyacın olan veri loglanmamıştır. eBPF tracing bunu tersine çevirir: çalışan çekirdek ve uygulama kodunun <b>neredeyse her noktasına</b> canlı bağlanıp istediğin veriyi, istediğin an toplayabilirsin — uygulamayı değiştirmeden, yeniden başlatmadan.',
+      'Temel ayrım <b>dinamik</b> ve <b>statik</b> enstrümantasyon arasındadır. Dinamik kancalar (<b>kprobe</b> herhangi bir çekirdek fonksiyonuna, <b>uprobe</b> herhangi bir kullanıcı-alanı fonksiyonuna) çalışan kodu anında bir breakpoint ile deler; güçlüdür ama fonksiyon adları/imzaları sürümle değişebilir (kararlı ABI değildir). Statik kancalar (<b>tracepoint</b>, <b>USDT</b>, ve BTF trampolini üzerinden <b>fentry/fexit</b>) kaynağa önceden yerleştirilmiş, belgelenmiş noktalardır: daha taşınabilir, çoğu zaman daha düşük ek yüklü. Bu düşük seviye gücü <b>bpftrace</b> gibi diller erişilebilir kılar: tek satırlık betiklerle üretim sistemini sorgulayabilirsin.'
+    ],
+    ideas: [
+      { b: 'Dinamik vs statik hook', span: 'kprobe/uprobe her yere bağlanır ama kırılgandır; tracepoint/USDT/fentry kararlıdır ve taşınabilir.' },
+      { b: 'Örnekleme değil, olay', span: 'eBPF her olayı yakalayabilir (sampling değil); map ile çekirdekte özetleyerek yüksek hacimde bile düşük ek yük sağlar.' },
+      { b: 'Üretimde güvenli', span: 'Verifier güvencesiyle, canlı üretim sistemine ek araç kurmadan, çökertme riski olmadan izleme yapılır.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir soruyu dört farklı kancayla yanıtla',
+    intro: '"Kim hangi dosyayı açıyor?" sorusunu farklı izleme noktalarıyla yanıtlamayı ve her birinin ödününü izle.',
+    codeLabel: 'izleme yaklaşımları',
+    cmd: 'bpftrace -e \'...\'',
+    foot: 'Her kancanın bir ödünü var. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c"># 1) tracepoint (kararlı)</span>' },
+      { t: 'tracepoint:syscalls:sys_enter_openat { ... }' },
+      { t: '<span class="c"># 2) kprobe (dinamik, çekirdek)</span>' },
+      { t: 'kprobe:do_sys_openat2 { ... }' },
+      { t: '<span class="c"># 3) uprobe (kullanıcı fonksiyonu)</span>' },
+      { t: 'uprobe:/lib/libc.so:fopen { ... }' },
+      { t: '<span class="c"># 4) aggregation (sayarak)</span>' },
+      { t: '{ @[comm] = count(); }' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'tracepoint: kararlı yol', hook: 0,
+        text: '<code>sys_enter_openat</code> tracepoint\'i çekirdekte <b>önceden tanımlı, kararlı</b> bir noktadır. Argüman yapısı belgelenmiştir ve çekirdek sürümleri arasında büyük ölçüde sabittir. Taşınabilir izleme için ilk tercih budur.',
+        term: ['tracepoint: sys_enter_openat', 'kararlı ABI → taşınabilir'] },
+      { pc: [3,4], title: 'kprobe: her yere ama kırılgan', hook: 1,
+        text: '<code>do_sys_openat2</code> bir iç çekirdek fonksiyonudur; <b>kprobe</b> ona dinamik bağlanır. Daha fazla ayrıntıya erişir ama fonksiyon adı/imzası çekirdek sürümüyle değişebilir — betik bir çekirdekte çalışıp diğerinde kırılabilir. Güç ve taşınabilirlik arasındaki ödün.',
+        term: ['kprobe: do_sys_openat2', 'güçlü ama sürüme bağlı'] },
+      { pc: [5,6], title: 'uprobe: kullanıcı fonksiyonu', hook: 2,
+        text: '<b>uprobe</b> kullanıcı-alanı kodunu izler: burada libc\'nin <code>fopen</code>\'ı. Uygulamanın kendi fonksiyonlarını da izleyebilir — kaynağı olmadan, yeniden derlemeden. Bir uygulamanın iç davranışını dışarıdan görmenin yolu.',
+        term: ['uprobe: libc:fopen', 'uygulamayı değiştirmeden izle'] },
+      { pc: [7,8], title: 'Aggregation: ölçeklenir', hook: 3,
+        text: 'Her olayı tek tek yazmak yüksek hacimde boğar. <b>Aggregation</b> (<code>@[comm] = count()</code>) olayları çekirdekte bir map\'te <b>özetler</b>; kullanıcı alanına yalnızca sonuç gider. Bu yüzden eBPF tracing, saniyede milyonlarca olayı bile düşük ek yükle sayabilir — örnekleme (sampling) yapmadan.',
+        term: ['@[comm] = count()', 'bash: 2841, ls: 193 (özet)', 'düşük ek yük'] }
+    ],
+    render: function (s, el, u) {
+      var hooks = [
+        { b: 'tracepoint', s: 'STATİK · KARARLI', p: 'Çekirdekte önceden tanımlı nokta. Taşınabilir; ilk tercih.' },
+        { b: 'kprobe / kretprobe', s: 'DİNAMİK · ÇEKİRDEK', p: 'Her çekirdek fonksiyonuna bağlanır. Güçlü ama sürüme bağlı.' },
+        { b: 'uprobe / uretprobe', s: 'DİNAMİK · KULLANICI', p: 'Kullanıcı-alanı fonksiyonlarını izler (libc, uygulama).' },
+        { b: 'USDT', s: 'STATİK · KULLANICI', p: 'Uygulamaya gömülü kararlı izleme noktaları.' }
+      ];
+      var h = '<p class="lab-label">İzleme kancaları</p><div class="hooks">' +
+        hooks.map(function (x, i) {
+          return '<div class="hk' + (i === s.hook ? ' on' : '') + '"><b>' + x.b + '</b> <span class="s">' + x.s +
+            '</span><p>' + x.p + '</p></div>';
+        }).join('') + '</div>';
+      var stab = '<p class="lab-label" style="margin-top:12px">Araç ekosistemi</p><div class="stab">' +
+        ['bpftrace', 'bcc', 'libbpf', 'Pixie', 'Parca', 'Coroot'].map(function (t) { return '<span class="s">' + t + '</span>'; }).join('') + '</div>';
+      el.innerHTML = h + stab;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: bir kanca gerçekte neyi deler?',
+    html: `<p class="lead">Lab dört kancayı "kavramsal" düzeyde gösterdi. Asıl mekanizma daha aşağıda: bir kprobe çalışan çekirdek kodunun ilk baytını nasıl değiştirir, bir uprobe kullanıcı sayfasına nasıl dokunur, bir tracepoint neden bedava durur, fentry/fexit neden daha ucuzdur, BPF programı olay anında argümanlara nasıl erişir ve topladığı veriyi kullanıcı alanına nasıl taşır. Bu bölüm o katmanı docs.kernel.org ve çekirdek kaynağı seviyesinde açar.</p>
+
+<h3>1. Dinamik vs statik enstrümantasyon: temel ayrım</h3>
+<p>İzlemenin iki felsefesi vardır. <strong>Statik enstrümantasyon</strong>, izleme noktasının kaynağa <em>önceden</em> yerleştirilmesidir: geliştirici ilgi çekici bir yere bir "çağrılabilir işaret" koyar, derleyici onu ikiliye gömer, araç çalışma anında o işareti açar. <strong>Dinamik enstrümantasyon</strong> ise hiçbir hazırlık gerektirmez: çalışan kodun herhangi bir adresindeki komutu, araç çalışırken bir breakpoint ile değiştirip oraya kanca takar.</p>
+<p>Ödün tam burada kurulur. Dinamik kancalar (kprobe, uprobe) <strong>her yere</strong> erişir — kaynak kodda hiç düşünülmemiş bir iç fonksiyona bile. Bedeli kırılganlıktır: iç fonksiyon adları ve imzaları kararlı bir ABI değildir; derleyici bir fonksiyonu satır-içi (inline) edebilir, yeniden adlandırabilir, bir struct alanının ofsetini sürümle kaydırabilir. Statik kancalar (tracepoint, USDT) <strong>belgelenmiş ve kararlıdır</strong> — ama yalnızca önceden konmuş noktalarda bulunur. "Her yer ama kırılgan" ile "kararlı ama sınırlı" arasındaki bu gerilim, eBPF tracing'in tüm tasarımına sinmiştir.</p>
+<table class="cmp">
+  <tr><th>Kanca</th><th>Tür</th><th>Alan</th><th>Mekanizma</th><th>Kararlılık</th></tr>
+  <tr><td><code>kprobe/kretprobe</code></td><td>dinamik</td><td>çekirdek</td><td>INT3 bayt yaması (#BP)</td><td>düşük (iç ABI)</td></tr>
+  <tr><td><code>uprobe/uretprobe</code></td><td>dinamik</td><td>kullanıcı</td><td>kullanıcı sayfasına INT3</td><td>fonksiyona bağlı</td></tr>
+  <tr><td><code>tracepoint</code></td><td>statik</td><td>çekirdek</td><td>static key / jump label</td><td>yüksek (kararlı)</td></tr>
+  <tr><td><code>USDT</code></td><td>statik</td><td>kullanıcı</td><td>NOP + ELF notu, uprobe ile açılır</td><td>yüksek (kararlı)</td></tr>
+  <tr><td><code>fentry/fexit</code></td><td>statik alan + BTF</td><td>çekirdek</td><td>ftrace NOP → BPF trampolini</td><td>yüksek (BTF)</td></tr>
+</table>
+
+<h3>2. kprobe/kretprobe: INT3 bayt yaması</h3>
+<p>Bir kprobe, hedef çekirdek fonksiyonunun ilk komutunun <strong>ilk baytını</strong> tek baytlık <code>INT3</code> breakpoint komutuyla (opcode <code>0xCC</code>) değiştirir. Orijinal bayt bir kenarda saklanır. CPU oraya geldiğinde <code>INT3</code> çalışır; bu, kesme vektörü 3'ü — breakpoint istisnası (#BP) — tetikler. İşlemci çekirdeğin istisna işleyicisine dalar, çekirdek "bu adresin bir kprobe'u var" diye tanır, kayıtlı BPF programını çalıştırır, sonra saklanan orijinal komutu "tek adım" (single-step) ile yürütüp fonksiyonun normal akışına döner. Bu yüzden kprobe doğrudan kesme altyapısının üstüne oturur: [[linux-interrupts]].</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">adres+0</span><span class="nm">55 push rbp</span></div>
+  <div class="bitcell"><span class="r">arm</span><span class="nm">→</span></div>
+  <div class="bitcell sec"><span class="r">adres+0</span><span class="nm">CC (INT3)</span></div>
+  <div class="bitcell wide"><span class="r">saklanan</span><span class="nm">55 (orijinal bayt, tek-adımla yürütülür)</span></div>
+  <span class="legend">kprobe hedef komutun ilk baytını 0xCC ile değiştirir; #BP istisnası BPF programını çağırır, sonra orijinal komut tek-adımla çalışır.</span>
+</div>
+<p><strong>kretprobe</strong> dönüş değerini ister: giriş kprobe'u tetiklendiğinde çekirdek fonksiyonun dönüş adresini geçici bir "trampoline"le değiştirir; fonksiyon <code>ret</code> ettiğinde kontrol o trampoline'a döner, dönüş kprobe'u (ve BPF programı) çalışır. Böylece hem giriş argümanlarını hem de dönüş değerini/gecikmeyi ölçebilirsin. Çok sık çalışan sıcak fonksiyonlarda her isabetin bir istisna + tek-adım maliyeti vardır; bu yüzden <strong>optprobe</strong> (uygunsa INT3 yerine doğrudan bir <code>jmp</code>) ve aşağıdaki <strong>fentry</strong> yolu daha ucuzdur.</p>
+<div class="manpage src-code"><div class="ref">arch/x86/kernel/kprobes/core.c — arch_arm_kprobe()</div><p>x86'da kprobe'u "silahlandıran" (arm) kod, hedef adrese <code>text_poke</code> ile tek baytlık <code>INT3_INSN_OPCODE</code> (0xCC) yazar; orijinal baytı <code>p-&gt;opcode</code> alanında saklar. <code>kprobe_int3_handler()</code> #BP geldiğinde çağrılır, adrese ait kprobe'u bulup işleyicisini (ve bağlı BPF programını) çalıştırır.</p></div>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/trace/kprobes.html</div><p>Belge kprobe'u "çalışan çekirdek koduna neredeyse hiçbir yere, sistemi yeniden başlatmadan, dinamik olarak kesme noktası koyma" yeteneği olarak tanımlar; kretprobe'u ise bir fonksiyonun dönüşünü yakalamak için ayrı bir mekanizma olarak anlatır. Bazı fonksiyonlar (ör. kprobe altyapısının kendisi) kara listededir ve kancalanamaz.</p></div>
+
+<h3>3. uprobe/uretprobe: kullanıcı sayfasına dokunmak</h3>
+<p>uprobe aynı fikri kullanıcı alanına taşır: bir ikili dosyadaki (ör. <code>/lib/x86_64-linux-gnu/libc.so.6</code> içindeki <code>fopen</code>) bir komutun yerine breakpoint konur. Fark şudur: kod sayfaları diskteki dosyadan paylaşılan, salt-okunur eşlemelerdir. Çekirdek baytı doğrudan dosyaya yazmaz; ilgili sayfayı <strong>copy-on-write</strong> ile o sürece özel bir kopyaya çevirip breakpoint'i oraya koyar (bkz. sayfa tablosu ve CoW: [[linux-vm]]). Böylece diskteki ikili bozulmaz, yalnızca izlenen sürecin gördüğü kopya yamalanır.</p>
+<p>uprobe/uretprobe, uygulamanın <em>kendi</em> fonksiyonlarını kaynağı olmadan, yeniden derlemeden izleyebilir — ama uprobe'un tetiklenmesi kullanıcı↔çekirdek bağlam geçişi gerektirdiğinden, çok sık çağrılan kullanıcı fonksiyonlarında kprobe'dan bile pahalı olabilir. Sembol çözümü için ikilinin symbol tablosu veya debug bilgisi gerekir; stripped bir binary'de fonksiyon ancak adresten izlenir.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/trace/uprobetracer.html</div><p>Belge uprobe'u kullanıcı-alanı ikililerine ve kütüphanelerine dinamik izleme noktası koyma mekanizması olarak tanımlar; probe'un ikilideki ofsetle belirtildiğini ve aynı kütüphaneyi kullanan tüm süreçlerde tetiklenebileceğini anlatır. uretprobe fonksiyonun dönüşünü yakalar.</p></div>
+
+<h3>4. tracepoint ve USDT: statik, kararlı noktalar</h3>
+<p><strong>tracepoint</strong> çekirdek geliştiricilerinin bilinçle koyduğu, belgelenmiş noktalardır. Mekanizması zariftir: her tracepoint, normalde bir NOP (hiçbir şey yapmayan komut) gibi duran bir <strong>static key / jump label</strong>'dır. Hiçbir araç dinlemiyorken maliyeti pratikte sıfırdır. Bir dinleyici (BPF programı) bağlandığında çekirdek o noktadaki kodu çalışma anında yamalayıp dinleyiciyi çağıran yola çevirir. Argümanların biçimi <code>/sys/kernel/tracing/events/&lt;grup&gt;/&lt;olay&gt;/format</code> altında tanımlıdır ve sürümler arası büyük ölçüde sabittir — bu yüzden taşınabilir izlemenin ilk tercihidir. Sistem çağrıları için <code>syscalls:sys_enter_*</code> / <code>sys_exit_*</code> ailesi hazır gelir (bkz. [[linux-syscalls]]).</p>
+<p><strong>USDT</strong> (User Statically-Defined Tracepoint) aynı fikrin kullanıcı-alanı karşılığıdır. Geliştirici kaynağa <code>DTRACE_PROBE</code> benzeri bir makro koyar; derleyici oraya bir NOP komutu ve ELF dosyasına bir <code>.note.stapsdt</code> notu gömer. Bu not, probe'un adresini ve argümanların hangi yazmaç/bellek konumunda olduğunu anlatır. bpftrace/BCC bu notu okur, NOP'un adresine bir uprobe yerleştirir ve notun tarif ettiği yerden argümanları çeker. Böylece USDT "kararlı uprobe" gibidir: yer ve argüman sözleşmesi uygulama tarafından garanti edilir.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org/trace/tracepoints.html</div><p>Belge tracepoint'i çekirdek kaynağına yerleştirilen, varsayılan olarak kapalı ve kapalıyken ihmal edilebilir maliyetli bir kanca olarak tanımlar; bir "probe" bağlanınca etkinleşir. Tracepoint'in argüman imzası <code>TRACE_EVENT</code> makrosuyla sabitlenir, bu da onu dinamik kprobe'a göre kararlı kılar.</p></div>
+
+<h3>5. fentry/fexit: BPF trampolini ve düşük ek yük</h3>
+<p>Modern derleyiciler çekirdeği <code>-pg</code>/<code>fentry</code> ile derlediğinde her fonksiyonun girişine bir <code>__fentry__</code> çağrı yeri (başlangıçta NOP) yerleştirir — ftrace altyapısının dayandığı noktalar. <strong>fentry/fexit</strong>, BPF'in bu ftrace giriş noktalarını kullanarak bir fonksiyonun giriş ve çıkışına bağlanmasıdır. kprobe'dan farkı: INT3 istisnası + tek-adım yoktur; çekirdek bunun yerine çalışma anında üretilen bir <strong>BPF trampolini</strong>ne doğrudan <code>call</code> eder. Bu, sıcak yollarda kprobe/kretprobe'a göre belirgin biçimde daha düşük ek yük demektir.</p>
+<p>İkinci büyük avantaj <strong>BTF ile tipli erişim</strong>: fentry programı argümanlara doğrudan tipli olarak (<code>args[0]</code>, bir <code>struct</code> işaretçisi) erişir; kprobe'daki gibi ham <code>pt_regs</code>'ten elle ayıklama ve çağrı sözleşmesini bilme gereği azalır. Bu yüzden libbpf tabanlı modern araçlar, mümkün olduğunda kprobe yerine fentry/fexit kullanır. (CO-RE ve BTF, bu izleğin ayrı modülünün konusudur; burada yalnızca fentry'yi mümkün kılan temel olarak geçiyor.)</p>
+<div class="manpage src-code"><div class="ref">kernel/bpf/trampoline.c — bpf_trampoline_link_prog()</div><p>fentry/fexit programı bir fonksiyonun ftrace giriş yerine, çalışma anında üretilen bir "trampoline" aracılığıyla bağlanır. Trampoline, argümanları BPF programına tipli olarak sunar ve program bittiğinde orijinal fonksiyona (ya da fexit için dönüşe) devam eder; INT3 istisnası yerine doğrudan çağrı kullanıldığından ek yük düşüktür.</p></div>
+
+<h3>6. Olay anında argümanlara erişmek: pt_regs ve ctx</h3>
+<p>Kanca tetiklendiğinde BPF programına bir <strong>context (ctx)</strong> geçirilir ve bu, kanca türüne göre farklıdır. <strong>kprobe</strong>'da ctx bir <code>struct pt_regs</code>'tir: #BP anındaki tüm CPU yazmaçlarının anlık görüntüsü. Fonksiyon argümanları çağrı sözleşmesinden okunur — x86-64 System V ABI'de 1.–6. argümanlar sırasıyla <code>rdi, rsi, rdx, rcx, r8, r9</code> yazmaçlarındadır. bpftrace bunları <code>arg0..arg5</code>, dönüş değerini <code>retval</code> olarak sunar. <strong>tracepoint</strong>'te ctx, o olayın belgelenmiş <code>args</code> yapısıdır (ör. <code>args-&gt;filename</code>). <strong>fentry</strong>'de ctx tipli argüman dizisidir.</p>
+<p>İşaretçinin gösterdiği çekirdek belleğini okumak için BPF programı doğrudan dereference edemez — verifier buna izin vermez. Bunun yerine <code>bpf_probe_read_kernel</code> / <code>bpf_probe_read_user</code> (ve CO-RE ile tip-bilinçli <code>BPF_CORE_READ</code>) yardımcıları kullanılır; bunlar hatalı bir adreste çökmek yerine güvenli biçimde başarısız olur. bpftrace'teki <code>str(args-&gt;filename)</code> tam olarak bu güvenli okumayı yapar.</p>
+<div class="manpage src-code"><div class="ref">kernel/trace/bpf_trace.c — trace_call_bpf()</div><p>kprobe, uprobe ve tracepoint perf olayları bir BPF programı tetiklediğinde yürütme bu ortak noktadan geçer: program, olaya ait ctx ile çağrılır, özyineleme koruması (aynı CPU'da yeniden girişi engelleme) uygulanır ve dönüş değeri olayın akışını (ör. kaydı bırakıp bırakmamayı) etkiler. Argüman okuma yardımcıları (<code>bpf_probe_read_*</code>) da bu dosyada tanımlanır.</p></div>
+
+<h3>7. Veriyi toplamak: map, histogram ve ring buffer</h3>
+<p>Her olayı tek tek kullanıcı alanına göndermek yüksek hacimde sistemi boğar. eBPF tracing'in ölçeklenme sırrı, veriyi <strong>çekirdekte toplamaktır</strong>. Sayma ve histogram için BPF programı bir <strong>map</strong> kullanır (ör. <code>BPF_MAP_TYPE_HASH</code> veya çekişmeyi azaltan <code>BPF_MAP_TYPE_PERCPU_HASH</code>); bpftrace'teki <code>@[comm] = count()</code> ve <code>@ = hist(x)</code> tam olarak bu map'lerin üstüne oturur. Kullanıcı alanına yalnızca <em>özet</em> gider — milyonlarca olay, tek bir sayaç veya histogram kovası olur. Map'lerin tipleri ve iç yapısı için: [[ebpf-maps]].</p>
+<p>Her olayın tam ayrıntısı gerektiğinde (ör. bir olay akışı) tekil kayıtlar bir tampon üzerinden akıtılır. Eski yol per-CPU <strong>perf buffer</strong> (<code>BPF_MAP_TYPE_PERF_EVENT_ARRAY</code>) idi; modern yol tek, çok-üreticili <strong>ring buffer</strong> (<code>BPF_MAP_TYPE_RINGBUF</code>) olup olay sırasını korur ve bellek açısından daha verimlidir. Kullanıcı alanı aracı bu tamponu <code>epoll</code> ile bekleyip kayıtları okur. BPF programının olaya nasıl bağlandığı (program tipleri, verifier, map paylaşımı) için: [[ebpf-arch]].</p>
+
+<h3>8. Araç yığını: bpftrace, BCC, libbpf-tools</h3>
+<p>Ham BPF programı yazmak zahmetlidir; pratikte üç katman kullanılır. <strong>bpftrace</strong> en üst, en erişilebilir katmandır: awk/DTrace'ten esinlenen kendi dili vardır, tek satırlık betiklerle (<code>-e</code>) ya da <code>.bt</code> dosyalarıyla anında izleme yazarsın; arka planda LLVM ile BPF bayt koduna derler. <strong>BCC</strong> (BPF Compiler Collection) daha programatiktir: Python (ya da C++/lua) içinde gömülü C BPF kaynağı yazarsın, karmaşık araçlar ve kullanıcı arayüzü kurmaya uygundur. <strong>libbpf-tools</strong> ise CO-RE/BTF ile derlenen, tek seferde derlenip her çekirdekte çalışan (çalışma anında LLVM gerektirmeyen) üretim kalitesinde C araçlarıdır.</p>
+<p>Hangisi ne zaman: tek seferlik bir soruyu yanıtlamak için bpftrace, yeniden kullanılabilir karmaşık bir araç için BCC, dağıtılacak düşük-ayak-izli üretim aracı için libbpf-tools. Üçü de aynı çekirdek kancalarının (kprobe/uprobe/tracepoint/fentry) üstüne oturur — fark, geliştirici deneyimi ve dağıtım modelidir.</p>
+<div class="manpage src-book"><div class="ref">BPF Performance Tools · Brendan Gregg (paraphrase)</div><p>Kitabın pratik öğretisi: önce kararlı bir kancayla (tracepoint) ve bir araçla başla, sorunun şeklini anladıktan sonra gerekiyorsa dinamik kancalara (kprobe) in. Veriyi mümkün olduğunca çekirdekte özetle (count/hist), ham olay akışını yalnızca gerçekten gerektiğinde kullan — bu, üretimde ek yükü düşük tutmanın anahtarıdır. (Türkçe özet; özgün ifade değildir.)</p></div>
+
+<h3>9. ftrace, perf, SystemTap, DTrace ile karşılaştırma ve güvenlik</h3>
+<p>eBPF tracing boşlukta doğmadı; kendinden önceki araçların derslerini taşır. <strong>ftrace</strong> çekirdeğe gömülü, düşük seviye izleyicidir (fonksiyon izleme, tracepoint); bpftrace ve <code>trace-cmd</code> çoğu zaman onun üstüne oturur. <strong>perf</strong> örnekleme (sampling) profilleyici ve donanım sayacı (PMU) okuyucusudur; CPU profili ve olay sayımı için güçlüdür, eBPF ile birleşince örnekleri çekirdekte işleyebilir. <strong>SystemTap</strong> betikleri bir çekirdek modülüne derleyip yüklerdi — güçlü ama riskli (kötü bir modül çekirdeği çökertebilir). <strong>DTrace</strong> ise Solaris kökenli, "üretimde güvenli izleme" fikrinin öncüsüdür; bpftrace'in dili doğrudan ondan esinlenir.</p>
+<p>eBPF'in farkı güvenliktir: betik bir çekirdek modülü değildir, <strong>verifier</strong>'dan geçer (sonlu döngü, geçerli bellek erişimi, sınırlı komut sayısı kanıtlanmadan yüklenmez). Bu yüzden canlı üretim sistemini onu çökertme riski olmadan izleyebilirsin. Yine de ek yük sıfır değildir: çok sıcak bir fonksiyona konan kprobe ölçülebilir yavaşlama yaratabilir; bu yüzden önce kararlı/ucuz kancalar (tracepoint, fentry) ve çekirdekte özetleme tercih edilir. Aynı izleme altyapısının bir <em>tespit</em> motoruna (Falco, Tetragon) dönüşmesi — gözlemden savunmaya geçiş — bu izleğin güvenlik modülünün konusudur: [[ebpf-security]]. Daha geniş eBPF resmi için: [[linux-ebpf]].</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Bir BPF programının bir olaya bağlanması iki aşamalıdır: (1) kullanıcı alanı <code>bpf()</code> syscall\'ı ile programı yükler ve bir kancaya <strong>attach</strong> eder; (2) kanca tetiklendiğinde çekirdek programı çalıştırır. Aşağıda kprobe/tracepoint için gerçek attach ve çalıştırma zinciri (Linux x86-64):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bpftrace / libbpf (kullanıcı alanı)</span><span class="where">kullanıcı</span><p>Betik BPF bayt koduna derlenir; <code>BPF_PROG_LOAD</code> ile yüklenir (verifier\'dan geçer), sonra bir kancaya bağlanır: <code>PERF_EVENT_OPEN</code> + <code>PERF_EVENT_IOC_SET_BPF</code> (kprobe/uprobe) ya da <code>BPF_RAW_TRACEPOINT_OPEN</code> (tracepoint).</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · kullanıcı → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/bpf_raw_tp_link_attach" target="_blank" rel="noopener">bpf_raw_tp_link_attach()</a><span class="where">kernel/bpf/syscall.c</span><p>Raw tracepoint için attach yolu: programı adı verilen tracepoint\'e (<code>bpf_probe_register</code> üzerinden) bağlar ve bir <code>bpf_link</code> döndürür. kprobe için karşılık gelen yol perf olayı ve <code>perf_event_set_bpf_prog</code>\'tur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/register_kprobe" target="_blank" rel="noopener">register_kprobe()</a><span class="where">kernel/kprobes.c</span><p>kprobe durumunda hedef adres "silahlandırılır": <a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/arch_arm_kprobe" target="_blank" rel="noopener">arch_arm_kprobe()</a> (arch/x86/kernel/kprobes/core.c) ilk baytı <code>INT3</code> (0xCC) ile değiştirir, orijinal baytı saklar.</p></div></li>' +
+      '<li class="boundary"><div>olay anı · fonksiyon çalışır, #BP tetiklenir</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/kprobe_int3_handler" target="_blank" rel="noopener">kprobe_int3_handler()</a><span class="where">arch/x86/kernel/kprobes/core.c</span><p>CPU 0xCC\'ye gelince #BP (vektör 3) istisnası doğar; bu işleyici adresin kprobe\'unu bulur, kayıtlı işleyiciyi çağırır ve ardından saklanan orijinal komutu tek-adımla yürütür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/trace_call_bpf" target="_blank" rel="noopener">trace_call_bpf()</a><span class="where">kernel/trace/bpf_trace.c</span><p>kprobe/uprobe/tracepoint yollarının ortak buluşma noktası: BPF programını olaya ait ctx (<code>pt_regs</code> veya tracepoint args) ile çalıştırır, özyineleme korumasını uygular. Program <code>count()</code>/<code>hist()</code> ile bir map\'i günceller veya ring buffer\'a kayıt bırakır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">map / ring buffer → kullanıcı alanı</span><span class="where">kullanıcı</span><p>bpftrace periyodik olarak map\'i okur (özet) ya da ring buffer\'ı <code>epoll</code> ile bekleyip kayıtları alır ve ekrana yazar. Çekirdek→kullanıcı veri taşıma yalnızca burada olur.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Kaç tracepoint var? Mevcut olayları say', p: 'Çekirdeğin sana hazır sunduğu kararlı izleme noktalarının sayısını gör. Bu dosya, çekirdeğin bildiği tüm tracepoint\'leri (ve kprobe/uprobe olaylarını) listeler. root gerekir; dağıtıma/çekirdeğe göre binlercedir.',
+        shells: [{ label: 'terminal (root) · beklenen çıktı (makineye göre değişir)', copy: 'sudo cat /sys/kernel/tracing/available_events | wc -l', pre: '<span class="c">#</span> cat /sys/kernel/tracing/available_events | wc -l\n1784' }] },
+      { h3: '2. syscall tracepoint ailesine bak', p: 'Her sistem çağrısının bir giriş (sys_enter_*) ve çıkış (sys_exit_*) tracepoint\'i vardır. Bunlar belgelenmiş ve kararlıdır — taşınabilir izlemenin temelidir.',
+        shells: [{ label: 'terminal (root) · beklenen çıktı (makineye göre değişir)', copy: 'sudo ls /sys/kernel/debug/tracing/events/syscalls | head', pre: '<span class="c">#</span> ls /sys/kernel/debug/tracing/events/syscalls | head\nsys_enter_accept\nsys_enter_accept4\nsys_enter_access\nsys_enter_arch_prctl\nsys_enter_bind\nsys_enter_bpf\nsys_enter_brk\nsys_enter_capget\nsys_enter_capset\nsys_enter_chdir' }] },
+      { h3: '3. bpftrace probe listesini sorgula', p: 'bpftrace\'in hangi probe\'lara bağlanabileceğini -l ile listele. Glob desteklenir; burada tüm syscall tracepoint\'lerini filtreliyoruz. (bpftrace kurulu olmalı: apt install bpftrace.)',
+        shells: [{ label: 'terminal (root + bpftrace) · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftrace -l \'tracepoint:syscalls:*\' | head', pre: '<span class="c">#</span> bpftrace -l \'tracepoint:syscalls:*\' | head\ntracepoint:syscalls:sys_enter_accept\ntracepoint:syscalls:sys_exit_accept\ntracepoint:syscalls:sys_enter_access\ntracepoint:syscalls:sys_exit_access\ntracepoint:syscalls:sys_enter_bind\ntracepoint:syscalls:sys_exit_bind\ntracepoint:syscalls:sys_enter_brk\ntracepoint:syscalls:sys_exit_brk\ntracepoint:syscalls:sys_enter_execve\ntracepoint:syscalls:sys_exit_execve' }] },
+      { h3: '4. Kim ne çalıştırıyor? (canlı, kararlı kanca)', p: 'Tek satırlık bir bpftrace betiğiyle, sistemde çalıştırılan her programı (execve) canlı izle. comm çağıran süreç adı, args->filename çalıştırılan dosyadır. Başka bir terminalde komut çalıştırınca anında görürsün; Ctrl-C ile durdur.',
+        shells: [{ label: 'terminal (root + bpftrace) · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftrace -e \'tracepoint:syscalls:sys_enter_execve { printf("%s %s\\n", comm, str(args->filename)); }\'', pre: '<span class="c">#</span> bpftrace -e \'tracepoint:syscalls:sys_enter_execve { printf("%s %s\\n", comm, str(args-&gt;filename)); }\'\nAttaching 1 probe...\nbash /usr/bin/ls\nbash /usr/bin/id\nmake /usr/bin/cc\ncc /usr/bin/as\n<span class="c"># Ctrl-C ile çık</span>' }] },
+      { h3: '5. Aggregation: syscall dağılımını say', p: 'Her olayı yazmak yerine çekirdekte özetle. Bu betik, hangi sürecin kaç syscall yaptığını bir map\'te sayar; Ctrl-C\'de yalnızca özet basılır. Yüksek hacimde bile ek yük düşüktür — eBPF tracing\'in ölçeklenme sırrı budur.',
+        shells: [{ label: 'terminal (root + bpftrace) · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftrace -e \'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }\'', pre: '<span class="c">#</span> bpftrace -e \'tracepoint:raw_syscalls:sys_enter { @[comm] = count(); }\'\nAttaching 1 probe...\n^C\n\n@[cron]: 312\n@[sshd]: 1894\n@[bash]: 2841\n@[nginx]: 50123' }] },
+      { h3: '6. Fonksiyon gecikmesi (dinamik kprobe + kretprobe)', p: 'Statikten dinamiğe inelim: vfs_read çekirdek fonksiyonunun süresini ölç. kprobe girişte zamanı kaydeder, kretprobe çıkışta farkı bir histograma yazar. kprobe iç bir fonksiyona bağlandığı için çekirdek sürümüne duyarlıdır.',
+        shells: [{ label: 'terminal (root + bpftrace) · beklenen çıktı (makineye göre değişir)', copy: 'sudo bpftrace -e \'kprobe:vfs_read { @t[tid] = nsecs; } kretprobe:vfs_read /@t[tid]/ { @ns = hist(nsecs - @t[tid]); delete(@t[tid]); }\'', pre: '<span class="c">#</span> vfs_read gecikme histogramı (nanosaniye)\nAttaching 2 probes...\n^C\n\n@ns:\n[1K, 2K)     812 |@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@|\n[2K, 4K)     231 |@@@@@@@@@                        |\n[4K, 8K)      47 |@                                |' }] },
+      { h3: '7. perf ile karşılaştır (örnekleme)', p: 'eBPF her olayı yakalar; perf ise örnekler (sampling). Bir komutu perf ile profilleyip hangi fonksiyonların CPU\'da sık göründüğünü gör — eBPF olay-bazlı, perf örnek-bazlı yaklaşımın farkını hisset. (perf kurulu olmalı: apt install linux-perf / linux-tools.)',
+        shells: [{ label: 'terminal (root) · beklenen çıktı (makineye göre değişir)', copy: 'sudo perf stat -e syscalls:sys_enter_execve -a sleep 5', pre: '<span class="c">#</span> perf stat -e syscalls:sys_enter_execve -a sleep 5\n\n Performance counter stats for \'system wide\':\n\n             37      syscalls:sys_enter_execve\n\n       5.00 seconds time elapsed\n<span class="c"># aynı tracepoint\'i perf de okuyabilir; eBPF ise olayı işleyip özetleyebilir</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Dinamik enstrümantasyon (kprobe/uprobe) ile statik enstrümantasyon (tracepoint/USDT) arasındaki temel ödün nedir?', opts: ['Statik olanlar her zaman daha yavaştır', 'Dinamik olanlar her yere bağlanır ama kararlı ABI değildir (sürümle kırılabilir); statik olanlar kararlıdır ama önceden konmuş noktalarla sınırlıdır', 'Fark yoktur'], answer: 'Dinamik olanlar her yere bağlanır ama kararlı ABI değildir (sürümle kırılabilir); statik olanlar kararlıdır ama önceden konmuş noktalarla sınırlıdır',
+        ok: 'Doğru. "Her yer ama kırılgan" (kprobe/uprobe) ile "kararlı ama sınırlı" (tracepoint/USDT). Taşınabilir izleme için statik tercih edilir.', no: 'İpucu: biri her yere bağlanır ama iç fonksiyon adları/ofsetleri sürümle değişir; diğeri belgelenmiş ve sabittir.' },
+      { q: 'Bir kprobe, bir çekirdek fonksiyonuna donanım düzeyinde nasıl bağlanır?', opts: ['Fonksiyonu yeniden derleyerek', 'Fonksiyonun ilk baytını INT3 (0xCC) ile değiştirip #BP istisnasını kullanarak', 'Fonksiyonu bir modülle değiştirerek'], answer: 'Fonksiyonun ilk baytını INT3 (0xCC) ile değiştirip #BP istisnasını kullanarak',
+        ok: 'Doğru. İlk bayt 0xCC ile yamalanır; CPU oraya gelince breakpoint istisnası (#BP, vektör 3) doğar, BPF programı çalışır, sonra orijinal komut tek-adımla yürütülür. Bu yüzden kprobe kesme altyapısına dayanır.', no: 'İpucu: tek baytlık bir breakpoint komutu ve kesme vektörü 3 düşün.' },
+      { q: 'fentry/fexit, kprobe/kretprobe\'a göre neden daha düşük ek yüklüdür?', opts: ['Daha az veri toplar', 'INT3 istisnası + tek-adım yerine ftrace giriş yerinden BPF trampolinine doğrudan çağrı yapar', 'Çekirdeği değiştirmez'], answer: 'INT3 istisnası + tek-adım yerine ftrace giriş yerinden BPF trampolinine doğrudan çağrı yapar',
+        ok: 'Doğru. fentry derleyicinin koyduğu ftrace giriş yerini kullanıp doğrudan bir trampoline\'a call eder; kprobe\'daki istisna + tek-adım maliyeti olmaz. Ayrıca argümanlara BTF ile tipli erişir.', no: 'İpucu: kprobe bir istisna (trap) kullanır; fentry doğrudan bir çağrı kullanır.' },
+      { q: 'eBPF tracing, saniyede milyonlarca olayı bile düşük ek yükle nasıl işleyebilir?', opts: ['Olayları örnekleyerek (sampling)', 'Olayları çekirdekte bir map\'te özetleyip (count/hist) kullanıcı alanına yalnızca sonucu göndererek', 'Olayları diske yazarak'], answer: 'Olayları çekirdekte bir map\'te özetleyip (count/hist) kullanıcı alanına yalnızca sonucu göndererek',
+        ok: 'Doğru. Aggregation çekirdekte yapılır; milyonlarca olay tek bir sayaca/histograma iner, kullanıcıya yalnızca özet taşınır. Örnekleme gerekmez.', no: 'İpucu: veriyi nerede özetliyor, kullanıcıya ne gönderiyor?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · eBPF Modül 5', title: 'Ağ: XDP ve tc', desc: 'Paketleri sürücü seviyesinde işlemek: hızlandırma, filtreleme, yük dengeleme.' },
+  sources: [
+    { href: 'https://docs.kernel.org/trace/kprobes.html', text: 'Kernel docs: kprobes', note: 'dinamik kanca, INT3' },
+    { href: 'https://docs.kernel.org/trace/tracepoints.html', text: 'Kernel docs: tracepoints', note: 'statik, kararlı noktalar' },
+    { href: 'https://docs.kernel.org/trace/uprobetracer.html', text: 'Kernel docs: uprobetracer', note: 'kullanıcı-alanı probe' },
+    { href: 'https://github.com/bpftrace/bpftrace/blob/master/man/adoc/bpftrace.adoc', text: 'bpftrace reference guide', note: 'probe türleri, dil' },
+    { href: 'https://www.brendangregg.com/ebpf.html', text: 'Brendan Gregg — eBPF', note: 'performans gözlemi, araçlar' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/trace/bpf_trace.c', text: 'kernel/trace/bpf_trace.c', note: 'trace_call_bpf, probe_read' },
+    { href: 'https://isovalent.com/books/learning-ebpf/', text: 'Liz Rice — Learning eBPF', note: 'tracing bölümü (kitap)' }
+  ],
+  pageTitle: 'Tracing ve gözlemlenebilirlik'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

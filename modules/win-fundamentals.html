@@ -22,26 +22,44 @@
 .flow .node.on .ni { color: var(--track); }
 .irpbox { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; font-family: var(--f-mono); font-size: 12.5px; }
 .irpbox b { color: var(--track); }
+/* derinlemesine: katman/handle bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* user/kernel katman yığını */
+.ustack { display: grid; gap: 7px; margin: 14px 0; }
+.ulayer { border: 1.5px solid var(--line); border-radius: 8px; padding: 9px 12px; background: var(--surface); display: flex; justify-content: space-between; gap: 10px; align-items: baseline; flex-wrap: wrap; min-width: 0; }
+.ulayer b { font-family: var(--f-display); font-size: 15px; }
+.ulayer .mono { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); }
+.ulayer.kernel { border-color: var(--track); background: var(--track-soft); } .ulayer.kernel b { color: var(--track); }
+.ulayer.hw { border-style: dashed; border-color: var(--muted); background: var(--sunk); }
+.ubound { font-family: var(--f-mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--bad); text-align: center; padding: 2px 0; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
   track: 'windows',
   crumbs: 'windows › kernel temelleri › modül 1',
   eyebrow: 'Modül 1 · Windows · Kernel mimarisi',
-  titleHTML: 'Windows kernel temelleri: <code>user mode</code>, <code>driver</code> ve <code>IRP</code>',
-  lede: 'Windows\'ta bir uygulama diske yazmak, bir aygıtla konuşmak ya da bir sürücüye komut göndermek istediğinde kernel mode\'a geçmek zorundadır. Bu modülde Windows\'un user mode / kernel mode ayrımını, sürücü (driver) türlerini ve bir isteğin DeviceIoControl → I/O Manager → IRP → driver yolculuğunu izleyeceksin. Linux ve macOS modüllerindeki syscall/driver modelinin Windows karşılığıdır.',
-  meta: ['~15 dk', 'ön koşul: user/kernel kavramı (bkz. Linux modül 3)', 'platform: Windows NT'],
+  titleHTML: 'Windows NT mimarisi: <code>user/kernel mode</code>, <code>Executive</code> ve <code>Object Manager</code>',
+  lede: 'Windows NT, Linux ve XNU\'dan ayrı tasarlanmış bir çekirdek mimarisidir. Bu modül onun iskeletini kurar: user mode / kernel mode ayrımı (ring 3 / ring 0), katmanlar (HAL, Kernel/KE, Executive), sürücülerin yeri ve NT\'nin merkezî fikri olan Object Manager — "her şey bir nesnedir" ve nesnelere handle\'larla erişilir. Ardından subsystem\'leri (Win32/csrss, kernel32/user32), ntdll üzerinden syscall yolunu, WoW64\'ü ve session izolasyonunu gezeceğiz. Linux\'un "her şey dosyadır" ve XNU\'nun melez modeliyle sürekli karşılaştırarak.',
+  meta: ['~30 dk', 'ön koşul: user/kernel kavramı ve syscall', 'bağlam: Windows NT (closed-source)', 'derinlik: Microsoft Learn + Windows Internals + deney (Windows)'],
   intuition: {
     paras: [
-      'Windows da tıpkı Linux ve XNU gibi işlemciyi iki ayrı privilege level\'da çalıştırır: uygulamalar <b>user mode</b>\'da, çekirdek bileşenleri ve sürücüler <b>kernel mode</b>\'da. Fark, Windows\'un kernel mode\'da tek bir paylaşılan adres uzayı kullanmasıdır: user mode\'da her process izole iken, kernel mode\'da bir sürücünün hatası tüm sistemi çökertebilir.',
-      'User mode kodu donanıma, diske ya da başka process\'in belleğine doğrudan dokunamaz. Bu işler yalnızca <code>ntoskrnl</code> (NT kernel) ve HAL üzerinden, kernel mode\'da yapılır. Bir sürücüye komut göndermek istediğinde uygulama <code>DeviceIoControl</code> çağırır; çağrı I/O Manager tarafından bir <b>IRP</b>\'ye (I/O Request Packet) paketlenir ve sürücüye iletilir. IRP, Windows sürücü dünyasının "mesaj zarfı"dır.'
+      'Windows da tıpkı Linux ve XNU gibi işlemciyi iki ayrı privilege level\'da çalıştırır: uygulamalar <b>user mode</b>\'da (ring 3), çekirdek bileşenleri ve sürücüler <b>kernel mode</b>\'da (ring 0). Fark, Windows\'un kernel mode\'da tek bir paylaşılan adres uzayı kullanmasıdır: user mode\'da her process izole iken, kernel mode\'da bir sürücünün hatası tüm sistemi çökertebilir (BSOD). Kernel tarafı katmanlıdır — altta donanımı soyutlayan <b>HAL</b>, üstünde zamanlama/senkronizasyon yapan <b>Kernel (KE)</b>, en üstte bellek, nesne, I/O ve güvenlik yöneten <b>Executive</b> alt sistemleri.',
+      'NT\'nin ayırt edici fikri şudur: Unix\'te "her şey dosyadır", NT\'de ise <b>her şey bir nesnedir (object)</b>. Process\'ler, thread\'ler, dosyalar, event\'ler, section\'lar, registry anahtarları — hepsi <b>Object Manager</b>\'ın tek tip yönettiği çekirdek nesneleridir. Bir process bunlara doğrudan değil, kendi <b>handle tablosu</b>\'ndaki opak bir <b>handle</b> ile erişir; handle → nesne dolaylılığı ve referans sayımı Object Manager\'dadır. Aşağıdaki lab, bu mimarinin somut bir dilimini gösterir: user mode\'dan yapılan bir çağrının kernel\'e geçip I/O Manager\'da bir IRP\'ye paketlenişi.'
     ],
     ideas: [
-      { b: 'Ayrıcalık ayrımı', span: 'User mode izole ve çökme-güvenli; kernel mode tek adres uzayı paylaşır, bir sürücü hatası tüm OS\'u çökertir.' },
-      { b: 'IRP = istek zarfı', span: 'Sürücülere giden isteklerin çoğu bir IRP yapısında paketlenir; IRP, isteği işlemek için gereken tüm bilgiyi kendi içinde taşır.' },
-      { b: 'Driver türleri', span: 'Legacy/WDM → KMDF/WDF (framework, daha güvenli) → minifilter (dosya sistemi süzgeçleri). Her biri farklı soyutlama seviyesi.' }
+      { b: 'İki ayrıcalık düzeyi', span: 'User mode (ring 3) izole ve çökme-güvenli; kernel mode (ring 0) tek adres uzayı paylaşır, bir sürücü hatası tüm OS\'u çökertir.' },
+      { b: 'Katmanlı kernel', span: 'HAL (donanım soyutlama) → Kernel/KE (zamanlama, senkronizasyon, interrupt) → Executive (Mm, Ob, Io, Ps, SRM, Cm). Hepsi ntoskrnl.exe içinde.' },
+      { b: 'Her şey bir nesne', span: 'Object Manager process/thread/file/event/key\'i tek tip yönetir; erişim handle ile olur. Unix fd\'sinin NT karşılığı ama opak ve tipli.' }
     ]
   },
   lab: {
@@ -102,56 +120,145 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: Windows kernel'in anatomisi",
-    html: `<p class="lead">Windows NT kernel'i, Linux ve XNU ile aynı temel fikri (user/kernel ayrımı, denetimli geçiş) paylaşır ama kendi mimarisi, sürücü modeli ve soyutlamaları vardır. Bu bölüm Microsoft'un resmi sürücü belgelerine dayanır ve kavramları Linux/macOS karşılıklarıyla ilişkilendirir.</p>
+    heading: "Derinlemesine: NT mimarisinin anatomisi",
+    html: `<p class="lead">Windows NT, Linux ve XNU ile aynı temel fikri (user/kernel ayrımı, denetimli geçiş) paylaşır ama bambaşka bir iskeleti vardır: katmanlı bir Executive, merkezî bir Object Manager ve handle tabanlı bir erişim modeli. Windows kapalı kaynaktır; bu yüzden kaynak kodu yerine Microsoft'un resmi belgelerine (Microsoft Learn) ve Russinovich/Solomon/Ionescu'nun <em>Windows Internals</em> serisine dayanıyoruz (kitap paraphrase edilir). Kavramları her adımda Linux/XNU karşılıklarıyla ilişkilendireceğiz.</p>
 
-<h3>1. İki mod: user mode ve kernel mode</h3>
-<p>Windows işlemciyi iki modda çalıştırır. Uygulamalar user mode'da izole, her biri kendi private virtual address space'inde koşar; bir uygulama çökse diğerlerini etkilemez. Kernel mode ise tek bir paylaşılan adres uzayıdır — bu, performans getirir ama izolasyon maliyetine mal olur.</p>
+<h3>1. İki dünya: user mode (ring 3) ve kernel mode (ring 0)</h3>
+<p>Windows işlemciyi iki ayrıcalık düzeyinde çalıştırır. Uygulamalar user mode'da izole, her biri kendi private virtual address space'inde koşar; bir uygulama çökse diğerlerini etkilemez. Kernel mode ise tüm sürücülerin ve çekirdek bileşenlerinin paylaştığı tek bir adres uzayıdır — bu, performans getirir ama izolasyon maliyetine mal olur: kernel'deki tek bir hata tüm sistemi düşürür. Donanım bu ayrımı CPU ayrıcalık halkalarıyla (ring 3 = user, ring 0 = kernel) zorlar.</p>
 <div class="manpage src-docs"><div class="ref">Microsoft Learn · User mode and kernel mode</div><p class="orig">A processor in a computer that runs Windows operates in two different modes: user mode and kernel mode. Applications operate in user mode. Core operating system components function in kernel mode.</p><p>Uygulamalar <strong>user mode</strong>'da, çekirdek bileşenleri <strong>kernel mode</strong>'da çalışır. User mode'da her uygulama izole bir <code>process</code> içindedir ve işletim sistemi için ayrılmış sanal adreslere erişemez.</p></div>
-<div class="manpage src-docs"><div class="ref">Microsoft Learn · Kernel mode</div><p class="orig">All code that runs in kernel mode shares a single virtual address space. As a result, a kernel-mode driver isn't isolated from other drivers or the operating system.</p><p>Kernel mode'da tüm kod <strong>tek bir sanal adres uzayını paylaşır</strong>. Bu yüzden bir kernel-mode driver yanlış bir adrese yazarsa işletim sistemini ya da başka bir sürücüyü bozabilir; çökerse <strong>tüm sistem çöker</strong> (BSOD). Linux'ta bir kernel modülü hatası ve XNU'da bir kernel panic ile aynı kritik sınır budur.</p></div>
-
-<h3>2. Mimari katmanlar: ntoskrnl, HAL, Executive</h3>
-<p>Windows kernel mode'u katmanlıdır:</p>
-<div class="deflist">
-<div><dt>ntoskrnl.exe</dt><dd>NT kernel'in çekirdeği. Alt seviyede <strong>Kernel (Ke)</strong> katmanı (zamanlama, senkronizasyon, interrupt), üstünde <strong>Executive</strong> katmanı (I/O Manager, Memory Manager, Object Manager, Process Manager gibi alt sistemler).</dd></div>
-<div><dt>HAL</dt><dd>Hardware Abstraction Layer. Donanım/anakart farklarını kernel'den gizler — Linux'taki arch-bağımlı katmanın karşılığı.</dd></div>
-<div><dt>Executive alt sistemleri</dt><dd>I/O Manager (sürücü istekleri, IRP), Memory Manager, Object Manager (handle'lar, nesneler), Configuration Manager (registry) gibi servisler.</dd></div>
-<div><dt>Device drivers</dt><dd>Kernel mode'a yüklenen, donanımı veya sanal aygıtları yöneten modüller. Güvenlik ve kararlılık için en kritik üçüncü-taraf koddur.</dd></div>
+<div class="manpage src-docs"><div class="ref">Microsoft Learn · Kernel mode</div><p class="orig">All code that runs in kernel mode shares a single virtual address space. As a result, a kernel-mode driver isn't isolated from other drivers or the operating system.</p><p>Kernel mode'da tüm kod <strong>tek bir sanal adres uzayını paylaşır</strong>. Bu yüzden bir kernel-mode driver yanlış bir adrese yazarsa işletim sistemini ya da başka bir sürücüyü bozabilir; çökerse <strong>tüm sistem çöker</strong> (BSOD). Linux'ta bir kernel modülü hatası ve XNU'da bir kernel panic ile aynı kritik sınır budur. Sanal belleğin adres uzayını nasıl böldüğü: [[win-process]], donanım tarafı için [[linux-vm]].</p></div>
+<p>Katmanları bir yığın olarak görmek en nettir — altta donanım, en üstte senin uygulaman; ortadaki kesikli çizgi user/kernel sınırı, yani her syscall'ın geçtiği denetim noktası:</p>
+<div class="ustack">
+  <div class="ulayer"><b>Uygulama (.exe)</b><span class="mono">ring 3 · kendi adres uzayı</span></div>
+  <div class="ulayer"><b>Subsystem DLL'leri</b><span class="mono">kernel32 · user32 · gdi32 · advapi32</span></div>
+  <div class="ulayer"><b>ntdll.dll</b><span class="mono">ring 3 · syscall kapısı (Nt*/Zw*)</span></div>
+  <div class="ubound">— user / kernel sınırı · syscall komutu —</div>
+  <div class="ulayer kernel"><b>Executive</b><span class="mono">Mm · Ob · Io · Ps · SRM · Cm (ntoskrnl.exe)</span></div>
+  <div class="ulayer kernel"><b>Kernel (KE)</b><span class="mono">zamanlama · senkronizasyon · interrupt · DPC</span></div>
+  <div class="ulayer kernel"><b>HAL (hal.dll)</b><span class="mono">donanım soyutlama</span></div>
+  <div class="ulayer hw"><b>Donanım</b><span class="mono">x86-64 / ARM64 · aygıtlar</span></div>
 </div>
 
-<h3>3. Sürücü türleri: WDM'den WDF'ye</h3>
-<p>Windows sürücü modeli zamanla evrildi. Eski model doğrudan ve hataya açıktı; yeni framework'ler güvenli varsayılanlar sağlar.</p>
-<div class="manpage src-docs"><div class="ref">Microsoft Learn · WDM</div><p class="orig">The Windows Driver Model (WDM) was introduced to enable driver developers to write device drivers that are source-code compatible across all Microsoft Windows operating systems. Kernel-mode drivers that follow WDM rules are called WDM drivers.</p><p><strong>WDM</strong>, sürücülerin tüm Windows sürümlerinde kaynak-uyumlu olmasını sağlamak için getirildi. Ancak Microsoft artık WDM'i önermiyor: üstüne kurulan <strong>WDF</strong> (Windows Driver Frameworks) tercih ediliyor — <strong>KMDF</strong> (kernel-mode) ve <strong>UMDF</strong> (user-mode). WDF, IRP yönetimi, PnP ve güç durumu gibi hataya açık ayrıntıların çoğunu framework'e devreder.</p></div>
+<h3>2. Mimari katmanlar: HAL, Kernel (KE) ve Executive</h3>
+<p>Çekirdek "tek bir şey" değildir; <code>ntoskrnl.exe</code> (NT OS Kernel) içinde net katmanlar vardır ve her birinin işlevleri standart önekler taşır. Bir davranışı anlamak çoğu zaman "bu hangi katmanın işi?" sorusuyla başlar.</p>
 <div class="deflist">
-<div><dt>Legacy / WDM</dt><dd>En düşük seviye; IRP'leri, PnP ve power olaylarını sürücü elle yönetir. Hata payı yüksek.</dd></div>
-<div><dt>KMDF</dt><dd>Kernel-Mode Driver Framework. Çoğu kernel sürücüsü için önerilen model; nesne tabanlı, güvenli varsayılanlar.</dd></div>
-<div><dt>UMDF</dt><dd>User-Mode Driver Framework. Mümkün olduğunda sürücüyü user mode'a taşır — çökme tüm sistemi değil yalnızca sürücü host'unu düşürür.</dd></div>
-<div><dt>Minifilter</dt><dd>Dosya sistemi filtre sürücüsü (Filter Manager üzerinden). Antivürüs, EDR ve şifreleme ürünleri dosya I/O'sunu buradan izler.</dd></div>
+<div><dt>HAL (hal.dll)</dt><dd>Hardware Abstraction Layer. Kesme denetleyicisi, zamanlayıcı, veri yolu gibi anakart/yonga farklarını kernel'den gizler; üst katmanlar tek tip bir donanım yüzü görür. Linux'taki arch-bağımlı katmanın, XNU'daki PExpert'in karşılığı.</dd></div>
+<div><dt>Kernel (KE·Ke prefix)</dt><dd>ntoskrnl'in alt yarısı: thread zamanlama (scheduler), senkronizasyon primitive'leri (spinlock, dispatcher object), interrupt/trap dağıtımı, DPC'ler ve IRQL mekaniği. Donanıma en yakın, en küçük ve en "sıcak yol" katman. Ayrıntı: [[win-exec]].</dd></div>
+<div><dt>Executive (üst çekirdek)</dt><dd>KE'nin üstüne kurulan politika katmanı; birbirinden ayrı <em>alt sistemlerden</em> oluşur. Her biri bir önek taşır: <code>Mm</code> Memory Manager, <code>Ob</code> Object Manager, <code>Io</code> I/O Manager, <code>Ps</code> Process/Thread Manager, <code>Se</code> Security Reference Monitor, <code>Cm</code> Configuration Manager (registry), <code>Cc</code> Cache Manager, <code>Po</code> Power, <code>Pnp</code> Plug and Play, <code>Alpc</code> yerel IPC.</dd></div>
+<div><dt>Device drivers</dt><dd>Kernel adres uzayına yüklenen, donanımı veya sanal aygıtları yöneten modüller. I/O Manager ile IRP üzerinden konuşurlar; kernel'le aynı ayrıcalıktadırlar, bu yüzden güvenlik açısından en kritik üçüncü-taraf koddur. Sürücü yapısı ve yükleme: [[win-driver-anatomy]].</dd></div>
 </div>
+<div class="manpage src-book"><div class="ref">Windows Internals (Russinovich/Solomon/Ionescu) · Executive</div><p>Kitabın anlattığı ayrımı paraphrase edersek: <code>ntoskrnl.exe</code> iki ana katmanı barındırır — alttaki <strong>Kernel (KE)</strong> düşük seviyeli, mimariye yakın mekanizmaları (zamanlama, senkronizasyon, trap dağıtımı) sağlar; üstteki <strong>Executive</strong> ise bu mekanizmaların üstüne bellek, nesne, I/O, süreç ve güvenlik politikalarını kurar. Executive alt sistemleri birbirinin dışa açık rutinlerini çağırarak gevşek bağlı modüller gibi çalışır.</p></div>
 
-<h3>4. IRP: I/O isteklerinin zarfı</h3>
-<p>Windows'ta sürücülere giden isteklerin çoğu bir <strong>IRP</strong> (I/O Request Packet) içinde paketlenir. IRP, isteği işlemek için gereken tüm bilgiyi (major function kodu, tampon işaretçileri, parametreler) kendi içinde taşıyan, kendine yeten bir yapıdır.</p>
-<div class="manpage src-docs"><div class="ref">Microsoft Learn · I/O request packets</div><p class="orig">Most of the requests that are sent to device drivers are packaged in I/O request packets (IRPs). The IRP structure is self-contained in the sense that it holds all of the information that a driver needs to handle an I/O request.</p><p>Bir IRP, <code>IoCallDriver</code> ile bir <code>DEVICE_OBJECT</code>'e gönderilir ve genellikle önce <strong>device stack</strong>'in tepesindeki nesneye ulaşır; oradan aşağı doğru iner. Bir filtre sürücüsü (örn. bir EDR'nin minifilter'ı) IRP'yi görür, işler ve bir alttaki fonksiyonel aygıta geçirir — "IRP'yi device stack'te aşağı geçirmek" denir. Bu stack yapısı, güvenlik ürünlerinin I/O'yu araya girerek izlemesini mümkün kılar.</p></div>
+<h3>3. Object Manager: NT'nin kalbindeki fikir</h3>
+<p>NT'yi Unix'ten ayıran en derin tasarım kararı burada: Unix'te soyutlamanın merkezinde <em>dosya</em> vardır ("everything is a file"), NT'de ise merkezde <strong>nesne (object)</strong> vardır. Çekirdekteki hemen her paylaşılabilir varlık — process, thread, dosya, event, semaphore, mutex, timer, section (paylaşımlı bellek), port, token, ve hatta registry anahtarı — tek tip bir çekirdek nesnesidir ve hepsini tek bir alt sistem yönetir: <strong>Object Manager</strong> (<code>Ob</code> prefix).</p>
+<p>Her nesne, veri gövdesinin önünde ortak bir <code>OBJECT_HEADER</code> taşır: nesnenin <em>tipi</em> (bir <code>OBJECT_TYPE</code>'a işaret eder — "Process", "File", "Event"...), iki ayrı sayaç (<em>handle count</em> ve <em>pointer/reference count</em>), güvenlik tanımlayıcısı (security descriptor) ve isteğe bağlı bir isim. Bu tek tiplik güçlü bir sonuç doğurur: oluşturma, isimle arama, güvenlik denetimi, referans sayımı ve yaşam süresi yönetimi tüm nesne türleri için <em>aynı</em> Object Manager kodundan geçer. Yeni bir nesne türü eklemek, bir <code>OBJECT_TYPE</code> kaydetmek demektir.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Object Manager</div><p>Kitabı paraphrase edersek: Object Manager, çekirdek nesnelerinin oluşturulması, isimlendirilmesi, güvenliği ve ömrünün tek merkezden yönetilmesini sağlar. Bir nesne, en son handle'ı ve çekirdek-içi referansı bırakılınca serbest kalır — iki sayaç ayrıdır çünkü çekirdek, kullanıcıda handle olmasa bile bir nesneye işaretçiyle tutunabilir. Bu merkezîlik, güvenlik denetiminin ve kaynak muhasebesinin tek bir yerde toplanmasını mümkün kılar.</p></div>
+<p>Karşılaştırma: Linux'ta da çekirdek nesneleri (inode, <code>file</code>, <code>task_struct</code>) referans sayımıyla yönetilir ama ortak bir "nesne yöneticisi" soyutlaması yoktur; her alt sistem kendi yaşam döngüsünü sürer. XNU, Mach port'ları için benzer bir tek-tip hak/ref modeli taşır ([[macos-xnu]]). NT'nin farkı, bu tek-tipliği neredeyse <em>her</em> paylaşılabilir varlığa yayması.</p>
 
-<h3>5. User ↔ kernel iletişimi ve neden saldırı/savunmanın merkezi</h3>
-<p>User mode ile sürücü arasındaki ana köprü <code>DeviceIoControl</code> çağrısı ve ona karşılık gelen <code>IRP_MJ_DEVICE_CONTROL</code> IRP'sidir. Kontrol kodu (IOCTL), buffering yöntemini (buffered / direct / neither I/O) de kodlar. Bu arayüz hem meşru sürücü denetiminin hem de saldırının merkezidir: zayıf doğrulanmış bir IOCTL işleyicisi, user mode'dan kernel'e bir zafiyet kapısı açar. Linux'ta <code>ioctl()</code> + <code>copy_from_user</code> sınır denetimi, XNU'da IOKit external method yüzeyi ile aynı risk sınıfıdır — ve bu izleğin ileriki modüllerinde (rootkit teknikleri, BYOVD, EDR/ETW savunması) tam da bu sınır işlenir.</p>`
+<h3>4. Handle'lar: nesneye opak, tipli dolaylılık</h3>
+<p>Bir user mode process nesnelere doğrudan işaretçiyle erişemez (çekirdek belleğindedirler). Bunun yerine her process'in çekirdekte bir <strong>handle tablosu</strong> vardır; bir handle, o tablodaki bir girişi gösteren opak bir değerdir. Giriş gerçek nesne işaretçisini, erişim maskesini (hangi işlemlere izin var) ve bayrakları tutar. <code>CreateFile</code>, <code>OpenProcess</code>, <code>CreateEvent</code> gibi çağrılar bir handle döndürür; sonraki her işlem bu handle üzerinden yapılır ve çekirdek handle → nesne çevirisini (<code>ObReferenceObjectByHandle</code>) her seferinde doğrular.</p>
+<p>Handle değerinin kendisi de anlamlıdır: NT handle'ları 4'ün katıdır, çünkü değerin alt 2 biti çekirdek/çalışma zamanı için ayrılmış bayrak bitleridir (ör. inherit/protect işaretleri). Kalan bitler handle tablosuna bir indekstir.</p>
+<div class="bitstrip">
+  <div class="bitcell wide k"><span class="r">31:2</span><span class="nm">handle tablosu indeksi</span></div>
+  <div class="bitcell sec"><span class="r">1</span><span class="nm">flag</span></div>
+  <div class="bitcell sec"><span class="r">0</span><span class="nm">flag</span></div>
+  <span class="legend">NT handle'ı bir tamsayı değil, process'in handle tablosuna opak bir referanstır; alt 2 bit bayrak olduğu için handle değerleri 4'ün katıdır (4, 8, 12, ...).</span>
+</div>
+<p><strong>Unix fd ile karşıtlık:</strong> bir Unix dosya tanıtıcısı (fd) küçük bir tamsayıdır, process'in fd tablosuna indekstir ve 0,1,2 (stdin/out/err) gibi tahmin edilebilir değerler alır. NT handle'ı da bir tabloya indekstir ama <em>opaktır</em> (değerine anlam yükleyemezsin), <em>tipliddir</em> (bir File handle'ını Process API'sine veremezsin — tip denetlenir) ve erişim maskesi handle'a gömülüdür. İki model de aynı derdi çözer (user mode'a çekirdek nesnesini güvenli biçimde sunmak) ama NT'ninki daha genel ve daha sıkı tiplidir. Handle sızıntısı (açılıp kapatılmayan handle) her iki dünyada da klasik bir kaynak hatasıdır.</p>
+
+<h3>5. Nesne ad uzayı: \\Device, \\BaseNamedObjects ve winobj</h3>
+<p>İsimli nesneler bir <strong>ad uzayında (object namespace)</strong>, dosya sistemine benzer hiyerarşik bir ağaçta yaşar. Object Manager bu ağacın köküdür; dizinler de birer nesnedir (<code>Directory</code> türü). Başlıca dallar:</p>
+<div class="deflist">
+<div><dt>\\Device</dt><dd>Sürücülerin yarattığı device object'ler (ör. <code>\\Device\\HarddiskVolume1</code>). Bir uygulamanın gördüğü <code>C:</code> aslında <code>\\GLOBAL??\\C:</code> üzerinden buraya bağlanan bir sembolik linktir.</dd></div>
+<div><dt>\\GLOBAL?? (eski adı \\??)</dt><dd>DOS aygıt adlarının (<code>C:</code>, <code>COM1</code>, <code>\\\\.\\PhysicalDrive0</code>) gerçek device object'lere bağlandığı sembolik link dizini.</dd></div>
+<div><dt>\\BaseNamedObjects</dt><dd>Uygulamaların paylaştığı isimli event/mutex/section'lar. Tek-örnek (single-instance) uygulamaların kullandığı "named mutex" hilesi tam burada yaşar; session'a göre ayrılır.</dd></div>
+<div><dt>\\KnownDlls, \\Sessions, \\Driver, \\ObjectTypes</dt><dd>Sırasıyla önceden eşlenen sistem DLL'leri, oturum alt ağaçları, yüklü sürücü nesneleri ve kayıtlı nesne türlerinin listesi.</dd></div>
+</div>
+<p>Bu ağacı canlı gezmek için Sysinternals <strong>WinObj</strong> aracı kullanılır — ad uzayını bir dosya gezgini gibi açar. "Kendin dene" bölümünde buna değineceğiz. İsimsiz nesnelerin (çoğu handle) ad uzağında girişi yoktur; yalnızca isimli olanlar görünür.</p>
+
+<h3>6. Subsystem'ler: Win32, csrss ve subsystem DLL'leri</h3>
+<p>NT, tarihsel olarak tek bir API'ye bağlı tasarlanmadı. Çekirdeğin üstünde, farklı programlama ortamlarını sunan <strong>environment subsystem</strong>'ler düşünüldü; uygulama bir subsystem'in "kişiliğinde" çalışır. Pratikte baskın olan <strong>Win32 (bugün "Windows") subsystem</strong>'idir; tarihsel <strong>POSIX</strong> ve <strong>OS/2</strong> subsystem'leri çok eski NT sürümlerinde vardı ama kaldırıldı.</p>
+<div class="deflist">
+<div><dt>csrss.exe</dt><dd>Client/Server Runtime Subsystem — Win32 subsystem'inin user mode süreci. Bugün çok incelmiştir; konsol penceresi yönetimi, süreç/thread kaydı, kapatma koordinasyonu gibi işler görür. Her oturumda bir örneği çalışır ve kritik bir süreçtir (çökerse sistem durur).</dd></div>
+<div><dt>win32k.sys</dt><dd>Win32 subsystem'inin <em>kernel mode</em> parçası: pencere yöneticisi (USER) ve grafik aygıt arayüzü (GDI). GUI çağrıları buraya iner. Geniş yüzeyi nedeniyle tarihsel olarak önemli bir saldırı hedefidir (ileride: [[win-callbacks]], [[win-exploit-dev]]).</dd></div>
+<div><dt>Subsystem DLL'leri</dt><dd>Uygulamanın çağırdığı belgelenmiş Win32 API'leri bu DLL'lerdedir: <code>kernel32.dll</code> (process, dosya, bellek), <code>user32.dll</code> (pencere, mesaj), <code>gdi32.dll</code> (çizim), <code>advapi32.dll</code> (registry, güvenlik). Bunlar genelde <em>kendileri syscall yapmaz</em>; işi <code>ntdll.dll</code>'e devrederler.</dd></div>
+</div>
+<p>Yani <code>CreateFileW</code> (kernel32) → <code>NtCreateFile</code> (ntdll) → syscall → <code>ntoskrnl</code> şeklinde bir zincir vardır. Belgelenmiş Win32 API ince bir sarmalayıcı; asıl çekirdek sözleşmesi ntdll'deki <code>Nt*</code> yüzeyidir.</p>
+
+<h3>7. ntdll.dll ve syscall yolu: Nt/Zw, syscall komutu, SSDT</h3>
+<p><code>ntdll.dll</code> user mode'un en alt katmanıdır: belgelenmemiş <code>Nt*</code>/<code>Zw*</code> fonksiyonlarını dışa verir. Bu fonksiyonlar gerçek iş yapmaz; her biri küçük bir <strong>syscall stub</strong>'ıdır: sistem çağrı numarasını bir yazmaca (x64'te <code>eax</code>/<code>rax</code>) koyar ve <code>syscall</code> komutunu çalıştırır (x86'da tarihsel olarak <code>sysenter</code>/<code>int 2e</code>). Komut CPU'yu ring 0'a geçirir ve çekirdeğin sistem-çağrısı dağıtıcısına atlar.</p>
+<p>Çekirdek tarafında numara, <strong>SSDT</strong> (System Service Dispatch Table — <code>KeServiceDescriptorTable</code>) üzerinden ilgili <code>Nt*</code> çekirdek rutinine eşlenir. GUI çağrıları için ayrı bir "shadow" tablo (win32k servisleri) vardır. <code>Nt</code> ve <code>Zw</code> önekleri user mode'da aynı stub'a çıkar; çekirdek içinde ise <code>Zw</code> varyantı "previous mode"u kernel yaparak bazı erişim denetimlerini atlatır — sürücüler kendi adına çağrı yaparken <code>Zw</code> kullanır.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · System service dispatch</div><p>Kitabı paraphrase edersek: bir Win32 API çağrısı sonunda ntdll'deki bir syscall stub'ına iner; stub servis numarasını yükleyip işlemciyi kernel'e geçiren komutu yürütür. Çekirdekteki dağıtıcı, numarayı sistem servis tablosunda (SSDT) sınırlarını denetleyerek indeksler ve karşılık gelen çekirdek rutinini, kullanıcıdan gelen argümanları doğrulayarak çağırır. Syscall numaraları belgelenmemiştir ve sürümden sürüme değişir.</p></div>
+<p><strong>Linux ile karşıtlık:</strong> Linux'ta da user mode <code>syscall</code> komutuyla çekirdeğe geçer ve numara <code>sys_call_table</code>'da indekslenir ([[linux-syscalls]]). İki büyük fark: (1) Linux syscall numaraları <em>kararlı ABI</em>'dir ve belgelidir; Windows'unki belgesiz ve sürüme bağlıdır — bu yüzden Windows'ta doğru yol her zaman ntdll'i çağırmaktır, ham numarayı değil. (2) Linux'ta glibc doğrudan syscall yapar; Windows'ta araya <code>kernel32 → ntdll</code> gibi iki kat soyutlama girer. XNU'nun iki ayrı çağrı dünyası (BSD syscall + Mach trap) ise üçüncü bir modeldir ([[macos-xnu]]).</p>
+
+<h3>8. WoW64: 64-bit üstünde 32-bit çalıştırmak</h3>
+<p>64-bit Windows, 32-bit (x86) uygulamaları <strong>WoW64</strong> (Windows 32-bit on Windows 64-bit) katmanı sayesinde değişiklik olmadan çalıştırır. Process'e 32-bit bir <code>ntdll</code> ve bir çeviri katmanı (<code>wow64.dll</code>, <code>wow64win.dll</code>, <code>wow64cpu.dll</code>) eşlenir. 32-bit kod bir syscall yapmaya kalkınca WoW64 araya girer, argümanları 64-bit çağrı sözleşmesine "thunk"lar (çevirir) ve gerçek 64-bit çekirdeğe iletir.</p>
+<p>İki görünür yan etki vardır ve ikisi de tersine mühendislik/analiz için önemlidir: <strong>dosya sistemi yönlendirmesi</strong> — 32-bit process <code>C:\\Windows\\System32</code>'ye erişmeye çalıştığında şeffafça 32-bit DLL'lerin bulunduğu <code>C:\\Windows\\SysWOW64</code>'e yönlendirilir (isimler kafa karıştırıcıdır: System32 = 64-bit, SysWOW64 = 32-bit); ve <strong>registry yönlendirmesi</strong> — bazı anahtarlar 32-bit uygulamalar için <code>WOW6432Node</code> alt ağacına eşlenir. Böylece 32 ve 64 bit dünyalar aynı sistemde çakışmadan yan yana yaşar.</p>
+
+<h3>9. Registry, Configuration Manager ve süreçlere köprü</h3>
+<p>Windows'un merkezî yapılandırma veritabanı <strong>registry</strong>'dir ve onu Executive'in <strong>Configuration Manager</strong>'ı (<code>Cm</code>) yönetir. Önemli nokta mimari tutarlılıktır: registry anahtarları da birer <em>nesnedir</em> — <code>\\REGISTRY</code> altında ad uzağında yaşarlar, handle ile açılırlar (<code>NtOpenKey</code>/<code>RegOpenKeyEx</code>) ve aynı güvenlik/denetim mekanizmasından geçerler. Disk üzerinde veriler "hive" dosyalarında (<code>SYSTEM</code>, <code>SOFTWARE</code>, kullanıcı başına <code>NTUSER.DAT</code>) saklanır; <code>HKLM</code>, <code>HKCU</code> gibi kovanlar bu hive'ların mantıksal görünümüdür.</p>
+<p>Süreç tarafı da aynı nesne modelini kullanır: her process çekirdekte bir <code>EPROCESS</code>, her thread bir <code>ETHREAD</code> nesnesidir; user mode'da PEB/TEB yapılarıyla eşlenir ve her process kendi handle tablosunu, sanal adres uzayını, token'ını taşır. Bu yapının ayrıntısı ayrı bir modülün konusudur: [[win-process]]. Erişim denetiminin nasıl çalıştığı (token, SID, DACL): [[win-security-model]].</p>
+
+<h3>10. Boot/session modeli, Session 0 izolasyonu ve büyük resim</h3>
+<p>Çekirdek ayağa kalktıktan sonra ilk user mode süreç <strong>smss.exe</strong> (Session Manager) başlar; o da oturumları (session) kurar. Kritik bir güvenlik ayrımı buradadır: Windows Vista'dan beri <strong>Session 0</strong> yalnızca sistem servislerine ayrılmıştır; kullanıcılar Session 1, 2, ...'de oturum açar. Eskiden servisler ve kullanıcı arayüzü aynı oturumu paylaşırdı ve düşük ayrıcalıklı bir uygulama, servislerin pencerelerine mesaj göndererek ayrıcalık yükseltebiliyordu ("shatter attack"). Session 0 izolasyonu bu pencere-mesaj saldırı yüzeyini keser.</p>
+<p>Büyük resim — NT'yi Linux ve XNU ile yan yana koyarsak:</p>
+<div class="deflist">
+<div><dt>Merkezî soyutlama</dt><dd>NT: nesne (Object Manager, handle). Linux: dosya ("everything is a file", fd). XNU: melez — Mach port + BSD dosya ikiliği ([[macos-xnu]]).</dd></div>
+<div><dt>Kernel yapısı</dt><dd>NT: katmanlı monolitik (HAL + KE + Executive, tek binary). Linux: saf monolitik. XNU: hybrid (Mach + BSD + IOKit).</dd></div>
+<div><dt>User→kernel geçişi</dt><dd>NT: subsystem DLL → ntdll → syscall → SSDT. Linux: libc → syscall → sys_call_table. XNU: iki dünya (BSD syscall / Mach trap).</dd></div>
+<div><dt>Belgelenme</dt><dd>NT: closed-source; Microsoft Learn + Windows Internals + sembol/RE. Linux/XNU: açık kaynak okunabilir. Android ise Linux çekirdeği + bambaşka userspace ([[android-arch]]).</dd></div>
+</div>
+<p>Bu mimari harita, izleğin geri kalanının zeminidir: sürücü anatomisi ([[win-driver-anatomy]]), yürütme ve IRQL ([[win-exec]]), güvenlik modeli ([[win-security-model]]) ve bütünlük korumaları ([[win-integrity]]) hep bu iskeletin üstüne oturur.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: ReadFile user mode\'dan çekirdeğe',
+    html: '<p class="prose">Mimariyi en iyi tek bir çağrının yolculuğu gösterir. Bir uygulama <code>ReadFile</code> çağırdığında, istek subsystem DLL\'inden ntdll\'e, oradan syscall ile çekirdeğe ve I/O Manager üzerinden sürücüye iner. Windows kapalı kaynak olduğu için bu zincir sembol/belge düzeyindedir (kaynak linki yok); isimler Microsoft Learn ve Windows Internals\'tandır, iç ayrıntı sürüme göre değişebilir.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ReadFile()</span><span class="where">kernel32.dll · ring 3</span><p>Uygulamanın çağırdığı belgelenmiş Win32 API. Parametreleri doğrular ve işi alt katmana devreder; kendisi syscall yapmaz.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NtReadFile() — syscall stub</span><span class="where">ntdll.dll · ring 3</span><p>User mode\'un en alt katmanı. Sistem çağrı numarasını <code>rax</code>\'e koyar ve <code>syscall</code> komutunu çalıştırır. Numara belgesizdir ve sürümden sürüme değişir — bu yüzden doğru yol daima ntdll\'i çağırmaktır.</p></div></li>' +
+      '<li class="boundary"><div>syscall sınırı · ring 3 → ring 0</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">KiSystemCall64 → SSDT dağıtımı</span><span class="where">ntoskrnl.exe · ring 0</span><p>Çekirdeğin sistem-çağrısı girişi. Numarayı SSDT\'de (<code>KeServiceDescriptorTable</code>) sınır denetimiyle indeksler, user mode argümanlarını doğrular ve ilgili <code>Nt*</code> rutinine dallanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NtReadFile()</span><span class="where">ntoskrnl · I/O Manager (Io)</span><p>Çekirdek içindeki asıl rutin. Handle\'ı <code>ObReferenceObjectByHandle</code> ile file object\'e çevirir (Object Manager), erişim maskesini denetler ve isteği bir IRP\'ye paketler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">IoCallDriver() → sürücü dispatch</span><span class="where">ntoskrnl → device stack</span><p>IRP, device stack\'in tepesindeki device object\'e verilir; <code>IRP_MJ_READ</code> dispatch rutini çalışır, veriyi okur, <code>IoCompleteRequest</code> ile tamamlar. Durum ve veri user mode\'a geri döner. Ayrıntı: [[win-driver-anatomy]].</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: tek bir <code>ReadFile</code>, mimarinin dört katmanına dokundu — subsystem DLL, ntdll syscall kapısı, Executive (Object + I/O Manager) ve sürücü. Yukarıdaki lab bu zincirin I/O Manager → IRP → sürücü yarısını, bu liste ise user mode → çekirdek yarısını gösterir; ikisi birleşince NT\'nin baştan sona istek yolu çıkar. Linux\'ta aynı okuma <code>read()</code> → <code>syscall</code> → <code>vfs_read</code> ile daha az katmandan geçer ([[linux-syscalls]]).</p>'
+  },
+  tryIt: {
+    items: [
+      { h3: '1. Hangi NT sürümü? (Windows)', p: 'NT\'nin sürüm numarası pazarlama adından farklıdır: Windows 10 ve 11 çekirdek düzeyinde NT 10.0\'dır, yalnızca build numarası ayırır. PowerShell\'de OSVersion bu çekirdek numarasını verir.',
+        shells: [{ label: 'PowerShell · beklenen çıktı (Windows; sürüme göre değişir)', copy: '[System.Environment]::OSVersion.Version', pre: '<span class="c">PS&gt;</span> [System.Environment]::OSVersion.Version\n\nMajor  Minor  Build  Revision\n-----  -----  -----  --------\n10     0      26100  0\n<span class="c"># NT 10.0; Windows 11 de NT 10.0\'dır — build (26100...) sürümü ayırır</span>' }] },
+      { h3: '2. Süreçleri ve handle sayılarını gör (Windows)', p: 'Her process bir EPROCESS nesnesidir ve kendi handle tablosunu taşır. Get-Process\'in Handles sütunu, o process\'in açık handle sayısıdır (kaç çekirdek nesnesine referansı var). System (PID 4) ve csrss gibi çekirdek-yakını süreçlerde bu sayı yüksektir.',
+        shells: [{ label: 'PowerShell · beklenen çıktı (Windows; sürüme göre değişir)', copy: 'Get-Process | Sort-Object Handles -Descending | Select-Object -First 5 Name, Id, Handles', pre: '<span class="c">PS&gt;</span> Get-Process | Sort-Object Handles -Descending | Select-Object -First 5 Name, Id, Handles\n\nName            Id  Handles\n----            --  -------\nSystem           4    3800\nexplorer      4210    2600\nsvchost       1120    1900\ncsrss          760    1400\nlsass           780    1100\n<span class="c"># Handles = o process\'in handle tablosundaki açık nesne referansı sayısı</span>' }] },
+      { h3: '3. Aynı bilgi klasik cmd ile (Windows)', p: 'tasklist aynı süreç listesini cmd tarafında verir. /v (verbose) oturum adını ve Session numarasını da gösterir — Session 0 servislere, Session 1+ kullanıcıya ayrılmıştır (Session 0 izolasyonu).',
+        shells: [{ label: 'cmd · beklenen çıktı (Windows; sürüme göre değişir)', copy: 'tasklist /fi "SESSION eq 0" /v', pre: '<span class="c">C:\\&gt;</span> tasklist /fi "SESSION eq 0" /v\n\nImage Name      PID Session#  ...  User Name\n=========== ======= ========  ===  ================\nservices.exe    680        0  ...  NT AUTHORITY\\SYSTEM\nsvchost.exe    1120        0  ...  NT AUTHORITY\\SYSTEM\n<span class="c"># Session 0 = yalnızca servisler/sistem; kullanıcı uygulamaları Session 1+\'dedir</span>' }] },
+      { h3: '4. Nesne ad uzayını gez — WinObj (Windows, Sysinternals)', p: 'Object Manager ad uzağını doğrudan görmek için Sysinternals WinObj aracı kullanılır (GUI). \\Device, \\BaseNamedObjects, \\GLOBAL?? dallarını bir dosya gezgini gibi açar. Komut satırı eşleniği olmadığından burada notla gösteriyoruz; Process Explorer ise bir process\'in açık handle\'larını (alt panelde) listeler.',
+        shells: [{ label: 'not · Sysinternals (Windows GUI)', copy: 'winobj.exe', pre: '<span class="c">PS&gt;</span> .\\winobj.exe      <span class="c"># Sysinternals; admin olarak çalıştır</span>\n<span class="c"># Sol ağaçta nesne ad uzayı:</span>\n<span class="c">#   \\Device\\HarddiskVolume1   → disk device object</span>\n<span class="c">#   \\GLOBAL??\\C:              → \\Device\\HarddiskVolume3\'e sembolik link</span>\n<span class="c">#   \\BaseNamedObjects\\...     → paylaşılan event/mutex/section\'lar</span>\n<span class="c"># Process Explorer: View &gt; Lower Pane &gt; Handles ile bir process\'in handle\'ları</span>' }] },
+      { h3: '5. Bir handle\'ı gerçekten aç ve kapat (Windows)', p: 'CreateEvent ile bir isimli nesne (event) yaratıp Object Manager ad uzağına bir giriş eklemeyi PowerShell\'den deneyebilirsin. Nesne, son handle kapanınca Object Manager tarafından serbest bırakılır — referans sayımını kendi gözünle görürsün.',
+        shells: [{ label: 'PowerShell · beklenen çıktı (Windows; sürüme göre değişir)', copy: '$e = New-Object System.Threading.EventWaitHandle($false,"ManualReset","Global\\AtlasTest"); "handle: " + $e.SafeWaitHandle.DangerousGetHandle(); $e.Close()', pre: '<span class="c">PS&gt;</span> $e = New-Object System.Threading.EventWaitHandle($false,"ManualReset","Global\\AtlasTest")\n<span class="c">PS&gt;</span> "handle: " + $e.SafeWaitHandle.DangerousGetHandle()\nhandle: 1234\n<span class="c"># \\BaseNamedObjects\\AtlasTest artık ad uzayında; değer 4\'ün katıdır</span>\n<span class="c">PS&gt;</span> $e.Close()   <span class="c"># son handle kapandı → Object Manager nesneyi serbest bıraktı</span>' }] }
+    ]
   },
   quiz: {
     questions: [
       { q: 'Windows\'ta kernel mode hakkında doğru olan hangisi?', opts: ['Her sürücü izole adres uzayındadır', 'Tüm kod tek bir paylaşılan adres uzayını paylaşır', 'User mode ile aynı ayrıcalıktadır'], answer: 'Tüm kod tek bir paylaşılan adres uzayını paylaşır',
-        ok: 'Doğru. Kernel mode\'da tek paylaşılan adres uzayı vardır; bu yüzden bir sürücü hatası tüm OS\'u (BSOD) çökertebilir. User mode ise process başına izoledir.', no: 'İpucu: user mode izole, kernel mode paylaşımlı. Çökme neden tüm sistemi düşürür?' },
-      { q: 'Bir uygulama bir sürücüye komut göndermek için tipik olarak hangisini çağırır?', opts: ['DeviceIoControl', 'malloc', 'CreateProcess'], answer: 'DeviceIoControl',
-        ok: 'Doğru. DeviceIoControl bir IOCTL kodu ve tamponlarla çağrılır; I/O Manager bunu bir IRP\'ye paketleyip sürücüye iletir.', no: 'İpucu: "I/O control" kelimelerini içeren çağrı hangisi?' },
-      { q: 'IRP (I/O Request Packet) nedir?', opts: ['Bir ağ paketi', 'İsteği işlemek için gereken tüm bilgiyi taşıyan kendine yeten yapı', 'Bir registry anahtarı'], answer: 'İsteği işlemek için gereken tüm bilgiyi taşıyan kendine yeten yapı',
-        ok: 'Doğru. IRP, sürücünün isteği işlemesi için gereken her şeyi (kod, tampon, parametre) içinde taşır ve device stack boyunca aşağı iner.', no: 'İpucu: Microsoft "self-contained" diyor — isteğin tüm bilgisini taşıyan zarf.' }
+        ok: 'Doğru. Kernel mode\'da (ring 0) tek paylaşılan adres uzayı vardır; bu yüzden bir sürücü hatası tüm OS\'u (BSOD) çökertebilir. User mode (ring 3) ise process başına izoledir.', no: 'İpucu: user mode izole, kernel mode paylaşımlı. Çökme neden tüm sistemi düşürür?' },
+      { q: 'NT\'nin merkezî soyutlaması nedir — "her şey ___\'dir"?', opts: ['dosya (Object Manager dosyaları yönetir)', 'nesne (object); Object Manager process/thread/file/event/key\'i tek tip yönetir', 'process (her şey bir process\'tir)'], answer: 'nesne (object); Object Manager process/thread/file/event/key\'i tek tip yönetir',
+        ok: 'Doğru. Unix\'te "her şey dosyadır", NT\'de "her şey bir nesnedir". Object Manager tüm çekirdek nesnelerini (tip, iki sayaç, güvenlik, isim) tek merkezden yönetir.', no: 'İpucu: Unix fd/dosya merkezliyken NT\'nin merkezinde başka bir soyutlama var — Object Manager\'ın yönettiği şey.' },
+      { q: 'Bir user mode process bir çekirdek nesnesine nasıl erişir?', opts: ['Nesnenin çekirdek işaretçisini doğrudan kullanarak', 'Kendi handle tablosundaki opak bir handle ile; çekirdek handle→nesne çevirisini doğrular', 'Nesneyi kendi adres uzayına kopyalayarak'], answer: 'Kendi handle tablosundaki opak bir handle ile; çekirdek handle→nesne çevirisini doğrular',
+        ok: 'Doğru. Handle, process\'in handle tablosuna opak, tipli bir referanstır (değerleri 4\'ün katıdır). Çekirdek her işlemde ObReferenceObjectByHandle ile handle\'ı nesneye çevirip erişim maskesini denetler.', no: 'İpucu: user mode çekirdek işaretçisini göremez. Araya ne giriyor — Unix fd\'sinin NT karşılığı?' },
+      { q: 'Bir Win32 çağrısı (ör. CreateFile) sonunda çekirdeğe nasıl girer?', opts: ['kernel32 doğrudan syscall yapar', 'kernel32 → ntdll\'deki Nt* syscall stub\'ı → syscall komutu → SSDT dağıtımı', 'csrss.exe çağrıyı çekirdeğe iletir'], answer: 'kernel32 → ntdll\'deki Nt* syscall stub\'ı → syscall komutu → SSDT dağıtımı',
+        ok: 'Doğru. Subsystem DLL\'i (kernel32) işi ntdll\'e devreder; ntdll\'deki NtCreateFile stub\'ı numarayı yükleyip syscall komutunu çalıştırır, çekirdek SSDT üzerinden ilgili Nt* rutinine dallanır.', no: 'İpucu: belgelenmiş API ince bir sarmalayıcı. Asıl syscall kapısı hangi DLL\'de — ve numara nerede indekslenir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Windows Modül 2', title: 'Sürücü anatomisi ve nesne modeli', href: 'win-driver-anatomy.html', desc: 'DriverObject, DeviceObject, driver yükleme/kaldırma ve IRP dispatch rutinleri.' },
   sources: [
-    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/gettingstarted/user-mode-and-kernel-mode', text: 'Microsoft Learn — User mode and kernel mode', note: 'ayrıcalık ayrımı' },
-    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/introduction-to-wdm', text: 'Microsoft Learn — Introduction to WDM', note: 'sürücü modeli' },
-    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/gettingstarted/i-o-request-packets', text: 'Microsoft Learn — I/O request packets', note: 'IRP yapısı ve device stack' },
-    { href: 'https://www.xintra.org/courses/11-windows-kernel-offensive-defensive-reverse-engineering', text: 'Xintra — Windows Kernel (O/D/RE)', note: 'izlek müfredatı' }
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/gettingstarted/user-mode-and-kernel-mode', text: 'Microsoft Learn — User mode and kernel mode', note: 'ayrıcalık ayrımı (birincil)' },
+    { href: 'https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals', text: 'Windows Internals (Russinovich/Solomon/Ionescu)', note: 'NT mimarisi — kitap (paraphrase)' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/sysinfo/kernel-objects', text: 'Microsoft Learn — Kernel objects & handles', note: 'nesne/handle modeli' },
+    { href: 'https://learn.microsoft.com/en-us/sysinternals/downloads/winobj', text: 'Sysinternals — WinObj', note: 'nesne ad uzayı gezgini' },
+    { href: 'https://learn.microsoft.com/en-us/sysinternals/downloads/process-explorer', text: 'Sysinternals — Process Explorer', note: 'process handle/nesne görünümü' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/winprog64/wow64-implementation-details', text: 'Microsoft Learn — WoW64 implementation details', note: '32-bit on 64-bit, yönlendirme' },
+    { href: 'https://learn.microsoft.com/en-us/windows/win32/services/interactive-services', text: 'Microsoft Learn — Session 0 isolation', note: 'servis/oturum ayrımı' },
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/gettingstarted/i-o-request-packets', text: 'Microsoft Learn — I/O request packets', note: 'IRP (lab dayanağı)' }
   ],
   pageTitle: 'Windows Kernel Temelleri'
 };

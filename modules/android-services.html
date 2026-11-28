@@ -27,8 +27,18 @@
 .svcrow span:last-child { color: var(--muted); }
 .svcrow.hot span:last-child { color: var(--track); }
 .handle { border: 1px dashed var(--accent); border-radius: 6px; padding: 5px 8px; font-family: var(--f-mono); font-size: 11px; color: var(--accent); }
+/* Binder transaction (Parcel) bit şeridi — kavramsal */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--warn); background: var(--warn-soft); } .bitcell.sec .nm { color: var(--warn); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -37,7 +47,7 @@ var MODULE = {
   eyebrow: 'Modül 5 · Android · Servis mimarisi',
   titleHTML: 'Sistem <code>servis</code>leri ve getSystemService()',
   lede: 'Bir uygulama ekranı açtığında, bir bildirim gönderdiğinde ya da konum istediğinde aslında system_server içindeki bir sistem servisine (system service) Binder üzerinden çağrı yapar. Bu modül, bu servislerin nasıl kaydolduğunu ve isimle nasıl bulunduğunu (name resolution) gösterir.',
-  meta: ['~15 dk', 'ön koşul: Binder, Zygote', 'bağlam: AOSP'],
+  meta: ['~30 dk', 'ön koşul: Binder, Zygote', 'bağlam: AOSP (frameworks/base + frameworks/native)', 'derinlik: kaynak + kitap + adb deneyi'],
   intuition: {
     paras: [
       'Android\'in çekirdek işlevlerinin çoğu — pencere yönetimi, uygulama yaşam döngüsü, paket kurulumu, güç — tek bir ayrıcalıklı süreçte, <code>system_server</code>\'da yaşayan <strong>sistem servisleri (system services)</strong> tarafından sağlanır. Uygulamalar bu süreçle doğrudan bellek paylaşamaz; onunla Binder üzerinden konuşur.',
@@ -102,46 +112,106 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: system_server ve servis mimarisi",
-    html: `<p class="lead">Android'de "sistem" dediğimiz şeyin büyük kısmı tek bir process'te yaşar: system_server. Onlarca system service aynı process içinde ayrı thread'ler olarak çalışır; uygulamalar bu servislere doğrudan değil, Service Manager üzerinden bulup Binder ile ulaşır. Bu tasarım, hem izolasyonu hem de merkezi yönetimi aynı anda sağlar.</p>
+    heading: "Derinlemesine: servis modeli ve Binder'ın üstündeki dünya",
+    html: `<p class="lead">Android'in işletim sistemi, tek bir çekirdek etrafında değil, birbirine <strong>Binder</strong> üzerinden konuşan bir servis kümesi (collection of services) etrafında kuruludur. Binder "nasıl" sorusunun (bkz. [[android-binder]] — düşük seviyeli IPC mekanizması) cevabıdır; bu modül onun üstüne oturan <em>servis modelini</em> anlatır: servisler nerede yaşar, nasıl kaydolur, isimle nasıl bulunur, çağrı tam olarak hangi katmanlardan geçer ve bu zincir güvenliği nasıl zorlar. Bölüm AOSP kaynağına (frameworks/base, frameworks/native) ve Levin'in <em>Android Internals</em> kitabına dayanır.</p>
 
 <h3>1. system_server: tek process, onlarca servis</h3>
-<p>Zygote açılışta özel bir çocuk olarak system_server'ı fork eder. Bu process, Android framework'ünün kalbidir: uygulamaların kullandığı neredeyse tüm system service'ler burada birer thread olarak koşar. Böylece servisler belleği ve ART runtime'ını paylaşır, aralarındaki çağrılar ucuzdur. Bedeli ise kırılganlıktır: system_server çökerse, ona bağlı tüm UI ve servisler düşer ve sistem (çekirdeği yeniden başlatmadan) "soft reboot" yaşar.</p>
-<div class="manpage src-aosp"><div class="ref">android · architecture</div><p class="orig">System services are modular, focused components such as system_server, SurfaceFlinger, and MediaService.</p><p>system service'ler ayrı ayrı, odaklı bileşenlerdir. Hepsi system_server içinde değildir — SurfaceFlinger ve MediaService gibi bazıları ayrı native process'lerde koşar; ama ActivityManager, PackageManager gibi framework servisleri system_server'da toplanır.</p></div>
+<p>Zygote, açılışta özel bir çocuk olarak <code>system_server</code>'ı fork eder (bkz. [[android-zygote]] — system_server, Zygote'un <code>forkSystemServer</code> ile doğan ilk çocuğudur, bu yüzden ART runtime'ını ve framework'ü CoW ile devralır). Bu process, Android framework'ünün kalbidir: uygulamaların kullandığı Java tabanlı system service'lerin neredeyse tümü burada birer <em>thread</em> olarak koşar. Girdi noktası <code>SystemServer.main()</code>'dir ve servisleri bilinçli bir sırayla üç öbekte başlatır:</p>
 <div class="deflist">
-<div><dt>ActivityManagerService</dt><dd>Activity/task yaşam döngüsü, process önceliği (oom_score_adj), uygulama başlatma. Kısaca AMS.</dd></div>
-<div><dt>PackageManagerService</dt><dd>Kurulu paketler, izinler, imza doğrulama, bileşen çözümleme. Kısaca PMS.</dd></div>
-<div><dt>WindowManagerService</dt><dd>Pencereler, z-order, girdi yönlendirme, SurfaceFlinger ile koordinasyon. Kısaca WMS.</dd></div>
-<div><dt>PowerManagerService</dt><dd>Wakelock'lar, ekran durumu, suspend/resume kararları.</dd></div>
+<div><dt>startBootstrapServices()</dt><dd>Diğer her şeyin bağımlı olduğu çekirdek servisler: ActivityManagerService, PowerManagerService, PackageManagerService, bazı temel yöneticiler. Önce bunlar ayağa kalkmazsa gerisi kurulamaz.</dd></div>
+<div><dt>startCoreServices()</dt><dd>Batarya istatistikleri (BatteryService), kullanım istatistikleri, web view güncelleme gibi ikinci halka servisler.</dd></div>
+<div><dt>startOtherServices()</dt><dd>WindowManagerService, InputManagerService, ConnectivityService ve geri kalan düzinelerce servis. Liste uzundur; bu yüzden gerçek bir cihazda <code>service list</code> 150–200 arası kayıt gösterir.</dd></div>
 </div>
+<p>Hepsi aynı adres uzayını ve ART runtime'ını paylaştığından servisler arası çağrılar ucuzdur ve ortak durum doğrudan erişilebilir. Bedeli kırılganlıktır: system_server çökerse ona bağlı tüm sistem servisleri ve UI düşer; cihaz, çekirdeği yeniden başlatmadan bir <strong>soft reboot</strong> yaşar (Zygote yeniden system_server doğurur).</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · architecture</div><p class="orig">System services are modular, focused components such as system_server, SurfaceFlinger, and MediaService.</p><p>AOSP mimari belgesi system service'leri "modüler, odaklı bileşenler" diye tanımlar ve örnek olarak system_server, SurfaceFlinger ve MediaService'i birlikte sayar — yani kritik ayrım şu: <em>bazı servisler system_server içinde (Java), bazıları ayrı native process'lerde (C++)</em> yaşar. İkisini de Binder birleştirir.</p></div>
 
-<h3>2. Service Manager: isimden handle'a</h3>
-<p>Bir servisin bulunabilmesi için önce kaydolması gerekir. Service Manager, bu kayıt defterini tutan özel bir süreçtir ve Binder dünyasında bilinen <code>handle 0</code> numarasına sahiptir — yani bir istemci henüz hiçbir handle'ı yokken bile ona ulaşabilir (bootstrap problemi çözülür). Servis <code>addService(name, binder)</code> ile kaydolur; istemci <code>getService(name)</code> ile ismi bir Binder handle'ına çözer. Veri Service Manager üzerinden akmaz; o yalnızca isim → handle eşlemesini verir, sonra istemci doğrudan servisle konuşur.</p>
-<p>Kritik güvenlik noktası: <code>addService</code> yalnızca ayrıcalıklı (system UID) süreçlere açıktır. Rastgele bir uygulama kendini "activity" adıyla kaydedip araya giremez; bu service spoofing engeli, Binder'ın taşıdığı güvenilir caller UID sayesinde kernel düzeyinde zorlanır.</p>
+<h3>2. İki tür servis: Java (system_server) vs. native daemon'lar</h3>
+<p>"Sistem servisi" tek bir şey değildir; iki ayrı dünya aynı Binder arayüzü ardında birleşir:</p>
+<div class="deflist">
+<div><dt>Framework (Java) servisleri</dt><dd>system_server içinde thread olarak: ActivityManagerService (AMS), PackageManagerService (PMS — bkz. [[android-packages]]), WindowManagerService (WMS), PowerManagerService (bkz. [[android-power]]), InputManagerService… Düzinelerce, hepsi system UID altında.</dd></div>
+<div><dt>Native (C++) daemon'lar</dt><dd>Her biri <em>kendi process'i</em>: <code>surfaceflinger</code> (ekran bileşimi), <code>audioserver</code>, <code>mediaserver</code>/<code>media.codec</code>, <code>cameraserver</code>, <code>installd</code> (paket kurulumunun ayrıcalıklı eli — bkz. [[android-packages]]), <code>netd</code> (ağ), <code>vold</code> (depolama/şifreleme). init bunları açılışta başlatır; her biri kendini servicemanager'a kaydeder.</dd></div>
+</div>
+<p>Uygulama açısından fark görünmez: ister Java servisi olsun ister C++ daemon, elindeki şey bir Binder proxy'dir ve çağrı aynı şekilde Parcel'lanıp sürücüye gider. Bu, Android'in <em>konum şeffaflığı</em> (location transparency) ilkesidir — çağrının karşı tarafının hangi dilde, hangi process'te olduğu çağıranı ilgilendirmez.</p>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals, Vol. I</div><p>Levin, servicemanager'ı Binder dünyasının "telefon rehberi" (phone book) diye tanımlar: servisler ona isimleriyle kaydolur, istemciler isimle numarayı (handle) sorar. Rehberin kendi numarası sabittir ve herkesçe bilinir — böylece hiç numarası olmayan bir istemci bile rehbere ulaşabilir. (Paraphrase; ayrıntı için Cilt I'in Binder/servicemanager bölümüne bakın.)</p></div>
 
-<h3>3. getSystemService çağrı deseni</h3>
-<p>Bir uygulama <code>getSystemService(ACTIVITY_SERVICE)</code> çağırdığında, elindeki şey aslında AMS'in uzaktaki nesnesini temsil eden bir binder proxy'dir (BinderProxy). Proxy üzerindeki her metot çağrısı bir Binder transaction'ına dönüşür: argümanlar Parcel'a yazılır, <code>ioctl(BINDER_WRITE_READ)</code> ile system_server'a gider, oradaki servis thread'i metodu çalıştırır ve yanıt geri döner. Uygulama, çağrının başka bir process'te çalıştığını çoğu zaman hiç fark etmez — bu şeffaflık (location transparency) framework'ün temel tasarımıdır.</p>
-<div class="manpage src-aosp"><div class="ref">android · architecture</div><p class="orig">Functionality exposed by Android framework API communicates with system services to access the underlying hardware.</p><p>Framework API'sinin sunduğu işlevsellik, altta yatan donanıma erişmek için system service'lerle konuşur. Yani uygulama → framework API → (Binder) → system service → HAL → sürücü zinciri her sistem işleminin arkasındadır.</p></div>
+<h3>3. Service Manager: context manager ve <code>handle 0</code></h3>
+<p>Binder, isimle değil, <em>handle</em> (process-yerel bir tamsayı) ile çalışır. Ama bir istemci bir servisle ilk kez konuşmadan önce o servisin handle'ını nereden bulacak? Bu "bootstrap" problemini <strong>servicemanager</strong> çözer: açılışta kendini çekirdeğe <em>context manager</em> olarak kaydeder (<code>ioctl(BINDER_SET_CONTEXT_MGR)</code>), ve sürücü ona herkesçe bilinen sabit düğümü — <code>handle 0</code> — verir. Artık hiç handle'ı olmayan bir process bile handle 0'a transaksiyon göndererek rehbere ulaşabilir.</p>
+<p>servicemanager bir <em>native daemon</em>'dır (frameworks/native/cmds/servicemanager; eski sürümlerde saf C, Android 11+ sürümlerinde libbinder üzerine C++). <code>IServiceManager</code> arayüzünü sunar:</p>
+<div class="deflist">
+<div><dt>addService(name, binder)</dt><dd>Bir servis kendini bir isimle kaydeder. İsim → Binder düğümü eşlemesi rehbere yazılır.</dd></div>
+<div><dt>getService / checkService(name)</dt><dd>İstemci ismi bir Binder handle'ına (proxy) çözer. <code>getService</code> servis henüz kayıtlı değilse kısa süre bekleyebilir; <code>checkService</code> beklemeden hemen döner.</dd></div>
+<div><dt>listServices()</dt><dd>Kayıtlı tüm isimleri döndürür — <code>adb shell service list</code>'in kaynağı budur.</dd></div>
+</div>
+<p>Kritik nokta: <strong>veri servicemanager üzerinden akmaz.</strong> O yalnızca isim → handle eşlemesini verir; istemci handle'ı aldıktan sonra doğrudan servisle konuşur. Rehber sadece numarayı söyler, konuşmanın içine girmez.</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/native · cmds/servicemanager</div><p>servicemanager, binder sürücüsüne <code>BINDER_SET_CONTEXT_MGR</code> ile kendini kaydeder ve handle 0'ı üstlenir; sonra sonsuz bir döngüde gelen <code>SVC_MGR_ADD_SERVICE</code> / <code>GET_SERVICE</code> transaksiyonlarını işler. Modern sürümde <code>ServiceManager.cpp</code>, libbinder'ın <code>BnServiceManager</code>'ını türeterek bu arayüzü AIDL ile sunar.</p></div>
 
-<h3>4. Binder thread pool ve servis yaşam döngüsü</h3>
-<p>system_server, gelen transaction'ları işlemek için bir binder thread pool tutar (varsayılan üst sınır genelde 16 thread). Yüksek yük altında birden çok istemci farklı servislere paralel çağrı yapabilir. Ama aynı process'te olduklarından, bir servisteki uzun süren veya kilitlenen bir çağrı diğer servisleri de etkileyebilir — bu yüzden framework kodunda Binder thread'inde uzun iş yapmaktan kaçınılır. "Watchdog" mekanizması system_server bir süre yanıt vermezse onu bilerek öldürür, çünkü donmuş bir system_server kullanılamaz bir cihaz demektir; öldürülünce yeniden başlar ve sistem toparlanır.</p>`
+<h3>4. Binder çağrı deseni: proxy → Parcel → onTransact → reply</h3>
+<p>Elindeki proxy üzerinden bir metot çağırmak, aslında bir <em>transaksiyon</em>u paketlemektir. AIDL (<code>IActivityManager.aidl</code> gibi) derleme zamanında iki yarım üretir: istemci tarafında bir <strong>Proxy</strong> (Bp…), servis tarafında bir <strong>Stub</strong> (Bn…). Zincir şöyle işler:</p>
+<ul>
+<li>İstemci proxy'nin bir metodunu çağırır (ör. <code>getRunningTasks(1)</code>).</li>
+<li>Proxy argümanları bir <strong>Parcel</strong>'a seri hâle getirir (marshalling), başına bir <em>interface token</em> yazar ve <code>mRemote.transact(code, data, reply, flags)</code> çağırır.</li>
+<li>Çağrı <code>ioctl(BINDER_WRITE_READ)</code> ile çekirdek binder sürücüsüne iner; sürücü transaksiyonu hedef process'in binder thread havuzuna teslim eder.</li>
+<li>Servis tarafında sürücü, hedef Binder nesnesinin <code>onTransact(code, data, reply)</code>'ını uyandırır; Stub <code>code</code>'a bakıp gerçek metodu çağırır, sonucu <code>reply</code> Parcel'ına yazar.</li>
+<li>Yanıt aynı yoldan geri döner; proxy reply'ı çözer (unmarshalling) ve çağırana sıradan bir dönüş değeri gibi verir.</li>
+</ul>
+<p>Transaksiyonun Parcel'ı kabaca şöyle dizilir (kavramsal):</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">code</span><span class="nm">metot no</span></div>
+  <div class="bitcell"><span class="r">flags</span><span class="nm">ONEWAY?</span></div>
+  <div class="bitcell"><span class="r">header</span><span class="nm">strict-mode</span></div>
+  <div class="bitcell sec wide"><span class="r">token</span><span class="nm">interface descriptor (arayüz kimliği)</span></div>
+  <div class="bitcell wide"><span class="r">data</span><span class="nm">marshalled argümanlar</span></div>
+  <span class="legend">code: hangi metot · flags: senkron mu tek-yön (oneway) mü · token: yanlış arayüze yapılan çağrıyı reddeder (writeInterfaceToken). Argümanlar bu token'dan sonra gelir.</span>
+</div>
+<p><strong>oneway</strong> işaretli çağrılar yanıt beklemez: istemci Parcel'ı sürücüye bırakıp döner (ateşle-unut). Normal çağrılar senkrondur — çağıran, karşı taraf onTransact'ı bitirene kadar bloke olur; bu yüzden Binder thread'inde uzun iş yapmak tehlikelidir.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · architecture (AIDL)</div><p class="orig">Functionality exposed by Android framework API communicates with system services to access the underlying hardware.</p><p>Framework API'si donanıma erişmek için system service'lerle konuşur. Tam zincir: uygulama → framework API (proxy) → Binder → system service → HAL (bkz. [[android-hal]]) → sürücü. Her katman Parcel'lanmış bir transaksiyondur; AIDL bu katmanların proxy/stub kodunu sizin yerinize üretir.</p></div>
+
+<h3>5. getSystemService(): uygulama tarafındaki kayıt defteri</h3>
+<p>Uygulamadaki tanıdık <code>getSystemService(ACTIVITY_SERVICE)</code> çağrısı sihir gibi görünür ama altında düz bir arama vardır. <code>ContextImpl</code>, isteği <code>SystemServiceRegistry</code>'ye devreder: bu, derleme zamanında doldurulmuş, <em>servis adı → ServiceFetcher</em> eşlemesi tutan statik bir tablodur. İlk istekte fetcher, <code>ServiceManager.getService("activity")</code> ile Binder handle'ını alır, onu bir yöneticiyle (ör. <code>ActivityManager</code>) sarmalar ve önbelleğe koyar; sonraki istekler aynı örneği döndürür. Yani <code>getSystemService</code>'in döndürdüğü nesne, system_server'daki gerçek servise bir <strong>BinderProxy</strong> saran ince bir kabuktur (bkz. [[android-app]] — uygulama bu yöneticileri kendi Looper/Handler döngüsünde kullanır).</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/base · core/java/android/app/SystemServiceRegistry.java</div><p>SystemServiceRegistry, her system service için bir <code>ServiceFetcher</code> kaydeder. Fetcher tipik olarak <code>IFoo.Stub.asInterface(ServiceManager.getService("foo"))</code> ile proxy'yi kurar ve döndürdüğü yönetici (Manager) nesnesini context başına önbelleğe alır. Böylece ad çözümleme (name resolution) çoğu çağrıda bir kez yapılır.</p></div>
+
+<h3>6. Güvenlik: Binder.getCallingUid() ve çağıran kimliği</h3>
+<p>Bir servis "bu çağrıyı yapanın bu işlemi yapmaya hakkı var mı?" sorusunu güvenle cevaplamalıdır. İşin püf noktası: çağıranın kimliği (UID/PID) argüman olarak <em>gönderilmez</em> — gönderilse sahtelenebilirdi. Bunun yerine binder <em>sürücüsü</em> her transaksiyona çağıranın gerçek UID/PID'ini çekirdekte ekler; servis bunu <code>Binder.getCallingUid()</code> / <code>getCallingPid()</code> ile okur. Bu kimlik kernel kaynaklı olduğu için <strong>TOCTOU-güvenlidir</strong>: istemci onu değiştiremez (bkz. [[android-sandbox]] — her uygulamanın ayrı UID'i tam da bunu anlamlı kılar).</p>
+<div class="deflist">
+<div><dt>enforceCallingPermission()</dt><dd>Servis, çağıranın belirli bir izni olup olmadığını PackageManager'a sordurur; yoksa SecurityException fırlatır.</dd></div>
+<div><dt>getCallingUid() == Process.SYSTEM_UID</dt><dd>Kimi işlemler yalnızca system/root UID'ye açıktır; servis doğrudan UID karşılaştırır.</dd></div>
+<div><dt>clearCallingIdentity() / restoreCallingIdentity()</dt><dd>Servis, çağıran adına değil <em>kendi</em> kimliğiyle alt bir çağrı yapması gerektiğinde çağıran kimliğini geçici olarak temizler; iş bitince geri yükler. Yanlış kullanımı ("confused deputy") ciddi bir yetki yükseltme sınıfıdır.</dd></div>
+</div>
+<p>İkinci kat savunma <strong>SELinux</strong>'tur: servicemanager, bir process'in bir servisi <em>kaydetmesine</em> (<code>add</code>) veya <em>bulmasına</em> (<code>find</code>) izin verip vermeyeceğini <code>service_contexts</code> politikasına sorar. Yani rastgele bir uygulama kendini "activity" adıyla kaydedip araya giremez (service spoofing engeli): hem addService ayrıcalıklı UID ister, hem de SELinux bu etiketlere erişimi kısıtlar (bkz. [[android-selinux]]).</p>
+<div class="manpage src-aosp"><div class="ref">system/sepolicy · service_contexts</div><p>service_contexts dosyası her servis adını bir SELinux tipine (ör. <code>activity_service</code>) eşler. servicemanager, bir <code>addService</code>/<code>getService</code> çağrısında çağıranın domain'inin o tipe <code>add</code>/<code>find</code> iznine sahip olup olmadığını denetler. Böylece "kim hangi servise ulaşabilir" kararı MAC politikasıyla, uygulama kodundan bağımsız olarak zorlanır.</p></div>
+
+<h3>7. HAL tarafı: HwBinder ve ayrı servis alanları</h3>
+<p>Donanıma inen yolda bir servis daha vardır: <strong>HAL</strong> (Hardware Abstraction Layer). Treble'dan sonra HAL'ler ayrı process'lerde koşar ve framework onlara da Binder'la ulaşır — ama <em>ayrı bir binder alanı</em> üzerinden. Üç binder düğümü (domain) vardır: uygulama/framework için <code>/dev/binder</code> (ve onun servicemanager'ı), satıcı-satıcı (vendor) için <code>/dev/vndbinder</code>, ve HIDL HAL'leri için <code>/dev/hwbinder</code> (onun ad servisi <code>hwservicemanager</code>). Bu ayrım, satıcı kodunu framework servis adlarından yalıtır (bkz. [[android-hal]] — HIDL/AIDL HAL ayrımı ve Treble).</p>
+<p>Yani "servicemanager" aslında tek değildir: çekirdek servisler için biri, hwbinder HAL'leri için <code>hwservicemanager</code>, vndbinder için ayrı bir context manager. Hepsi aynı deseni (context manager + handle 0 + addService/getService) kendi alanında tekrarlar.</p>
+
+<h3>8. Binder thread pool, Watchdog ve dumpsys</h3>
+<p>system_server (ve her native daemon), gelen transaksiyonları işlemek için bir <strong>binder thread pool</strong> tutar. libbinder'ın varsayılan üst sınırı process başına ~15 thread'tir; yoğun yük altında birden çok istemci farklı servislere paralel çağrı yapabilir. Ama hepsi aynı process'te olduğundan, bir servisteki uzun/kilitli bir çağrı diğerlerini aç bırakabilir — bu yüzden framework, Binder thread'inde ağır iş yapmaktan kaçınır.</p>
+<p>Donmayı yakalamak için <strong>Watchdog</strong> vardır: system_server'ın kilit kuyruklarını periyodik yoklar; ana işleyiciler bir süre (onlarca saniye) yanıt vermezse Watchdog system_server'ı <em>bilerek öldürür</em>, çünkü donmuş bir system_server kullanılamaz bir cihaz demektir. Öldürülünce Zygote onu yeniden doğurur (soft reboot) ve sistem toparlanır.</p>
+<p>Servis modelinin en pratik gözlem aracı <strong>dumpsys</strong>'tir: her Binder servisi bir <code>dump()</code> transaksiyonu sunar; <code>dumpsys &lt;servis&gt;</code> servisi servicemanager'dan bulur, bu özel metodu çağırır ve servisin iç durumunu metin olarak döker. "Kendin dene" bölümündeki deneyler tam bu yolu kullanır.</p>`
   },
   underHood: {
-    html: '<p class="prose">Uygulamadaki <code>getSystemService()</code>, bir dizi katman üzerinden Service Manager\'a ve oradan Binder\'a iner. Kaynak AOSP\'ta cs.android.com üzerinden okunabilir.</p>' +
+    html: '<p class="prose">Uygulamadaki tek bir <code>getSystemService()</code> → metot çağrısı, ad çözümlemeden Binder transaksiyonuna kadar şu katmanlardan geçer. Dosyalar AOSP\'ta cs.android.com üzerinden okunabilir.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Context.getSystemService()</span><span class="where">frameworks/base</span><p>İstenen servisin yöneticisini (manager) döndürür; ilk kullanımda Binder vekilini (proxy) kurar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ServiceManager.getService(name)</span><span class="where">frameworks/base</span><p>İsmi Binder handle\'ına çözer; Service Manager\'ın kendisi 0 numaralı bilinen Binder nesnesidir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/android/app/SystemServiceRegistry.java" target="_blank" rel="noopener">SystemServiceRegistry.getSystemService()</a><span class="where">frameworks/base · core/java</span><p>Servis adını bir ServiceFetcher\'a eşler; ilk istekte yöneticiyi (Manager) kurup önbelleğe alır, sonrakilerde aynı örneği döndürür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/android/os/ServiceManager.java" target="_blank" rel="noopener">ServiceManager.getService(name)</a><span class="where">frameworks/base · core/java</span><p>İsmi bir Binder handle\'ına (BinderProxy) çözer. Bu çağrı da bir Binder transaksiyonudur: hedefi, bilinen <code>handle 0</code> (context manager).</p></div></li>' +
+      '<li class="boundary"><div>Binder · uygulama süreci → servicemanager (handle 0)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/cmds/servicemanager/ServiceManager.cpp" target="_blank" rel="noopener">servicemanager: getService()</a><span class="where">frameworks/native · cmds</span><p>Rehberden isme karşılık gelen Binder düğümünü bulur, SELinux <code>find</code> iznini denetler ve handle\'ı geri döndürür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">IFoo.Stub.asInterface(binder)</span><span class="where">AIDL üretimi</span><p>Dönen handle bir proxy\'ye (Bp…) sarılır. Artık proxy üzerindeki her metot çağrısı Parcel\'lanıp <code>transact()</code>\'a gider.</p></div></li>' +
       '<li class="boundary"><div>Binder · uygulama süreci → system_server</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java" target="_blank" rel="noopener">ActivityManagerService.onTransact</a><span class="where">services/core</span><p>Binder iş parçacığı çağrıyı alır, metodu çalıştırır, yanıtı Parcel\'e koyar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/am/ActivityManagerService.java" target="_blank" rel="noopener">ActivityManagerService.onTransact()</a><span class="where">frameworks/base · services/core</span><p>Binder thread\'i transaksiyonu alır, <code>code</code>\'a göre gerçek metodu (ör. getRunningTasks) çalıştırır; önce <code>Binder.getCallingUid()</code> ile çağıranı yetkilendirir, sonra yanıtı reply Parcel\'ına yazar.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Not: <code>addService</code> yalnızca system UID gibi ayrıcalıklı süreçlere açıktır; rastgele bir uygulama kendini "activity" adıyla kaydedip araya giremez (service spoofing engeli). Bu, Binder\'ın taşıdığı güvenilir UID sayesinde uygulanır.</p>'
+      '<p class="prose" style="margin-top:14px">Servis kaydı ters yönde çalışır: açılışta system_server (veya bir native daemon) <code>ServiceManager.addService(name, binder)</code> çağırır. Bu da handle 0\'a bir transaksiyondur ve servicemanager SELinux <code>add</code> iznini + çağıranın UID\'ini denetler — yetkisiz bir process araya giremez (service spoofing engeli).</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Kayıtlı sistem servislerini say', p: 'system_server\'ın ne kadar çok servisi barındırdığını gör; her satır isimle bulunabilen bir Binder nesnesidir.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell service list | head', pre: '<span class="c">$</span> adb shell service list | head\nFound 180 services:\n  0  <span class="g">activity</span>: [android.app.IActivityManager]\n  1  <span class="g">package</span>: [android.content.pm.IPackageManager]\n  2  <span class="g">window</span>: [android.view.IWindowManager]' }] },
-      { h3: '2. Bir servisin durumunu dök', p: 'dumpsys, bir servise özel bir Binder metodunu çağırıp iç durumunu yazdırır. Servis mimarisinin en pratik gözlem aracıdır.',
-        shells: [{ label: 'adb', copy: 'adb shell dumpsys activity activities', pre: '<span class="c">$</span> adb shell dumpsys activity activities\n<span class="c"># ActivityManagerService\'in iç durumu: görev yığınları, süreçler</span>' }] }
+      { h3: '1. Kayıtlı sistem servislerini listele', p: 'Deney (cihaz gerekir): her satır, servicemanager rehberinde isimle bulunabilen bir Binder nesnesidir. Parantez içindeki tür, servisin AIDL arayüzüdür. Gerçek bir cihazda sayı 150–200 arasıdır.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell service list | head', pre: '<span class="c">$</span> adb shell service list | head\nFound 184 services:\n  0  <span class="g">activity</span>: [android.app.IActivityManager]\n  1  <span class="g">package</span>: [android.content.pm.IPackageManager]\n  2  <span class="g">window</span>: [android.view.IWindowManager]\n  3  <span class="g">power</span>: [android.os.IPowerManager]\n<span class="c"># her ad → bir Binder düğümü; veri servicemanager\'dan değil, doğrudan servisten akar</span>' }] },
+      { h3: '2. system_server\'ı süreç ağacında bul', p: 'Deney (cihaz gerekir): system_server tek bir process\'tir ve PPID\'si Zygote\'tur (ondan fork edilmiştir). Bütün Java sistem servisleri bu tek PID\'nin içindeki thread\'lerdir.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell ps -A -o PID,PPID,NAME | grep -E "zygote|system_server"', pre: '<span class="c">$</span> adb shell ps -A -o PID,PPID,NAME | grep -E "zygote|system_server"\n  620     1 <span class="y">zygote64</span>\n  812   <span class="g">620</span> <span class="y">system_server</span>   <span class="c"># PPID 620 = zygote64\'ten fork</span>\n<span class="c"># native daemon\'lar ayrı PID: surfaceflinger, media.codec, netd...</span>' }] },
+      { h3: '3. Bir servisin iç durumunu dök (dumpsys)', p: 'Deney (cihaz gerekir): dumpsys, servisi servicemanager\'dan bulup onun özel dump() Binder metodunu çağırır ve iç durumunu metin olarak döker. Servis modelinin en pratik gözlem aracıdır.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör)', copy: 'adb shell dumpsys power | head -40', pre: '<span class="c">$</span> adb shell dumpsys power | head -40\n<span class="c"># PowerManagerService\'in iç durumu: wakelock\'lar, ekran durumu, uyku politikası</span>\n<span class="c"># dumpsys &lt;servis&gt; → o servise bir Binder dump() transaksiyonu</span>' }] },
+      { h3: '4. Çağıran kimliğini (UID) bir servise sor', p: 'Deney (cihaz gerekir): service call, bir servise ham bir Binder transaksiyonu gönderir. Burada çağıranın UID\'ini döndüren bir metodu çağırarak, servisin gördüğü kimliğin kernel kaynaklı (Binder.getCallingUid) olduğunu doğrulayabilirsin. Kod numaraları sürüme göre değişir; önce arayüzü incele.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · ham transaksiyon', copy: 'adb shell service list | grep activity', pre: '<span class="c">$</span> adb shell service list | grep activity\n  0  <span class="g">activity</span>: [android.app.IActivityManager]\n<span class="c"># service call &lt;ad&gt; &lt;code&gt; ... → ham Binder transaksiyonu gönderir</span>\n<span class="c"># çağıran shell UID\'i (2000) servise sürücü tarafından eklenir; sahtelenemez</span>' }] }
     ]
   },
   quiz: {
@@ -150,15 +220,20 @@ var MODULE = {
         ok: 'Doğru. Manager, system_server\'daki gerçek servise bir Binder vekilidir; yerel gibi görünen çağrı süreç sınırını Binder ile geçer.', no: 'İpucu: servis başka bir süreçte (system_server). Araya ne giriyor?' },
       { q: 'Service Manager ne iş yapar?', opts: ['Veriyi taşır', 'İsim → Binder nesnesi eşlemesini tutar', 'Servisleri çalıştırır'], answer: 'İsim → Binder nesnesi eşlemesini tutar',
         ok: 'Doğru. Yalnızca isim çözümlemesi (name resolution) yapar; veri onun üzerinden akmaz, doğrudan Binder ile gider.', no: 'İpucu: isim defteri. Veriyi mi taşır, yoksa adresi mi verir?' },
-      { q: 'Rastgele bir uygulama neden kendini "activity" adıyla kaydedip araya giremez?', opts: ['Şifreleme var', 'addService ayrıcalıklı UID ister; Binder UID\'i güvenilir', 'İsimler rastgele'], answer: 'addService ayrıcalıklı UID ister; Binder UID\'i güvenilir',
-        ok: 'Doğru. Binder\'ın sürücü tarafından eklenen güvenilir UID\'i sayesinde Service Manager, kaydı yalnızca yetkili süreçlere açar.', no: 'İpucu: Binder çağrıya ne ekliyordu? Bu kaydı kim yapabilir?' }
+      { q: 'Rastgele bir uygulama neden kendini "activity" adıyla kaydedip araya giremez?', opts: ['Şifreleme var', 'addService ayrıcalıklı UID ister; Binder UID\'i güvenilir + SELinux gating', 'İsimler rastgele'], answer: 'addService ayrıcalıklı UID ister; Binder UID\'i güvenilir + SELinux gating',
+        ok: 'Doğru. servicemanager kaydı yalnızca yetkili UID\'lere açar ve service_contexts SELinux politikası ekleme/bulma iznini ayrıca zorlar. İki kat savunma.', no: 'İpucu: Binder çağrıya ne ekliyordu, ve servis adlarını hangi politika etiketliyor?' },
+      { q: 'Bir servis, çağıranın yetkili olup olmadığını neye bakarak güvenle anlar?', opts: ['Çağıranın argüman olarak gönderdiği UID', 'Binder.getCallingUid() — kernel kaynaklı kimlik', 'Çağıranın paket adı'], answer: 'Binder.getCallingUid() — kernel kaynaklı kimlik',
+        ok: 'Doğru. Çağıran kimliği argümanla gelseydi sahtelenebilirdi; binder sürücüsü gerçek UID/PID\'i transaksiyona ekler. Bu yüzden TOCTOU-güvenlidir.', no: 'İpucu: argümanlar sahtelenebilir. Kimliği kim ekliyor — istemci mi, çekirdek mi?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 6', title: 'Uygulamaya Linux gözüyle', desc: 'Bir Android uygulaması /proc altında nasıl görünür? Süreç, thread ve bellek (USS/PSS/RSS).' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I, Bölüm 9' },
-    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/core/java/com/android/server/', text: 'system_server servisleri', note: 'AOSP kaynağı' },
-    { href: 'https://source.android.com/docs/core/architecture', text: 'AOSP — mimari' }
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'servicemanager + Binder bölümleri (paraphrase)' },
+    { href: 'https://source.android.com/docs/core/architecture', text: 'AOSP — mimari', note: 'system service tanımı' },
+    { href: 'https://source.android.com/docs/core/architecture/aidl', text: 'AOSP — AIDL', note: 'proxy/stub, Parcel' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/native/cmds/servicemanager/', text: 'servicemanager', note: 'context manager, handle 0' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/services/java/com/android/server/SystemServer.java', text: 'SystemServer.java', note: 'startBootstrap/Core/OtherServices' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/android/app/SystemServiceRegistry.java', text: 'SystemServiceRegistry.java', note: 'getSystemService kayıt defteri' }
   ],
   pageTitle: 'Servis Mimarisi'
 };

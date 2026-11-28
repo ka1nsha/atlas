@@ -24,8 +24,18 @@
 .barrow { text-align: center; color: var(--muted); font-size: 12px; line-height: 1; }
 .trust { font-family: var(--f-mono); font-size: 11px; color: var(--ok); font-weight: 700; }
 .bstage.panic .trust { color: var(--bad); }
+/* derinlemesine: şerit görseli (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -34,7 +44,7 @@ var MODULE = {
   eyebrow: 'Modül 9 · macOS / iOS · Çekirdek modu',
   titleHTML: 'Açılıştan <code>launchd</code>\'a: XNU nasıl başlar',
   lede: 'Bir iPhone veya Mac güç düğmesine basıldıktan sonra XNU çekirdeği nasıl belleğe gelir ve çalışmaya başlar? Her adım bir öncekinin imzasını doğrular — buna güven zinciri (chain of trust) denir. Bir de işler ters gidince ne olduğunu, yani çekirdek paniğini (kernel panic) göreceğiz.',
-  meta: ['~15 dk', 'ön koşul: temel açılış kavramı', 'bağlam: Apple Silicon / XNU'],
+  meta: ['~30 dk', 'ön koşul: temel açılış + XNU katmanları', 'bağlam: Apple Silicon / XNU', 'derinlik: Apple kaynağı + XNU kaynak + deney (macOS)'],
   intuition: {
     paras: [
       'Apple Silicon (iPhone, Apple Silicon Mac) cihazlarında açılış, değiştirilemez bir ROM kodundan başlar: Boot ROM. Bu kod yalnızca Apple\'ın imzaladığı bir sonraki aşamayı (iBoot) çalıştırır. iBoot da yalnızca imzalı çekirdeği yükler. Böylece zincirin her halkası bir sonrakini doğrular; araya imzasız kod sokulamaz.',
@@ -108,78 +118,136 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: güven zincirinden launchd'ye",
-    html: `<p class="lead">Apple Silicon bir Mac veya iPhone açıldığında, hiçbir aşama bir sonrakine körü körüne güvenmez: her katman, çalıştıracağı kodun imzasını donanıma kök salmış bir güven zinciriyle (chain of trust) doğrular. XNU en sonunda devreye girer ve ilk kullanıcı process'i launchd'yi başlatır. Bu bölüm Apple Platform Security belgelerine, Apple'ın açık kaynak XNU deposuna ve Jonathan Levin'in OS Internals serisine dayanır.</p>
+    heading: "Derinlemesine: kernelcache'ten launchd'ye ve panic'e",
+    html: `<p class="lead">Güven zinciri (chain of trust) iBoot'a kadar kodun imzasını doğrular — o hikâyenin tamamı için: [[macos-secureboot]]. Bu modül zincirin bıraktığı yerden devralır: iBoot <strong>kernelcache</strong>'i belleğe koyup XNU'ya atladıktan sonra çekirdek kendini nasıl ayağa kaldırır, kext'leri nasıl yükler (ve neden sürücüleri user-space'e taşıyor), ve işler ters gidince <strong>kernel panic</strong>'in mekaniği nedir. Bölüm Apple Platform Security belgelerine, Apple'ın açık kaynak XNU deposuna (<code>apple-oss-distributions/xnu</code>) ve Jonathan Levin'in *OS Internals serisine dayanır.</p>
 
-<h3>1. Secure boot chain: Boot ROM → iBoot → kernelcache</h3>
-<p>Açılış, yonga içine kalıcı yazılmış (immutable) Boot ROM ile başlar. Bu, güvenin donanımsal köküdür (hardware root of trust): değiştirilemez, bu yüzden güvenilir kabul edilir. Her aşama bir sonrakini çalıştırmadan önce imzasını kontrol eder; doğrulama başarısız olursa cihaz recoveryOS'a düşer.</p>
-<div class="manpage src-apple"><div class="ref">apple security · boot process</div><p class="orig">The chip executes code from the Boot ROM in the first step in the chain of trust.</p><p>Boot ROM, güven zincirinin ilk halkasıdır. Bir sonraki aşama olan iBoot'un imzasını doğrular ve ona atlar. Boot ROM salt okunur olduğu için yamalanamaz — <strong>checkm8</strong> gibi Boot ROM açıkları bu yüzden kalıcıdır (Apple yazılımla düzeltemez).</p></div>
-<div class="manpage src-apple"><div class="ref">apple security · boot process</div><p class="orig">iBoot is also responsible for verifying the root hash for the signed system volume (SSV).</p><p>iBoot, kernelcache'i doğrulayıp belleğe yükler ve ayrıca sistem birimini (signed system volume) bütünlüğüyle doğrular — çekirdeğin mount edeceği dosya sistemi tamamen integrity-verified olmalıdır.</p></div>
-
-<h3>2. kernelcache: önceden linklenmiş tek image</h3>
-<p>Masaüstü Linux'ta çekirdek ve modüller (<code>vmlinuz</code> + <code>.ko</code>) ayrı yüklenir. Apple ise XNU'yu ve gerekli kext'leri (kernel extension) tek bir <strong>kernelcache</strong> içinde önceden birbirine linkler. Bu hem hız (açılışta linkleme yok) hem güvenlik (tek image tek imza ile doğrulanır) sağlar.</p>
+<h3>1. iBoot çekirdeği devralır: kernelcache (Apple Silicon) vs boot.efi (Intel)</h3>
+<p>Güven zincirinin son yazılım halkası olan iBoot (Apple Silicon) kernelcache'i doğrular, belleğe yerleştirir, boot-args ve device tree'yi hazırlar ve çekirdeğin giriş noktasına atlar. Buradan sonrası XNU'nun kendi işidir. İki platform bu devri biraz farklı yapar:</p>
 <div class="deflist">
-<div><dt>kernelcache</dt><dd>XNU + statik linklenmiş kext'ler, tek imzalı image. iBoot bunu bir bütün olarak doğrular.</dd></div>
-<div><dt>boot-args</dt><dd>Çekirdeğe geçen parametreler (nvram'de tutulur). Üretim cihazlarında SIP ve secure boot bunları kısıtlar; <code>kcsuffix</code>, <code>-v</code> (verbose) gibi bayraklar yalnızca güvenlik düşürüldüğünde etkilidir.</dd></div>
+<div><dt>Apple Silicon — iBoot</dt><dd>Apple'ın kendi ikinci aşama önyükleyicisi. Kernelcache'i bir <strong>Image4</strong> (img4) kabında, cihaza kişiselleştirilmiş (personalized) imzayla doğrular; başarısızlık recoveryOS'a düşürür. Boot ROM → LLB → iBoot zincirinin ayrıntısı: [[macos-secureboot]].</dd></div>
+<div><dt>Intel Mac — boot.efi</dt><dd>UEFI firmware, sistem biriminden <code>boot.efi</code>'yi çalıştırır; o da prelinked kernel'i yükler. T2 yongalı Intel Mac'lerde secure boot'u T2 yürütür, ama zincir Apple Silicon kadar sıkı donanıma kilitli değildir.</dd></div>
 </div>
+<p>Her iki durumda da çekirdek belleğe hazır gelir ve mimariye özel giriş noktasından (ARM64'te <code>_start</code>) başlar — ama henüz tek bir "süreç" ya da "dosya" kavramı yoktur; onları XNU kendi başlatmasında kuracaktır.</p>
 
-<h3>3. XNU boot sequence: _start'tan launchd'ye</h3>
-<p>Çekirdek devralınca, mimariye özel giriş noktasından başlayıp ortak başlatmaya iner ve ilk kullanıcı görevini doğurur. Linux'un <code>start_kernel → init</code> yoluyla kavramsal olarak aynıdır; isimler farklıdır.</p>
+<h3>2. Kernelcache / Kernel Collection: önceden linklenmiş tek image</h3>
+<p>Masaüstü Linux'ta çekirdek ve modüller (<code>vmlinuz</code> + ayrı <code>.ko</code> dosyaları) ayrı yüklenir. Apple ise XNU çekirdeğini ve kext'leri (kernel extension) tek bir imzalı image içinde <strong>önceden birbirine linkler</strong>. Bu hem hız (açılışta çalışma anı linkleme yok) hem güvenlik (tek image, tek imza, tek doğrulama) kazandırır — ama aynı zamanda kext topluluğunu <em>değişmez</em> (immutable) bir bütün yapar.</p>
+<p>Modern macOS (Big Sur ve sonrası) bu tek image'i birden çok <strong>Kernel Collection</strong>'a (KC, Mach-O fileset) böldü:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">doğrulanıp açılışta yüklenir</span><span class="nm">Boot KC (BootKC)</span></div>
+  <div class="bitcell wide"><span class="r">talep üzerine sayfalanır</span><span class="nm">Pageable KC</span></div>
+  <div class="bitcell sec wide"><span class="r">3. taraf kext'ler · boot policy'ye mühürlü</span><span class="nm">Auxiliary KC (AuxKC)</span></div>
+  <span class="legend">BootKC = XNU + Apple'ın çekirdek kext'leri (açılışta şart olanlar). Pageable KC = Apple'ın gecikmeli yüklenebilen kext'leri. AuxKC = kullanıcının onayladığı 3. taraf kext'ler; sistemde üretilir ve açılış politikasına (LocalPolicy) ölçülerek bağlanır.</span>
+</div>
+<div class="manpage src-apple"><div class="ref">apple security · kernel extensions in macOS</div><p class="orig">The Auxiliary Kernel Collection (AuxKC) is generated on the user's system, so it can't be part of the signed operating system itself.</p><p>Üçüncü taraf kext'ler imzalı işletim sistemi image'ine konamaz (sistem birimi mühürlüdür), bu yüzden ayrı bir koleksiyonda (AuxKC) <em>cihazda</em> üretilir. AuxKC'nin ölçüsü (hash) Apple Silicon'da açılış politikasına işlenir — yani 3. taraf bir kext yüklemek, açılış güvenlik seviyesini düşürmeyi ve cihazın "measured boot" durumunu değiştirmeyi gerektirir.</p></div>
+
+<h3>3. boot-args ve NVRAM: çekirdeğe kapıdan girmek — SIP ne kadar izin verir</h3>
+<p>Çekirdek davranışını açılıştan ayarlamanın yolu <strong>boot-args</strong>'tır: kalıcı belleğe (NVRAM) yazılan ve iBoot'un çekirdeğe geçirdiği bir parametre dizesi. Çalışan sistemde <code>sysctl kern.bootargs</code> ya da <code>nvram boot-args</code> ile okunur. Tipik bayraklar: <code>-v</code> (verbose açılış), <code>debug=...</code> (çekirdek debugger davranışı), <code>kcsuffix=...</code> (hangi kernelcache varyantının yükleneceği, ör. development çekirdek).</p>
+<p>Ama üretim bir cihazda bu kapı kilitlidir. <strong>SIP</strong> (System Integrity Protection) ve secure boot, güvenlikle ilgili boot-args'ları görmezden gelir ya da NVRAM'e yazılmasını engeller. Mekanik şöyle: SIP durumu NVRAM'deki <code>csr-active-config</code> değişkeninde bir bit maskesi olarak tutulur; çekirdek bir yeteneği (ör. kernel debugger, kısıtsız NVRAM yazımı, imzasız kext) kullanmadan önce bu maskeyi <code>csr_check()</code> ile sorar. <code>boot-args</code> değişkenini NVRAM'e yazabilmek için bile SIP'in ilgili bitinin (kısıtsız NVRAM) açık olması gerekir — yani önce recoveryOS'tan <code>csrutil disable</code> ile SIP düşürülmeden tehlikeli bir boot-arg kalıcı olmaz. Bunun tam anatomisi: [[macos-sip]].</p>
+<div class="manpage src-apple"><div class="ref">apple security · boot process (reduced security)</div><p class="orig">Permissive security isn't a supported state for normal operation.</p><p>Apple Silicon'da güvenlik seviyesi cihaz bazındadır (Full / Reduced / Permissive) ve recoveryOS'tan <code>bputil</code> ile yönetilir. Kernel debugging, imzasız 3. taraf kext ya da tehlikeli boot-args gibi şeyler yalnızca <em>Reduced Security</em> (veya daha düşük) durumunda etkinleşir — ve bu seçim, cihazın açılış politikasına ölçülerek yazılır, gizlice yapılamaz.</p></div>
+
+<h3>4. XNU boot sequence: _start → kernel_bootstrap() → bsd_init() → launchd</h3>
+<p>Çekirdek devralınca, mimariye özel giriş noktasından başlayıp ortak Mach başlatmasına iner, sonra BSD kişiliğini ekler ve ilk kullanıcı görevini doğurur. Linux'un <code>start_kernel → init</code> yoluyla kavramsal olarak aynıdır; isimler ve katman ayrımı farklıdır. XNU'nun melez (Mach + BSD) yapısı için: [[macos-xnu]].</p>
 <div class="deflist">
-<div><dt>_start / vstart</dt><dd>Mimariye özel giriş (osfmk/arm64). Sayfalama (paging) ve ilk stack'i kurar.</dd></div>
-<div><dt>kernel_bootstrap()</dt><dd>osfmk/kern/startup.c — pmap, Mach VM, IPC (Mach port) ve scheduler başlatılır. Mach katmanı burada ayağa kalkar.</dd></div>
-<div><dt>bsd_init()</dt><dd>bsd/kern/bsd_init.c — POSIX katmanı: proc 0 (kernel_task), VFS, kök dosya sistemi mount, network stack.</dd></div>
-<div><dt>bsdinit_task()</dt><dd>İlk kullanıcı process'i (PID 1) olarak <strong>launchd</strong> exec edilir — Mach dünyasının "init"i.</dd></div>
+<div><dt>_start → arm_init() / i386_init()</dt><dd>Mimariye özel giriş. ARM64'te <code>_start</code> (osfmk/arm64/start.s) erken yığını ve sayfalamayı (MMU) kurup <code>arm_init()</code>'e (osfmk/arm64/arm_init.c) geçer; Intel'de karşılığı <code>i386_init()</code>'tir (osfmk/i386/i386_init.c). Sonunda ortak <code>kernel_bootstrap()</code> çağrılır.</dd></div>
+<div><dt>kernel_bootstrap()</dt><dd>osfmk/kern/startup.c — Mach tarafı ayağa kalkar: konsol, kilitler, scheduler, sanal bellek (vm/pmap), zone allocator (zalloc) ve IPC (Mach port) başlatılır. Devamı ayrı bir çekirdek thread'i olan <code>kernel_bootstrap_thread()</code>'de sürer. Bu noktada task/thread ve port vardır — ama "süreç" ve "dosya" yoktur.</dd></div>
+<div><dt>bsd_init()</dt><dd>bsd/kern/bsd_init.c — POSIX katmanı: <code>proc 0</code> (kernel_task'ın BSD yüzü) kurulur, VFS başlatılır, <strong>kök dosya sistemi mount edilir</strong> (Apple Silicon'da bütünlüğü doğrulanmış signed system volume), ve network stack kalkar. Mach task'larına artık PID ve Unix kimliği giydirilir.</dd></div>
+<div><dt>bsdinit_task() → load_init_program()</dt><dd>bsd_init'in sonunda ilk kullanıcı process'i doğurulur: <code>bsdinit_task()</code>, <code>load_init_program()</code> (bsd/kern/kern_exec.c) aracılığıyla <code>/sbin/launchd</code>'ı <strong>PID 1</strong> olarak exec eder. Çekirdek açılışı burada biter; launchd tüm servislerin atası olarak kullanıcı alanını kurar — rota: [[macos-launchd]].</dd></div>
 </div>
+<div class="manpage src-code"><div class="ref">osfmk/kern/startup.c — kernel_bootstrap()</div><p>Mach başlatmasının omurgası burada: VM, IPC, scheduler ve zone allocator sırayla kurulur, sonra kalan bring-up ayrı bir thread'e (<code>kernel_bootstrap_thread</code>) devredilir. Sıra tesadüf değildir — BSD, Mach'ın task/VM/IPC soyutlamalarına dayandığı için <code>kernel_bootstrap()</code> her zaman <code>bsd_init()</code>'ten önce tamamlanır.</p></div>
+<div class="manpage src-code"><div class="ref">bsd/kern/bsd_init.c — bsdinit_task()</div><p>BSD katmanı kurulduktan sonra ilk kullanıcı görevi oluşturulur ve <code>load_init_program()</code> ile <code>/sbin/launchd</code> exec edilir. Modern XNU'da init programının yolu sabittir (launchd); eski Unix'lerdeki birden çok aday (<code>/sbin/init</code>, <code>/etc/init</code>) denemesinin yerini tek, imzalı launchd almıştır.</p></div>
 
-<h3>4. Kernel panic: çekirdek çökerse ne olur</h3>
-<p>Bir user-space process çökerse yalnızca o process ölür. Ama çekirdeğin kendisi tutarsız bir duruma düşerse (geçersiz bellek erişimi, assertion, donanım hatası) devam etmek güvenli değildir: XNU <code>panic()</code> çağırır, sistemi durdurur ve bir <strong>panic log</strong> üretir.</p>
+<h3>5. Kext yükleme ve büyük göç: sürücüler user-space'e</h3>
+<p>Açılışta BootKC'deki Apple kext'leri zaten çekirdeğin içindedir. Peki sonradan yüklenenler? Burada macOS 11 ile köklü bir değişim oldu. Eski <code>kextload</code>/<code>kextcache</code>/<code>kextstat</code> araçları yerini <strong>KernelManagement</strong> altsistemine ve tek bir araca, <code>kmutil</code>'e bıraktı. Yüklü kext'leri <code>kmutil showloaded</code> listeler; koleksiyonları <code>kmutil create</code> kurar. Çalışan daemon <code>kernelmanagerd</code>'dir.</p>
+<p>Daha derin değişim felsefidir: Apple sürücüleri <em>çekirdeğin dışına</em> taşıyor. Bir kext, çekirdekle aynı adres uzayında, tam yetkiyle çalışır — bir sürücü bug'ı doğrudan çekirdek çökmesi ya da ele geçirilmesi demektir. Buna karşı iki modern mekanizma:</p>
+<div class="deflist">
+<div><dt>System Extensions</dt><dd>Eskiden kext gerektiren işlevler (ağ filtresi, endpoint security, USB/seri sürücü) artık <strong>user-space</strong>'te, SystemExtensions çatısı altında çalışır. Çekirdek çökse bile bir sürücü hatası yalnızca o uzantıyı düşürür.</dd></div>
+<div><dt>DriverKit (dext)</dt><dd>User-space sürücüler yazmak için çatı. Bir DriverKit sürücüsü (dext) ayrı bir process'tir; donanıma IOKit üzerinden kısıtlı, denetlenen bir arayüzle erişir. Çekirdek içi IOKit sürücü modeli için: [[macos-iokit]].</dd></div>
+<div><dt>AuxKC + boot policy</dt><dd>Hâlâ gerçek bir çekirdek kext'i gerekiyorsa (DriverKit yetmiyorsa), kullanıcı onayı + <em>Reduced Security</em> gerekir; kext AuxKC'ye konur, AuxKC yeniden üretilir ve ölçüsü açılış politikasına (LocalPolicy) yazılır. Yani 3. taraf bir kext artık sessizce yüklenemez; cihazın ölçülen açılış durumunu değiştirir.</dd></div>
+</div>
+<p>Sonuç: çekirdeğin saldırı yüzeyi daralıyor. Eskiden "bir kext yükle" ile açılan kapı, bugün hem kullanıcı onayı hem güvenlik seviyesi düşürme hem de açılış politikasına iz bırakma bedeliyle geliyor.</p>
+
+<h3>6. Kernel panic: çekirdek çökerse ne olur, neyin tetiklediği</h3>
+<p>Bir user-space process çökerse yalnızca o process ölür; çekirdek SIGSEGV gönderir, sistem akışı sürer. Ama <em>çekirdeğin kendisi</em> tutarsız bir duruma düşerse devam etmek güvenli değildir — bellek bozulmuş, kilit durumu kuşkulu, veri yapısı güvenilmezdir. XNU bu noktada <code>panic()</code> (osfmk/kern/debug.c) çağırır: diğer tüm CPU'lar durdurulur (IPI ile), o anki register/stack durumu yakalanır, bir panic log üretilir ve cihaz yeniden başlatılır. Paniği tetikleyen tipik durumlar:</p>
 <ul>
-<li><strong>panic log</strong>: panic string, backtrace, register durumu ve panicked task — bir güvenlik araştırmacısının kök nedeni bulması için gereken bilgiler (bkz. Kernel debugging modülü).</li>
-<li><strong>Jetsam/watchdog ile karışmaz</strong>: panic kernel düzeyidir; user-space'teki lmkd/Jetsam veya watchdog reboot'tan farklıdır.</li>
-<li>Apple Silicon'da panic sonrası cihaz yeniden başlar; tekrarlayan panic'ler recoveryOS'a düşürür.</li>
+<li><strong>Kernel data abort / page fault:</strong> Geçersiz bir çekirdek sanal adresine erişim (null deref, serbest bırakılmış nesneye erişim/UAF, bozuk işaretçi). ARM64'te düşük seviye kesme işleyicisi (sleh) bunu panic'e çevirir. Panic string tipik olarak "Kernel data abort" ya da "Kernel instruction fetch abort" taşır.</li>
+<li><strong>Zorlanan assert / <code>panic()</code> çağrısı:</strong> Çekirdek kodu bir değişmezi (invariant) ihlal edildiğinde bilerek panic eder — "devam etmektense dur" felsefesi. <code>zone_require()</code> gibi sağlamlaştırmaların başarısızlığı da buraya düşer.</li>
+<li><strong>Watchdog / WDT:</strong> Sistem belirli bir süre yanıt vermezse (ör. bir deadlock ya da sonsuz döngü), donanım/yazılım watchdog'u devreye girer ve bir "watchdog timeout" paniği zorlar. Bu, "çökme değil ama kilitlenme" durumunu da yeniden başlatılabilir kılar.</li>
+<li><strong>Machine check / donanım:</strong> CPU'nun raporladığı düzeltilemez donanım hatası.</li>
 </ul>
+<p>Not: kernel panic, user-space'teki bellek baskısı tahliyesiyle (iOS/macOS'taki <strong>Jetsam</strong>, Linux'taki OOM killer / lmkd karşılığı) karıştırılmamalıdır — Jetsam process öldürür, sistem yaşar; panic çekirdek düzeyidir ve tüm sistemi durdurur.</p>
 
-<h3>5. Linux boot ile karşılaştırma</h3>
-<p>İki sistem de firmware → doğrulanmış yükleyici → çekirdek → PID 1 yolunu izler, ama güven modeli farklıdır: Linux'ta secure boot (UEFI) opsiyonel ve kullanıcı anahtarlarıyla esnetilebilirken, Apple Silicon'da güven zinciri donanıma kilitlidir ve üretim cihazında kapatılamaz. Linux'ta kernel + initramfs ayrı; Apple'da kernelcache tek imzalı bütündür. PID 1 Linux'ta systemd, XNU'da launchd'dir.</p>`
+<h3>7. Panic log: çökmenin fotoğrafı nerede, içinde ne var</h3>
+<p>panic() anında log diske yazılamaz (dosya sistemi güvenilmez olabilir); bunun yerine ayrılmış bir panic bölgesine/NVRAM'e kaydedilir. Cihaz yeniden açılınca işletim sistemi bu kaydı alıp kalıcı hâle getirir: <code>/Library/Logs/DiagnosticReports/</code> altına. Eski macOS'ta uzantı <code>.panic</code> (düz metin), yeni sürümlerde <code>.ips</code> (JSON) biçimindedir. Bir panic log'un temel bölümleri:</p>
+<div class="bitstrip">
+  <div class="bitcell sec wide"><span class="r">ilk satır — neden</span><span class="nm">panic string</span></div>
+  <div class="bitcell wide"><span class="r">çağrı yığını</span><span class="nm">backtrace</span></div>
+  <div class="bitcell k wide"><span class="r">şüpheli kext aralıkları</span><span class="nm">Kernel Extensions in backtrace</span></div>
+  <div class="bitcell"><span class="r">bağlam</span><span class="nm">register state</span></div>
+  <div class="bitcell"><span class="r">kurban</span><span class="nm">panicked task</span></div>
+  <span class="legend">panic string çökmenin türünü söyler (ör. "Kernel data abort"); backtrace o ana götüren çağrı zinciridir; "Kernel Extensions in backtrace" bölümü, yığında adresi görünen 3. taraf kext'leri listeler — bir sürücünün suçlu olup olmadığını buradan anlarsın.</span>
+</div>
+<p>Pratikte triyajın (triage) ilk sorusu şudur: backtrace'te yalnızca Apple kodu mu var, yoksa "Kernel Extensions in backtrace" bir 3. taraf kext'i mi işaret ediyor? İkincisi çoğu zaman suçluyu tek adımda bulur. Ham adresleri fonksiyon adlarına çevirme (symbolication), KDP ile canlı hata ayıklama ve tekrarlanabilir triyaj akışı ayrı bir modülün konusudur: [[macos-kdebug]].</p>
+
+<h3>8. KDP: açılış üstünde canlı çekirdek hata ayıklama</h3>
+<p>Panic log bir "fotoğraf"tır — çökme anının sonrası. Canlı film istiyorsan XNU'nun yerleşik uzaktan hata ayıklama protokolü <strong>KDP</strong> (Kernel Debugging Protocol) devreye girer: çekirdek, ikinci bir makinedeki <code>lldb</code>'nin (<code>kdp-remote</code>) ağ/seri üzerinden bağlanıp register okumasına, bellek incelemesine ve panic anında duraklamasına izin verir. Ama bu bir yetenektir ve bedava değildir: KDP yalnızca güvenlik düşürülmüş (Reduced Security) ve uygun <code>debug=</code> boot-args'lı bir cihazda, çoğu zaman development çekirdekle (<code>kcsuffix=development</code>) etkinleşir — tam da §3'teki SIP/boot-policy kapısının arkasında. Üretim cihazında KDP kapalıdır; bu yüzden saha hatalarında elde kalan tek şey panic log'tur. KDP akışının ayrıntısı ve lldb çekirdek makroları: [[macos-kdebug]].</p>
+
+<h3>9. Linux boot ile karşılaştırma</h3>
+<p>İki sistem de aynı iskeleti izler: firmware → doğrulanmış yükleyici → çekirdek → PID 1. Farklar güven modelinde ve paketlemede:</p>
+<div class="deflist">
+<div><dt>Güven zinciri</dt><dd>Linux'ta Secure Boot (UEFI) çoğu sistemde opsiyoneldir ve kullanıcı kendi anahtarlarını kaydedebilir. Apple Silicon'da zincir ROM'dan köklenir, donanıma kilitlidir ve üretim cihazında kapatılamaz — yalnızca recoveryOS'tan ölçülerek seviyesi düşürülebilir.</dd></div>
+<div><dt>Çekirdek paketi</dt><dd>Linux: <code>vmlinuz</code> + <code>initramfs</code> + ayrı <code>.ko</code> modülleri. Apple: tek imzalı kernelcache / BootKC; 3. taraf kext'ler ancak cihazda üretilen, ölçülen AuxKC'de.</dd></div>
+<div><dt>PID 1</dt><dd>Linux: genelde <code>systemd</code> (ya da eski <code>init</code>). XNU: <code>launchd</code>. İkisi de servis yöneticisi ve tüm süreçlerin atası — rota: [[macos-launchd]], Linux açılış zinciri: [[linux-boot]].</dd></div>
+<div><dt>Sürücü modeli</dt><dd>Linux: çekirdek-içi C modülleri (<code>insmod</code>). Apple: çekirdek-içi kext'ten user-space DriverKit/System Extensions'a doğru bilinçli bir göç — saldırı yüzeyini küçültmek için.</dd></div>
+</div>`
   },
   underHood: {
-    html: '<p class="prose">XNU\'nun açılış kodu kaynak ağacında izlenebilir: giriş noktası mimariye göre (<code>osfmk/arm64</code> veya <code>osfmk/i386</code>) başlar, ortak başlatmaya iner ve ilk kullanıcı görevine kadar gider. Panic uygulaması da <code>osfmk/kern/debug.c</code>\'dedir.</p>' +
+    html: '<p class="prose">XNU\'nun açılış kodu açık kaynakta (<code>apple-oss-distributions/xnu</code>) dosya düzeyinde izlenebilir: giriş noktası mimariye göre (<code>osfmk/arm64</code> veya <code>osfmk/i386</code>) başlar, ortak Mach başlatmasına iner, BSD kişiliğini ekler ve ilk kullanıcı görevine kadar gider. Panic uygulaması da <code>osfmk/kern/debug.c</code>\'dedir. Aşağıdaki zincir, iBoot çekirdeğe atladıktan <em>sonra</em>ki yolu izler.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">iBoot</span><span class="where">kapalı kaynak</span><p>kernelcache\'i doğrular ve belleğe yükler, çekirdeğe atlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">iBoot</span><span class="where">kapalı kaynak</span><p>Kernelcache\'i (Image4 kabında) doğrular, belleğe yükler, device tree ve boot-args\'ı hazırlar, çekirdeğin giriş noktasına atlar. Güven zincirinin bu halkaya kadarı: [[macos-secureboot]].</p></div></li>' +
       '<li class="boundary"><div>önyükleyici sınırı · iBoot → XNU</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">_start / vstart</span><span class="where">osfmk/arm64</span><p>Mimariye özel giriş; sayfalama ve yığını kurar, ortak başlatmaya geçer.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">kernel_bootstrap()</a><span class="where">osfmk/kern/startup.c</span><p>pmap, VM, IPC (Mach port) ve zamanlayıcıyı başlatır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bsd_init()</span><span class="where">bsd/kern/bsd_init.c</span><p>POSIX katmanı: proc 0, VFS, kök dosya sistemi, ağ.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bsdinit_task()</span><span class="where">bsd/kern</span><p>/sbin/launchd\'ı PID 1 olarak çalıştırır; kullanıcı alanı başlar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">_start → arm_init()</span><span class="where">osfmk/arm64/start.s · arm_init.c</span><p>Mimariye özel giriş: erken yığın ve MMU/sayfalama kurulur, CPU durumu hazırlanır. Intel karşılığı <code>i386_init()</code> (osfmk/i386). Sonunda ortak <code>kernel_bootstrap()</code> çağrılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/startup.c" target="_blank" rel="noopener">kernel_bootstrap()</a><span class="where">osfmk/kern/startup.c</span><p>Mach ayağa kalkar: konsol, kilitler, scheduler, VM/pmap, zone allocator (zalloc) ve IPC (Mach port). Kalan bring-up <code>kernel_bootstrap_thread()</code>\'e devredilir. task/thread ve port vardır; "süreç" ve "dosya" henüz yoktur.</p></div></li>' +
+      '<li class="boundary"><div>Mach kuruldu → BSD katmanı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/bsd_init.c" target="_blank" rel="noopener">bsd_init()</a><span class="where">bsd/kern/bsd_init.c</span><p>POSIX katmanı: proc 0 (kernel_task), VFS, <strong>kök dosya sistemi mount</strong> (doğrulanmış sistem birimi), network stack. Mach task\'larına PID ve Unix kimliği giydirilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bsdinit_task() → load_init_program()</span><span class="where">bsd/kern/bsd_init.c · kern_exec.c</span><p><code>/sbin/launchd</code>\'ı PID 1 olarak exec eder; çekirdek açılışı biter, kullanıcı alanı başlar — rota: [[macos-launchd]].</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Linux ile karşılaştırma: Linux\'ta firmware (UEFI) → GRUB → vmlinuz → <code>init</code>/systemd zinciri vardır ve imza doğrulama (Secure Boot) çoğu sistemde kapatılabilir. Apple Silicon\'da zincir ROM\'dan köklenir ve doğrulama donanımla zorunlu kılınır; bu, hem güvenlik mimarisinin hem de jailbreak araştırmasının merkezindeki farktır.</p>'
+      '<p class="prose" style="margin-top:14px">Sıra tesadüf değildir: BSD, Mach\'ın task/VM/IPC soyutlamalarına dayandığından <code>kernel_bootstrap()</code> her zaman <code>bsd_init()</code>\'ten önce tamamlanır. Bu yolun herhangi bir noktasında düzeltilemez bir tutarsızlık olursa akış <code>panic()</code>\'e (osfmk/kern/debug.c) dallanır: CPU\'lar durdurulur, panic log yazılır, cihaz yeniden başlar. Panic\'i çözmek ve KDP ile canlı hata ayıklama: [[macos-kdebug]]. Linux tarafındaki eşleniği (firmware → GRUB → vmlinuz → systemd): [[linux-boot]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Çekirdek sürümünü sor (macOS)', p: 'Çalışan XNU\'nun sürümünü ve derleme bilgisini sysctl ile öğren.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'sysctl kern.osrelease kern.version', pre: '<span class="c">$</span> sysctl kern.osrelease kern.version\nkern.osrelease: 24.0.0\nkern.version: Darwin Kernel Version 24.0.0: ... xnu-11215.1.10~2/RELEASE_ARM64_T6000' }] },
-      { h3: '2. Boot argümanlarına bak (macOS)', p: 'nvram, çekirdeğe geçirilen boot-args\'ı tutar. Araştırma/hata ayıklama için buradan ayarlanır (SIP ve imza kısıtlarıyla).',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'nvram boot-args', pre: '<span class="c">$</span> nvram boot-args\nboot-args\t(boş veya örn. -v  →  ayrıntılı/verbose açılış)' }] },
-      { h3: '3. Bir panic log\'u incele (macOS)', p: 'Önceki panic\'ler loglanır. Başlık satırı, hangi alt sistemin ve CPU\'nun çöktüğünü söyler — kök neden analizinin başlangıcı.',
-        shells: [{ label: 'konum (macOS · temsilî)', copy: 'ls /Library/Logs/DiagnosticReports/*.panic', pre: '<span class="c">$</span> cat *.panic | head -3\npanic(cpu 2 caller 0xfff...): <span class="hi">Kernel data abort</span> ...\nDebugger message: panic\nmacOS version: ...' }] }
+      { h3: '1. Çekirdek sürümünü ve boot-args\'ı sor (yalnızca macOS)', p: 'Çalışan XNU\'nun sürüm dizesi derleme hedefini (ör. RELEASE_ARM64_T6000) ele verir; kern.bootargs ise çekirdeğe geçirilen boot argümanlarını gösterir (çoğu üretim cihazında boştur).',
+        shells: [{ label: 'terminal · macOS (temsilî; makineye göre değişir)', copy: 'sysctl kern.version kern.bootargs', pre: '<span class="c">$</span> sysctl kern.version kern.bootargs\nkern.version: Darwin Kernel Version 24.0.0: ... root:xnu-11215.1.10~2/RELEASE_ARM64_T6000\nkern.bootargs: <span class="c"># genelde boş; ör. "-v" → verbose açılış, "debug=0x100" → debugger davranışı</span>' }] },
+      { h3: '2. NVRAM\'deki boot-args\'ı oku (yalnızca macOS)', p: 'boot-args kalıcı belleğe (NVRAM) yazılır. Tehlikeli bayraklar yalnızca SIP düşürülmüşse kalıcı olur; üretimde değişken çoğu zaman hiç tanımlı değildir.',
+        shells: [{ label: 'terminal · macOS (temsilî)', copy: 'nvram boot-args', pre: '<span class="c">$</span> nvram boot-args\n<span class="c"># tanımlı değilse:</span>\nnvram: Error getting variable - \'boot-args\': (iokit/common) data was not found\n<span class="c"># ya da ayarlıysa:  boot-args\t-v</span>' }] },
+      { h3: '3. SIP durumunu gör (yalnızca macOS)', p: 'csrutil, boot-args ve kext kapılarını yöneten SIP maskesini özetler. "enabled" = üretim; tehlikeli boot-args ve imzasız kext bu durumda engellenir.',
+        shells: [{ label: 'terminal · macOS (temsilî)', copy: 'csrutil status', pre: '<span class="c">$</span> csrutil status\nSystem Integrity Protection status: enabled.\n<span class="c"># "disabled" ya da "Custom Configuration" → bazı kapılar açık (araştırma makinesi)</span>' }] },
+      { h3: '4. Yüklü kext\'leri listele (yalnızca macOS)', p: 'macOS 11+ ile kextstat yerine kmutil gelir. Çıktı, hangi kext\'lerin çekirdeğe yüklü olduğunu ve hangilerinin Apple dışı (3. taraf) olduğunu gösterir.',
+        shells: [{ label: 'terminal · macOS (temsilî)', copy: 'kmutil showloaded', pre: '<span class="c">$</span> kmutil showloaded\nNo variant specified, falling back to release\n Index Refs Address  Size   Name (Version) UUID\n     1    0  0xfff... 0x...  com.apple.kpi.mach (24.0.0) ...\n    ...                     com.apple.iokit.IOPCIFamily ...\n<span class="c"># 3. taraf kext\'ler com.apple dışı bir bundle ID ile görünür</span>' }] },
+      { h3: '5. Bir panic log\'u bul ve ilk satırını oku (yalnızca macOS)', p: 'Önceki panic\'ler /Library/Logs/DiagnosticReports/ altında saklanır (yeni macOS\'ta .ips JSON, eskiden .panic). İlk satır (panic string) çökmenin türünü söyler; derin triyaj [[macos-kdebug]]\'de.',
+        shells: [{ label: 'terminal · macOS (temsilî; panic yoksa boş döner)', copy: 'ls -1 /Library/Logs/DiagnosticReports/*.{panic,ips} 2>/dev/null; cat /Library/Logs/DiagnosticReports/*.panic 2>/dev/null | head -3', pre: '<span class="c">$</span> ls -1 /Library/Logs/DiagnosticReports/*.panic\n/Library/Logs/DiagnosticReports/Kernel-2025-...-001.panic\n<span class="c">$</span> head -3 Kernel-2025-...-001.panic\npanic(cpu 2 caller 0xfff...): <span class="hi">Kernel data abort</span>\nDebugger message: panic\nmacOS version: 15.x ...\n<span class="c"># ileride: "Kernel Extensions in backtrace" bölümü 3. taraf sürücüyü ele verir</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Apple Silicon\'da güven zincirinin (chain of trust) kırılamayan kök halkası nedir?', opts: ['iBoot', 'Boot ROM', 'launchd'], answer: 'Boot ROM',
-        ok: 'Doğru. Boot ROM fabrikada maskelenir, güncellenemez; zincirin kökü (root of trust) odur. iBoot ve çekirdek ondan sonra doğrulanır.', no: 'İpucu: hangisi değiştirilemez/güncellenemez? Kök orada.' },
-      { q: 'XNU açılışında ilk kullanıcı süreci (PID 1) hangisidir?', opts: ['systemd', 'launchd', 'init'], answer: 'launchd',
-        ok: 'Doğru. bsdinit_task() /sbin/launchd\'ı PID 1 olarak başlatır; tüm servislerin atasıdır. systemd ve init Linux/Unix karşılıklarıdır.', no: 'İpucu: Apple\'ın servis yöneticisi. systemd değil.' },
-      { q: 'Çekirdek düzeltilemez bir tutarsızlık görünce ne yapar?', opts: ['Hatayı yok sayar', 'panic() çağırır: durur, log yazar, yeniden başlar', 'Süreci öldürüp devam eder'], answer: 'panic() çağırır: durur, log yazar, yeniden başlar',
-        ok: 'Doğru. Kullanıcı alanında bir süreç çökebilir ama çekirdekte güven kalmadığında tek güvenli yol durup yeniden başlamaktır; panic log kök neden için kalır.', no: 'İpucu: çekirdek kendine güvenemezse çalışmaya devam edemez.' }
+      { q: 'Apple Silicon\'da iBoot açılışta çekirdeği hangi biçimde doğrulayıp yükler?', opts: ['Ayrı vmlinuz + modül dosyaları', 'Tek imzalı kernelcache (Boot KC)', 'Her kext\'i tek tek imzalayarak'], answer: 'Tek imzalı kernelcache (Boot KC)',
+        ok: 'Doğru. XNU ve açılışta gereken Apple kext\'leri önceden linklenmiş tek bir imzalı image (BootKC) olarak gelir; iBoot bunu bir bütün olarak doğrular. 3. taraf kext\'ler ayrı AuxKC\'ye konur.', no: 'İpucu: Apple çekirdek + kext\'leri açılışta tek bir pakette birleştirir. Linux\'taki vmlinuz+.ko ayrımı değil.' },
+      { q: 'XNU açılışında ilk kullanıcı süreci (PID 1) hangisidir ve onu ne başlatır?', opts: ['systemd — kernel_bootstrap()', 'launchd — bsdinit_task() / load_init_program()', 'init — iBoot'], answer: 'launchd — bsdinit_task() / load_init_program()',
+        ok: 'Doğru. bsd_init sonunda bsdinit_task(), load_init_program() ile /sbin/launchd\'ı PID 1 olarak exec eder. systemd ve init Linux/Unix karşılıklarıdır.', no: 'İpucu: Apple\'ın servis yöneticisi launchd\'dır; onu BSD katmanının sonu doğurur.' },
+      { q: 'Üretim bir Mac\'te tehlikeli bir boot-arg (ör. kernel debugger) neden kalıcı olmaz?', opts: ['NVRAM dolu olduğu için', 'SIP / csr maskesi ilgili yeteneği engellediği için', 'boot-args yalnızca Intel\'de çalıştığı için'], answer: 'SIP / csr maskesi ilgili yeteneği engellediği için',
+        ok: 'Doğru. SIP durumu NVRAM\'deki csr-active-config maskesinde tutulur; çekirdek bir yeteneği csr_check() ile sorar. Tehlikeli boot-args ancak recoveryOS\'tan güvenlik düşürülünce (SIP disabled / Reduced Security) etkinleşir.', no: 'İpucu: boot-args kapısını hangi koruma bekliyor? csrutil ile yönetilen o.' },
+      { q: 'Kernel panic\'i user-space\'teki Jetsam/OOM tahliyesinden ayıran nedir?', opts: ['İkisi de aynı şeydir', 'Panic çekirdek düzeyidir ve tüm sistemi durdurur; Jetsam yalnızca process öldürür', 'Panic yalnızca Intel Mac\'lerde olur'], answer: 'Panic çekirdek düzeyidir ve tüm sistemi durdurur; Jetsam yalnızca process öldürür',
+        ok: 'Doğru. Jetsam (iOS/macOS\'ta bellek baskısı tahliyesi, Linux OOM killer karşılığı) bir process\'i öldürür, sistem yaşar. Panic ise çekirdek kendine güvenemediğinde CPU\'ları durdurur, panic log yazar ve cihazı yeniden başlatır.', no: 'İpucu: biri bir process\'i öldürür ve devam eder; diğeri tüm çekirdeği durdurur.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 10', title: 'Çekirdek mimarisi', desc: 'User/kernel geçişi, sistem çağrısı türleri ve Mach trap\'lerin x86-64 ile ARM64\'teki işleyişi.' },
   sources: [
-    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — OS Internals Cilt II', note: 'Bölüm 8–9, çekirdek açılışı' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk/kern/startup.c, bsd_init.c' },
-    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'secure boot / güven zinciri' }
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/startup.c', text: 'osfmk/kern/startup.c', note: 'kernel_bootstrap() (birincil)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/bsd_init.c', text: 'bsd/kern/bsd_init.c', note: 'bsd_init() / bsdinit_task() → launchd' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/debug.c', text: 'osfmk/kern/debug.c', note: 'panic() uygulaması' },
+    { href: 'https://support.apple.com/guide/security/boot-process-secb167583f6/web', text: 'Apple Platform Security — Boot process', note: 'iBoot / güven zinciri' },
+    { href: 'https://support.apple.com/guide/security/kernel-extensions-sec8e454101b/web', text: 'Apple Platform Security — Kernel extensions', note: 'AuxKC / kext politikası' },
+    { href: 'https://developer.apple.com/documentation/driverkit', text: 'Apple — DriverKit', note: 'user-space sürücüler' },
+    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — *OS Internals Cilt II', note: 'çekirdek açılışı (paraphrase)' }
   ],
   pageTitle: 'Çekirdek Açılışı ve Panic'
 };

@@ -25,8 +25,30 @@
 .verdict2 { margin-top: 12px; border-radius: var(--r); padding: 10px 12px; font-family: var(--f-mono); font-size: 13px; font-weight: 700; display: flex; gap: 8px; align-items: center; }
 .verdict2.ok { background: var(--ok-soft); color: var(--ok); border: 1px solid var(--ok); }
 .verdict2.deny { background: var(--bad-soft); color: var(--bad); border: 1px solid var(--bad); }
+/* derinlemesine: imzalı-kod yapısı şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .v { font-family: var(--f-mono); font-size: 10.5px; color: var(--muted); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* derinlemesine: "uyar ↔ sert zorla" spektrumu (sep .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--bad); background: var(--bad-soft); }
+.duo .col.hard { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--bad); } .duo .col.hard h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var VSTEPS = [
@@ -43,7 +65,7 @@ var MODULE = {
   eyebrow: 'Ofansif izlek · Modül 6 · Savunma',
   titleHTML: 'Kod imzalama saldırgan gözüyle: <code>code signing</code>',
   lede: 'Bir sistem, yalnızca güvenilen ve değiştirilmemiş kodun çalışmasını nasıl garanti eder? Kod imzalama (code signing) ile. Bu modülde imzanın nasıl doğrulandığını adım adım izleyecek, sonra bir imza baypasının (bypass) tam olarak neyi başarması gerektiğini ve neden bu kadar zor olduğunu göreceksin.',
-  meta: ['~18 dk', 'ön koşul: Mach-O / imza temeli', 'bağlam: macOS/iOS + Android'],
+  meta: ['~30 dk', 'ön koşul: Mach-O / imza temeli', 'bağlam: macOS/iOS + Android + Windows', 'derinlik: Apple/AOSP belgeleri + kamuya açık araştırma (kavramsal)'],
   ethic: '<b>İlke.</b> Bu modül mekanizmayı ve kamuya açık kavramları öğretir; çalışır ya da silahlandırılmış exploit/baypas kodu içermez. Komutlar yalnızca imzayı <b>incelemek</b> içindir. Tüm deneyler <b>kendi makinende</b> yapılır. Saldırıyı anlamak, savunmayı anlamanın ön koşuludur.',
   intuition: {
     paras: [
@@ -112,78 +134,157 @@ var MODULE = {
     }
   },
   underHood: {
-    heading: 'Kaputun altında: imzanın parçaları',
-    html: '<p class="prose">Kod imzası tek bir şey değil, bir arada çalışan birkaç bileşendir. Saldırgan açısından her birinin ayrı bir önemi vardır:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Bileşen</th><th>Görevi</th><th>Saldırgan için önemi</th></tr></thead><tbody>' +
-      '<tr><td><b>Code directory</b></td><td>Her sayfanın hash\'ini tutar</td><td>Değiştirilen her sayfayı ele verir; aşmak için hash\'i de tutarlı kılmak gerekir</td></tr>' +
-      '<tr><td><b>CMS imza + sertifikalar</b></td><td>Kimin imzaladığını kanıtlar</td><td>Kendi sertifikan güvenilen köke bağlı değilse baştan reddedilir</td></tr>' +
-      '<tr><td><b>Entitlements</b></td><td>Sürecin yetkilerini belirler</td><td>İmzanın parçası; yetki eklemek imzayı bozar (ör. JIT için <code>dynamic-codesigning</code>)</td></tr>' +
-      '<tr><td><b>AMFI (çekirdek)</b></td><td>Doğrulamayı zorlar (macOS/iOS)</td><td>Kontrolü kullanıcı alanı değil çekirdek yapar; aşmak çekirdek erişimi gerektirir</td></tr>' +
-      '<tr><td><b>Trust cache</b></td><td>Platform ikililerinin önceden onaylı hash listesi</td><td>Sistem ikililerini değiştirmeyi ayrıca zorlaştırır</td></tr>' +
+    heading: 'Kaputun altında: "ikiliyi yükle → imzayı doğrula → kurcalamayı yakala"',
+    html: '<p class="prose">İmza doğrulamasının kavramsal zinciri platformdan bağımsız olarak aynı şekli taşır: kod yüklenir, hash\'i yeniden hesaplanır, imza ve sertifika zinciri denetlenir, bir karar verilir — ve asıl güç, bu kararın <strong>çalışma boyunca sayfa sayfa tekrarlanmasında</strong>, yani kurcalamayı <em>kullanım anında</em> yakalayan son halkada saklıdır. Aşağıda bu zincir kavramsal olarak izleniyor; somut (dosya düzeyinde) karşılığı [[macos-codesign]] ve [[macos-amfi]] modüllerinde.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ikiliyi yükle</span><span class="where">exec / mmap / install</span><p>İşletim sistemi kodu belleğe eşlemeye hazırlanır. Gömülü imza bloğu (macOS: <code>LC_CODE_SIGNATURE</code> → SuperBlob; Android: APK Signing Block) bulunup ayrıştırılır. Henüz hiçbir sayfa çalıştırılabilir değil.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">özeti yeniden hesapla</span><span class="where">hash</span><p>Kodun hash\'i (macOS: cdhash, Android: whole-file digest) baytlardan <em>yeniden</em> üretilir. Bu, imzaya gömülü değer değil, <em>o anki içerikten</em> hesaplanan değerdir — ikisinin karşılaştırılacak olması bütünlüğün kalbidir.</p></div></li>' +
+      '<li class="boundary"><div>kriptografik doğrulama · güvenin kökü</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">imza + sertifika zinciri</span><span class="where">CMS / PKCS#7</span><p>Özetin üzerine atılmış imza, imzalayanın açık anahtarıyla doğrulanır; sertifika zinciri güvenilen bir köke (Apple Root CA; Android\'de imzalayan anahtarın sürekliliği) bağlanır. Zincir kökene bağlanamıyorsa imza en baştan geçersizdir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">yetki + politika geçidi</span><span class="where">entitlements / izinler</span><p>İmza geçerli olsa bile iş bitmez: imzaya mühürlü yetkiler (JIT, debugger, library validation istisnaları) ve platform politikası (trust cache, provisioning, notarization) denetlenir. Kısıtlı bir yetki yalnızca gerçekten yetkiliyse onurlandırılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">karar</span><span class="where">izin / ret</span><p>Her şey geçerliyse kod çalışır. İmza eksik/bozuksa, zincir bağlanmıyorsa veya yetki yetersizse sert-zorla modelinde süreç hiç başlamaz (iOS/AMFI); danışsal modelde kullanıcı uyarılır (Gatekeeper).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kurcalamayı yakalayan halka · page-in</span><span class="where">sayfa sayfa doğrulama</span><p><strong>Asıl can alıcı adım.</strong> En güçlü modelde doğrulama yükte bitmez: her kod sayfası belleğe ilk alındığında hash\'i yeniden hesaplanıp imzadakiyle karşılaştırılır. Bir saldırgan tek bir baytı değiştirirse o sayfanın hash\'i tutmaz ve süreç anında öldürülür — kod belleğe yüklendikten <em>sonra</em> bile değiştirilemez. TOCTOU sınıfını kapatan tasarım budur.</p></div></li>' +
+      '</ol>' +
+      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Halka</th><th>Neyi kanıtlar</th><th>Hangi zayıflık sınıfını kapatır</th></tr></thead><tbody>' +
+      '<tr><td><b>özet karşılaştırma</b></td><td>Bütünlük: kod değişmedi</td><td>Diskte/bellekte doğrudan değiştirme</td></tr>' +
+      '<tr><td><b>sertifika zinciri</b></td><td>Köken: kim imzaladı</td><td>Sahte kimlik (ama çalınan anahtara karşı iptal gerekir, §7)</td></tr>' +
+      '<tr><td><b>yetki + politika geçidi</b></td><td>Ne yapabilir / kabul edilir mi</td><td>Yetki kötüye kullanımı (§8), downgrade</td></tr>' +
+      '<tr><td><b>page-in doğrulama</b></td><td>Çalışırken de bütünlük</td><td>TOCTOU / runtime yamalama (§4)</td></tr>' +
       '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Özetle bir imza baypası şu üçünden en az birini gerektirir: güvenilen bir anahtarla imzalatmak (ör. çalınmış sertifika), doğrulama mantığında bir kusur bulmak, ya da doğrulamayı yapan çekirdeği zaten ele geçirmiş olmak. Bu yüzden kod imzalama tek başına değil; sandbox, AMFI ve donanım güven kökü (hardware root of trust) ile <em>katmanlı</em> çalışır.</p>'
+      '<p class="prose" style="margin-top:14px">Özetle bir imza baypası şu üçünden en az birini gerektirir: güvenilen bir anahtarla imzalatmak (ör. çalınmış sertifika), doğrulama mantığında bir kusur bulmak, ya da doğrulamayı yapan katmanı (çekirdek/AMFI) zaten ele geçirmiş olmak. Bu yüzden kod imzalama tek başına değil; sandbox, AMFI ([[macos-amfi]]) ve donanım güven kökü (hardware root of trust, [[macos-secureboot]]) ile <em>katmanlı</em> çalışır — saldırganı anlamanın savunmaya kattığı şey, her katmanı neden ve nereye koymak gerektiğini görmektir.</p>'
   },
   deepDive: {
-    heading: 'Derinlemesine: imza neyi garanti eder, neyi etmez',
-    html: '<p class="lead">Kod imzalama güçlüdür, ama her şeyi çözmez. Saldırgan gözüyle asıl soru şudur: imza <em>tam olarak</em> neyi kanıtlar, neyi kanıtlamaz? Bu ayrımı anlamak, bir baypasın neyi hedeflemek zorunda olduğunu ve neden tek bir katmanın yetmediğini (defense in depth) açıklar. Bu bölüm Apple\'ın platform güvenlik belgelerine ve <code>codesign</code> davranışına dayanır; somut baypas tekniği değil, güven modelinin sınırlarını anlatır.</p>' +
+    heading: 'Derinlemesine: imza neyi garanti eder, zayıflıkları ve düzeltmeleri',
+    html: `<p class="lead">Kod imzalama güçlüdür ama her şeyi çözmez. Savunmacı gözüyle asıl soru şudur: imza <em>tam olarak</em> neyi kanıtlar, neyi kanıtlamaz, ve mekanizma tarihsel olarak hangi <em>zayıflık sınıflarına</em> düşmüştür? Bu bölüm her zayıflık sınıfını <strong>düzeltmesiyle birlikte</strong> ele alır — niyet, bir baypas tarifi vermek değil, güven modelinin neden bugünkü haliyle kurulduğunu göstermek. Kaynaklar: Apple Platform Security ve AOSP APK imza belgeleri, <code>codesign</code>/<code>apksigner</code> davranışı ve kamuya açık araştırma (ilgili CVE'ler yalnızca kavram düzeyinde anılır). Kapalı kaynak noktalar ve belirsizlikler ayrıca işaretlenir.</p>
 
-      '<h3>1. İmzanın iki garantisi: köken ve bütünlük</h3>' +
-      '<p>Bir code signature iki ayrı soruyu yanıtlar. <strong>Köken (provenance):</strong> bunu kim üretti? Yanıt sertifika zincirinden gelir — imza, bir geliştirici sertifikasına, o da güvenilen bir köke (Apple Root CA) bağlanır. <strong>Bütünlük (integrity):</strong> üretildiğinden beri değişti mi? Yanıt sayfa hash\'lerinden gelir. Gatekeeper, indirilen yazılımı çalıştırmadan önce tam olarak bu ikisini denetler.</p>' +
-      '<div class="manpage src-apple"><div class="ref">Platform Security · Gatekeeper</div><p class="orig">Gatekeeper … verifies that the software is from an identified developer and hasn\'t been altered.</p><p>Gatekeeper iki şeyi birden doğrular: yazılımın <em>tanımlı bir geliştiriciden</em> (identified developer) geldiğini ve <em>değiştirilmediğini</em> (hasn\'t been altered). Biri bile sağlanmazsa yazılım engellenir. Köken sertifika zincirinden, bütünlük hash\'ten gelir.</p></div>' +
+<h3>1. İmza üç soruyu yanıtlar — biri hariç</h3>
+<p>Bir code signature iki soruya <em>evet/hayır</em> der, bir üçüncüsüne ise <strong>sessiz kalır</strong>. <strong>Bütünlük (integrity):</strong> kod üretildiğinden beri değişti mi? Yanıt, kodun bir <em>hash</em>'inden gelir. <strong>Köken (provenance):</strong> bunu kim imzaladı? Yanıt, hash üzerine güvenilen bir anahtarla atılmış imzadan — bir <em>sertifika zincirinden</em> — gelir. Yanıtlamadığı soru: <strong>bu kod güvenli mi / zararsız mı?</strong> İmza bunu <em>asla</em> söylemez. Bir saldırgan kendi kötü amaçlı kodunu pekâlâ geçerli biçimde imzalayabilir; imza yalnızca "bu kod şu kimliğe ait ve değişmedi" der, "bu kod iyi niyetli" demez. Modülün tek cümlelik özeti budur: <em>imzalı ≠ güvenli</em> (§10).</p>
+<div class="deflist">
+<div><dt>bütünlük</dt><dd>Kodun bir baytı bile değişmedi. Hash eşleşmesiyle kanıtlanır. Değişen bayt hash'i bozar.</dd></div>
+<div><dt>köken</dt><dd>İmzalayanın kimliği. Sertifika zinciri güvenilen bir köke bağlanır. "Kim" sorusu.</dd></div>
+<div><dt>güvenlik <em>(kanıtlanmaz)</em></dt><dd>Kodun zararsız olduğu. İmza bunu söylemez — ayrı katmanlar (notarization/inceleme + sandbox + attestation) gerekir.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Gatekeeper</div><p class="orig">Gatekeeper … verifies that the software is from an identified developer and hasn't been altered.</p><p>Gatekeeper iki şeyi birden doğrular: yazılımın <em>tanımlı bir geliştiriciden</em> (identified developer) geldiğini ve <em>değiştirilmediğini</em> (hasn't been altered). Biri bile sağlanmazsa yazılım engellenir. Dikkat: "identified developer" kökeni, "hasn't been altered" bütünlüğü kanıtlar — "safe" ya da "harmless" ifadesi yoktur.</p></div>
 
-      '<h3>2. Notarization: "kötü amaçlı içerik bilinmiyor" ≠ "güvenli"</h3>' +
-      '<p>macOS\'ta imzaya ek bir katman daha vardır: <strong>notarization</strong>. Geliştirici yazılımı Apple\'a gönderir, Apple bilinen zararlı içerik için tarar ve bir onay (ticket) döner. Bu önemli bir ayrımdır: notarization yazılımın <em>bilinen</em> zararlıdan arınmış olduğunu söyler — yazılımın güvenli ya da hatasız olduğunu değil. Saldırgan açısından bu, "imzalı ve notarize" bir ikilinin bile henüz keşfedilmemiş bir açık ya da kötü niyetli ama "temiz görünen" mantık taşıyabileceği anlamına gelir.</p>' +
-      '<div class="manpage src-apple"><div class="ref">Platform Security · Notarization</div><p class="orig">The … notarization pipeline are designed to ensure that apps contain no known malware.</p><p>Notarization hattı, uygulamaların <em>bilinen</em> zararlı yazılım (no known malware) içermediğini güvence altına almak için tasarlanmıştır. Anahtar kelime "known" (bilinen): bu bir kötü amaçlılık taraması, bütünsel bir güvenlik kanıtı değil. İmza kökeni ve bütünlüğü kanıtlar; notarization yalnızca bilinen zararlıyı eler.</p></div>' +
+<h3>2. Mekanizma: hash + imza + doğrulama anı</h3>
+<p>Soyut mekanizma her platformda aynıdır: <strong>(1)</strong> koddan bir hash üretilir, <strong>(2)</strong> bu hash güvenilen bir özel anahtarla imzalanır, <strong>(3)</strong> işletim sistemi kodu çalıştırmadan <em>önce</em> (veya sayfa sayfa, çalıştırırken) hash'i yeniden hesaplayıp imzayı doğrular. Aşağıdaki şerit "imzalı kod" nesnesinin kavramsal yapısını gösterir — somut biçim macOS'ta <code>CodeDirectory</code> ([[macos-codesign]] cdhash), Android'de <strong>APK Signing Block</strong> ([[android-packages]] v2/v3 whole-file digest), Windows'ta Authenticode PE imzasıdır:</p>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">gövde</span><span class="nm">kod + veri baytları</span><span class="v">korunan asıl içerik</span></div>
+  <div class="bitcell k"><span class="r">hash tablosu</span><span class="nm">sayfa/parça hash'leri</span><span class="v">macOS: code slots · Android: 1 MB chunk · v4: Merkle</span></div>
+  <div class="bitcell k"><span class="r">özet</span><span class="nm">üst-düzey hash</span><span class="v">cdhash / whole-file digest</span></div>
+  <div class="bitcell ok"><span class="r">imza</span><span class="nm">CMS / PKCS#7</span><span class="v">özetin üzerine atılmış kriptografik imza</span></div>
+  <div class="bitcell ok"><span class="r">kimlik</span><span class="nm">sertifika zinciri</span><span class="v">geliştirici → ara → güvenilen kök</span></div>
+  <div class="bitcell sec"><span class="r">yetki</span><span class="nm">entitlements / izinler</span><span class="v">imzaya mühürlü → kurcalanamaz</span></div>
+  <span class="legend">Özet (cdhash/whole-file digest) tüm hash tablosunu, o da tüm gövdeyi kapsar: tek bayt değişse özet değişir, imza tutmaz. Yetki de aynı mührün altındadır — yetkiyi değiştirmek imzayı bozar.</span>
+</div>
+<p>Kritik ayrıntı <strong>doğrulamanın ne zaman yapıldığıdır</strong>. En zayıf model imzayı yalnızca yüklerken bir kez kontrol eder; en güçlü model her kod sayfasını belleğe alırken (page-in) yeniden doğrular. iOS/macOS'ta ikincisi geçerlidir: çekirdek bir kod sayfasını fault ile içeri alırken hash'ini kod dizinindekiyle karşılaştırır ([[macos-codesign]]). Bu "sürekli denetim", §4'teki TOCTOU sınıfının neden kapandığını açıklar.</p>
 
-      '<h3>3. İmzanın kör noktası: runtime bellek</h3>' +
-      '<p>İşte saldırgan için en kritik nokta. Kod imzalama <em>diskteki</em> ya da <em>belleğe alınan</em> kod sayfalarının bütünlüğünü doğrular. Ama bir süreç çalışırken belleğinde bir buffer overflow ya da use-after-free yoluyla veri/işaretçi bozulması olursa — imza bundan habersizdir. İmza, kodun değişmediğini kanıtlar; <strong>kontrol akışının kaçırılmadığını kanıtlamaz</strong>. Bu yüzden imza tek başına yetmez: bir bellek güvenliği hatası, imzalı kodun içindeki mevcut parçaları (gadget) saldırganın istediği sırada çalıştırabilir (ROP/JOP), tek bir baytı bile diske yazmadan.</p>' +
-      '<div class="deflist">' +
-      '<div><dt>imza doğrular</dt><dd>Kod sayfalarının diskten belleğe değişmeden geldiğini; imzalayanın kimliğini. Statik bütünlük.</dd></div>' +
-      '<div><dt>imza doğrulamaz</dt><dd>Çalışma anında bellekteki veri/işaretçi bozulmasını; kontrol akışının kaçırılıp kaçırılmadığını. Dinamik bütünlük ayrı korumaların işi.</dd></div>' +
-      '<div><dt>sonuç</dt><dd>Bir bellek bozulması açığı, imzalı kodu bile saldırganın amacı doğrultusunda yeniden yönlendirebilir. İmza gerekli ama yeterli değildir.</dd></div>' +
-      '</div>' +
+<h3>3. Zorlama noktaları: "uyar" ile "sert zorla" arasındaki spektrum</h3>
+<p>İmzayı kim ve ne kadar katı zorlar? Bu bir spektrumdur. Bir uçta imza yalnızca bir <em>danışsal uyarıdır</em> (kullanıcı yine de çalıştırabilir); diğer uçta imza <em>zorunlu bir kuraldır</em> (imzasız/geçersiz kod hiç çalışmaz). Aynı mekanizma, politikaya göre iki ucu da üretebilir:</p>
+<div class="duo">
+  <div class="col mach"><h5>uyar / danışsal (soft)</h5><ul>
+    <li><b>Gatekeeper</b> (macOS): imzasız/notarize-olmayan uygulamada uyarır, kullanıcı geçersiz kılabilir (sağ tık → aç).</li>
+    <li><b>Windows SmartScreen / Authenticode</b>: imzasız kurulumda uyarı; kullanıcı yine de devam edebilir.</li>
+    <li>Karar son kertede <em>kullanıcıdadır</em>; imza bir güven sinyalidir, bir kapı değil.</li>
+  </ul></div>
+  <div class="col hard"><h5>sert zorla / zorunlu (hard)</h5><ul>
+    <li><b>iOS/AMFI</b>: imzasız kod <em>hiç</em> çalışmaz; kullanıcının geçersiz kılma seçeneği yoktur ([[macos-amfi]]).</li>
+    <li><b>page-level doğrulama</b>: her sayfa page-in'de denetlenir; çalışırken yamalama bir dahaki fault'ta yakalanır.</li>
+    <li><b>Android Verified Boot (dm-verity)</b>: sistem bölümü blok blok doğrulanır; uyuşmazsa açılış durur/bozulur.</li>
+  </ul></div>
+</div>
+<p>Spektrumun neresinde durulacağı bir tasarım kararıdır: masaüstünde esneklik (kullanıcı kendi derlediği kodu çalıştırabilmeli) ile mobil cihazda katılık (tüketici cihazında imzasız kod = saldırı yüzeyi) arasındaki denge. Savunmacı için ders: bir platformun gerçek garantisi imzanın <em>varlığı</em> değil, onu <em>kimin ne kadar katı zorladığıdır</em>.</p>
 
-      '<h3>4. Tarihsel zayıflık sınıfları (kavramsal)</h3>' +
-      '<p>İmza mekanizmasının kendisi de kusursuz değildir. Kamuya açık araştırmalarda tekrarlayan <em>sınıflar</em> şunlardır — somut istismar adımı değil, savunmacının haritası olarak:</p>' +
-      '<div class="deflist">' +
-      '<div><dt>doğrulama mantığı hatası</dt><dd>İmzayı ayrıştıran kodun bir durumu yanlış ele alması (ör. çok mimarili/çok imzalı dosyalarda hangi imzanın geçerli sayıldığı karışıklığı). Düzeltme: ayrıştırıcıyı sadeleştirmek, tek doğru yol.</dd></div>' +
-      '<div><dt>TOCTOU</dt><dd>Time-of-check / time-of-use: doğrulanan ile çalıştırılan içeriğin arasında bir pencere bırakmak. Düzeltme: doğrulamayı belleğe alma (page-in) anına bağlamak — XNU\'nun sayfa sayfa denetiminin amacı tam da budur.</dd></div>' +
-      '<div><dt>entitlement kötüye kullanımı</dt><dd>Güçlü bir entitlement (ör. JIT için <code>dynamic-codesigning</code>) taşıyan meşru bir sürecin, saldırgan tarafından kaldıraç olarak kullanılması. Düzeltme: en az ayrıcalık — yalnızca mutlaka gereken entitlement.</dd></div>' +
-      '</div>' +
+<h3>4. Zayıflık sınıfı — TOCTOU (doğrula-sonra-değiştir)</h3>
+<p><strong>Sınıf.</strong> <em>Time-of-check to time-of-use</em>: doğrulanan içerik ile çalıştırılan içerik arasında bir pencere açmak. Klasik örüntü, imzayı bir kez (yükte) kontrol edip sonra dosyayı/belleği değiştirmek — ya da doğrulayıcının okuduğu baytlarla yükleyicinin okuduğu baytların farklı olması. Android'in <strong>Master Key</strong> (2013) ve <strong>Janus</strong> ([[android-packages]]'ta CVE-2017-13156) açıkları bu sınıfın ders kitabı örnekleridir: doğrulayıcı ile çalıştırıcı aynı dosyadan farklı içerik okuyordu.</p>
+<p><strong>Düzeltme.</strong> Doğrulamayı <em>kullanım anına bağlamak</em>. macOS/iOS tarafında bu, sayfa sayfa page-in doğrulamasıdır: çekirdek <em>çalıştıracağı</em> sayfanın hash'ini o an hesaplar, dolayısıyla "doğrulanan" ile "kullanılan" aynı baytlardır ve araya bir pencere giremez. Android tarafında v2+ whole-file digest, doğrulayıcı ile yükleyicinin aynı bayt kümesine bakmasını garanti eder. İlke: <em>kontrol ile kullanım arasındaki mesafeyi sıfıra indir</em>.</p>
 
-      '<h3>5. Savunma: Hardened Runtime ve library validation</h3>' +
-      '<p>İmzanın "runtime bellek" kör noktasını kapatmak için macOS, <strong>Hardened Runtime</strong>\'ı ekler. Bu, imzalı bir sürece ek çalışma-anı kısıtlamaları getirir: başka kodun enjekte edilmesini, imzalı kodun dinamik olarak değiştirilmesini ve süreç bellek alanının kurcalanmasını engeller. Yanına <strong>library validation</strong> gelir: bir süreç yalnızca aynı Team ID ile imzalı ya da Apple imzalı kütüphaneleri yükleyebilir — böylece "meşru uygulamaya yabancı dylib yükletme" yolu kapanır.</p>' +
-      '<div class="manpage src-apple"><div class="ref">Security · Hardened Runtime</div><p class="orig">The Hardened Runtime, along with System Integrity Protection (SIP), protects the runtime integrity of your software by preventing certain classes of exploits, like code injection, dynamically linked library (DLL) hijacking, and process memory space tampering.</p><p>Hardened Runtime, SIP ile birlikte yazılımın <em>çalışma-anı bütünlüğünü</em> (runtime integrity) korur: code injection, kütüphane kaçırma (DLL/dylib hijacking) ve süreç bellek alanının kurcalanması gibi belirli istismar sınıflarını engeller. İmzanın kapatamadığı dinamik boşluğu tam da bu doldurur.</p></div>' +
-      '<div class="manpage src-docs"><div class="ref">Hardened Runtime · entitlements</div><p class="orig">Make sure to use only the entitlements that are absolutely necessary for your app\'s functionality.</p><p>Her korumanın bir istisna entitlement\'ı vardır (ör. <code>disable-library-validation</code>, <code>allow-unsigned-executable-memory</code>). Apple\'ın kuralı nettir: yalnızca <em>mutlaka gerekli</em> olanı kullan. Çünkü açılan her istisna, saldırgana bir yüzey açar — en az ayrıcalık ilkesi burada doğrudan saldırı yüzeyini küçültür.</p></div>' +
-      '<p class="prose">Toparlarsak: kod imzalama kökeni ve statik bütünlüğü kanıtlar; notarization bilinen zararlıyı eler; Hardened Runtime + library validation runtime boşluğunu daraltır; AMFI bunları çekirdekte zorlar; donanım güven kökü (hardware root of trust) ise en alta sabitler. Bir baypasın bu katmanların hepsini birden aşması gerekir — <code>macos-codesign</code> ve <code>macos-amfi</code> modülleri bu zinciri makine tarafından nasıl kurulduğuyla anlatıyor. Saldırganı anlamanın savunmaya kattığı şey budur: nereye kaç katman koymak gerektiğini görmek.</p>'
+<h3>5. Zayıflık sınıfı — eksik kapsam (incomplete coverage)</h3>
+<p><strong>Sınıf.</strong> İmza, korumayı iddia ettiği şeyin <em>tamamını</em> kapsamıyorsa, kapsanmayan bölge saldırgana kalır. Android'in <strong>v1 (JAR) imzalaması</strong> buna örnektir: imza yalnızca arşiv <em>girdilerinin içeriğini</em> hash'liyor, ZIP'in yapısal metadata'sını (sıralama, central directory, ekstra alanlar) kapsamıyordu. Bu boşluk hem Master Key hem Janus saldırılarının zeminiydi ([[android-packages]]).</p>
+<div class="manpage src-aosp"><div class="ref">APK Signing · v1 kapsamı</div><p class="orig">v1 signatures don't protect some parts of the APK, such as the ZIP metadata.</p><p>v1 imzası APK'nin bazı kısımlarını — örneğin ZIP metadata'sını — korumaz. "Korunmayan her bölge, saldırganın serbestçe değiştirebileceği bölgedir" ilkesinin somut örneği: imza vardı ama kapsamı eksikti.</p></div>
+<p><strong>Düzeltme.</strong> Android 7'de gelen <strong>APK Signature Scheme v2</strong> imzayı girdi düzeyinden <em>tüm dosya</em> düzeyine taşıdı: entry'ler + central directory + EOCD, hepsi tek bir whole-file digest altına girdi. Artık ZIP metadata dahil tek bir bayt değişikliği imzayı bozar; v1'e <em>düşürme</em> (downgrade) de reddedilir ([[android-packages]]).</p>
+<div class="manpage src-aosp"><div class="ref">APK Signing · v2 bütünlük</div><p class="orig">Any modification to the APK, including ZIP metadata modifications, invalidates the APK signature.</p><p>v2 altında APK'de yapılan herhangi bir değişiklik — ZIP metadata dahil — imzayı geçersiz kılar. "Eksik kapsam" sınıfının düzeltmesi tam olarak budur: koruma yüzeyini iddia edilen bütünle çakıştırmak.</p></div>
+
+<h3>6. Zayıflık sınıfı — doğrulayıcının kendi saldırı yüzeyi</h3>
+<p><strong>Sınıf.</strong> İmzayı doğrulayan kodun <em>kendisi</em> bir ayrıştırıcıdır (parser): CMS/PKCS#7, ASN.1 sertifikalar, ZIP/Mach-O yapıları, DER entitlements. Ayrıştırıcılar klasik hata kaynağıdır; doğrulayıcı güvenilmeyen baytları imzayı uygulamadan <em>önce</em> okumak zorunda olduğu için, bir ayrıştırma hatası (bellek bozulması, tamsayı taşması, durum karışıklığı) imza hiç kontrol edilmeden tetiklenebilir. "Birden çok imza/çok mimarili dosyada hangi imza geçerli sayılır" türü <em>belirsizlik</em> de bu sınıfa girer.</p>
+<div class="manpage src-aosp"><div class="ref">APK Signing · doğrulayıcı yüzeyi</div><p class="orig">The APK verifier needs to process untrusted data structures before applying the signature, and discard data not covered by the signatures.</p><p>Doğrulayıcı, imzayı uygulamadan önce güvenilmeyen veri yapılarını işlemek ve imzanın kapsamadığı veriyi atmak zorundadır. Yani "doğrulama kodu"nun kendisi, henüz doğrulanmamış girdiyi ayrıştırır — bu kaçınılmaz olarak bir saldırı yüzeyidir.</p></div>
+<p><strong>Düzeltme.</strong> Ayrıştırıcıyı <em>sadeleştirmek ve tek anlamlı kılmak</em>: güvenilmeyen girdi için minimum, katı ayrıştırma; kanonik (tek doğru) biçim dayatmak. Android'in XML entitlements yerine ayrıştırması güvenli <strong>DER</strong> kodlamasına geçmesi ([[macos-codesign]]'de de DER entitlements), ya da "en yüksek şema sürümünü seç, düşürmeyi reddet" kuralı bu düzeltmenin örnekleridir. İlke: <em>doğrulama kodunu, koruduğu sırrı okumadan önce olabildiğince aptal ve öngörülebilir tut</em>.</p>
+
+<h3>7. Zayıflık sınıfı — güven zinciri (çalınan / yanlış verilen sertifika)</h3>
+<p><strong>Sınıf.</strong> İmza ancak <em>imzalayan anahtar</em> kadar güvenilirdir. Bir saldırgan meşru bir imzalama sertifikasının özel anahtarını çalarsa veya bir CA yanlışlıkla sahte bir sertifika verirse, saldırgan <em>geçerli</em> imza üretebilir — bütünlük ve köken kontrolleri kusursuz çalışır ama "köken" artık yanlış bir kimliğe işaret eder. Tarihsel örnek: <strong>Stuxnet</strong>, çalınmış gerçek sürücü imzalama sertifikalarıyla imzalanmış sürücüler kullanmıştı; imza geçerliydi, güven yanlış yerdeydi.</p>
+<p><strong>Düzeltme (katmanlı).</strong></p>
+<div class="deflist">
+<div><dt>iptal (revocation)</dt><dd>Kötü bir sertifikayı öldürme mekanizması: <strong>OCSP</strong>/<strong>CRL</strong> (sertifika iptal listeleri), Apple'ın Developer ID/notarization <em>ticket</em> iptali. Bir kez kötüye kullanıldığı anlaşılan anahtar merkezî olarak geçersizleştirilir (§9).</dd></div>
+<div><dt>sertifika sabitleme (pinning)</dt><dd>Bir istemci yalnızca <em>belirli</em> bir anahtara/sertifikaya güvenir; genel CA havuzuna değil. Yanlış verilmiş bir sertifika pinlenmiş anahtarla eşleşmediği için reddedilir.</dd></div>
+<div><dt>kısa ömür + şeffaflık</dt><dd>Kısa ömürlü sertifikalar çalınmış bir anahtarın değerini düşürür; Certificate Transparency misissuance'ı görünür kılar.</dd></div>
+<div><dt>donanım anahtar koruması</dt><dd>İmzalama anahtarını bir HSM/secure enclave içinde tutmak, çalınmasını (özel anahtarın hiç dışa çıkmaması) baştan zorlaştırır.</dd></div>
+</div>
+<p>İlke: imza sistemi, tek bir anahtarın tehlikeye girmesine karşı <em>dayanıklı</em> olmalı — tespit (şeffaflık), iptal (revocation) ve sınırlama (pinning, kısa ömür) ile.</p>
+
+<h3>8. Zayıflık sınıfı — yetki/yetenek kötüye kullanımı ve dylib enjeksiyonu</h3>
+<p><strong>Sınıf.</strong> Kod <em>geçerli biçimde imzalı</em> olabilir ama güçlü bir <strong>entitlement</strong> (yetki) taşıyorsa, saldırgan o meşru süreci bir kaldıraç olarak kullanabilir — imzayı hiç kırmadan. Klasik örnekler: hata ayıklama yetkisi <code>get-task-allow</code> taşıyan bir süreç (başka sürecin görev portuna, yani belleğine erişime kapı aralar), ya da <code>disable-library-validation</code> taşıyan bir süreç (içine yabancı bir dylib yüklenebilir → kod enjeksiyonu, [[macos-injection]]). Burada "imza geçerli" olması tek başına güvenlik üretmez; önemli olan imzanın <em>hangi yetkiyi</em> taşıdığıdır.</p>
+<p><strong>Düzeltme.</strong> İki ayrı ilke:</p>
+<div class="deflist">
+<div><dt>en az ayrıcalık</dt><dd>Her yetki saldırı yüzeyi açar; yalnızca <em>mutlaka gerekli</em> entitlement verilir. Apple'ın hardened runtime kuralı tam olarak budur.</dd></div>
+<div><dt>library validation</dt><dd>Bir sürece yalnızca <em>aynı Team ID</em> ile ya da platform (Apple) imzalı kütüphaneler yüklenebilir; yabancı bir dylib (farklı imzacı) reddedilir. "Meşru uygulamaya yabancı kod yükletme" yolu böyle kapanır ([[macos-codesign]], [[macos-injection]]).</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">Hardened Runtime · entitlements</div><p class="orig">Make sure to use only the entitlements that are absolutely necessary for your app's functionality.</p><p>Yalnızca uygulamanın işlevi için <em>mutlaka gerekli</em> entitlement'ları kullan. Her gevşetme (<code>disable-library-validation</code>, <code>allow-unsigned-executable-memory</code>…) saldırgana bir yüzey açtığı için, en az ayrıcalık doğrudan saldırı yüzeyini küçültür.</p></div>
+
+<h3>9. Zayıflık sınıfı — dinamik kod ve JIT: statik imzanın sınırı</h3>
+<p><strong>Sınıf.</strong> Kod imzalama <em>statik</em> kod içindir: önceden var olan, hash'lenebilen baytlar. Ama bir JavaScript motoru gibi bir <strong>JIT</strong> (Just-In-Time) derleyici, <em>çalışma anında</em> yeni makine kodu üretir — bu kodun önceden atılmış bir imzası olamaz. Katı bir "yalnızca imzalı sayfa çalışır" kuralı, meşru JIT'i de imkânsız kılar. Bu gerilim bir istisna gerektirir, ve her istisna bir saldırı yüzeyidir: imzasız-çalıştırılabilir bellek hakkı, saldırganın en çok istediği şeydir.</p>
+<p><strong>Düzeltme.</strong> JIT'e kör bir muafiyet yerine <em>daraltılmış</em> bir istisna:</p>
+<div class="deflist">
+<div><dt>W^X (write XOR execute)</dt><dd>Bir bellek sayfası ya yazılabilir ya çalıştırılabilir olur, ikisi aynı anda değil. JIT önce yazar, sonra sayfayı salt-çalıştırılabilir yapar; "yaz ve hemen çalıştır" örüntüsü kapanır.</dd></div>
+<div><dt>özel entitlement</dt><dd>JIT ancak açık bir yetki ile mümkündür (iOS'ta <code>dynamic-codesigning</code>, macOS'ta <code>allow-jit</code> + <code>MAP_JIT</code>). Yani ayrıcalık genel değil, imzaya bağlı ve denetlenir ([[macos-amfi]]).</dd></div>
+<div><dt>donanım destekli W^X geçişi</dt><dd>Apple Silicon'da bir iş parçacığı yazma ve çalıştırma kiplerini hızla değiştirir (per-thread toggle); "hardened JIT" böyle hem hızlı hem de her an yalnızca tek kipte kalır.</dd></div>
+</div>
+<p>Tarayıcı motoru bu dengenin en yoğun yaşandığı yerdir: yüksek performanslı JIT ile sıkı bellek güvenliği aynı süreçte buluşur ([[browser-v8]]). Ders: imza statik bütünlüğü çözer, dinamik kodun bütünlüğü <em>ayrı</em> ve daha zor bir problemdir.</p>
+
+<h3>10. Neden "imzalı ≠ güvenli": katmanların tamamı</h3>
+<p>Buradaki tüm sınıfların altında tek bir gerçek yatar: <strong>imza, kodun kimliğini ve bütünlüğünü kanıtlar, niyetini değil.</strong> Geçerli imzalı bir uygulama hâlâ kötü amaçlı olabilir. Bu yüzden imza tek başına değil, bir savunma katmanı olarak çalışır:</p>
+<div class="deflist">
+<div><dt>notarization / mağaza incelemesi</dt><dd>İmzanın üstüne "bilinen zararlı yok" taraması ekler — ama "known" (bilinen) sözcüğü kritiktir: bu bir tarama, bütünsel bir güvenlik kanıtı değil.</dd></div>
+<div><dt>çalışma-anı sandbox</dt><dd>İmzalı ama kötü niyetli kodun verebileceği zararı sınırlar: hangi dosya, syscall ve servise erişebileceğini daraltır ([[malware-static]] statik olarak kötü niyeti arar; sandbox dinamik olarak kuşatır).</dd></div>
+<div><dt>uzak attestation</dt><dd>Android tarafında Play Integrity / key attestation, "bu gerçekten benim dağıttığım, kurcalanmamış uygulama, güvenilir bir ortamda mı" sorusunu çalışma anında yanıtlar ([[android-attestation]]).</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">Platform Security · Notarization</div><p class="orig">The … notarization pipeline are designed to ensure that apps contain no known malware.</p><p>Notarization hattı, uygulamaların <em>bilinen</em> (no known malware) zararlı yazılım içermediğini güvence altına almak için tasarlanmıştır. İmza kökeni ve bütünlüğü, notarization bilinen zararlıyı eler — ama hiçbiri "bu kod kesinlikle güvenli" demez. Güvenlik, katmanların toplamıdır.</p></div>
+<p class="prose">Toparlarsak, savunmacının haritası: imza <em>bütünlük</em> (hash) ve <em>köken</em> (sertifika) verir; doğrulamayı <em>kullanım anına</em> bağlamak TOCTOU'yu kapatır (§4); kapsamı <em>bütünle çakıştırmak</em> eksik-kapsamı kapatır (§5); doğrulayıcıyı <em>sadeleştirmek</em> parser yüzeyini küçültür (§6); <em>iptal + pinning</em> çalınan anahtara dayanıklılık verir (§7); <em>en az ayrıcalık + library validation</em> yetki kötüye kullanımını kuşatır (§8); <em>W^X + daraltılmış JIT yetkisi</em> dinamik kodu dizginler (§9); ve en üstte <em>notarization + sandbox + attestation</em>, imzanın hiç çözmediği "bu kod güvenli mi" sorusunu üstlenir (§10). Zinciri makine tarafından nasıl kurulduğuyla: [[macos-codesign]], [[macos-amfi]], [[android-packages]], [[macos-secureboot]]. Belirsizlik notu: doğrulayıcıların (AMFI.kext, amfid, mağaza inceleme hatları) iç mantığının bir kısmı kapalı kaynaktır; buradaki anlatım kamuya açık belge, araştırma ve gözleme dayanır, somut baypas adımı içermez.</p>`
   },
   tryIt: {
     items: [
-      { h3: '1. Kendi ikilinin imzasını incele (macOS)', p: 'codesign, bir ikilinin imza bilgilerini döker: kod dizini hash\'i, imzalayan kimlik, bayraklar. Yalnızca inceleme; hiçbir şey değiştirmez.',
-        shells: [{ label: 'terminal (macOS, temsilî)', copy: 'codesign -dvvv /bin/ls', pre: '<span class="c">$</span> codesign -dvvv /bin/ls\nExecutable=/bin/ls\nIdentifier=com.apple.ls\n<span class="g">CodeDirectory</span> v=20400 size=... flags=0x0(none) hashes=...\nSigned Time=...\n<span class="g">Authority</span>=Software Signing\nAuthority=Apple Code Signing Certification Authority\nAuthority=Apple Root CA   <span class="c"># sertifika zinciri</span>' }] },
-      { h3: '2. Entitlements\'ı oku', p: 'Bir uygulamanın hangi yetkilere sahip olduğunu imzasından okuyabilirsin. Yetkiler imzanın parçası olduğu için kurcalanamaz.',
-        shells: [{ label: 'terminal (macOS, temsilî)', copy: 'codesign -d --entitlements - /path/to/App.app', pre: '<span class="c">$</span> codesign -d --entitlements - /path/to/App\n&lt;dict&gt;\n  &lt;key&gt;com.apple.security.app-sandbox&lt;/key&gt;&lt;true/&gt;\n  &lt;key&gt;com.apple.security.network.client&lt;/key&gt;&lt;true/&gt;\n&lt;/dict&gt;' }] },
-      { h3: '3. Android: APK imzasını doğrula', p: 'Android tarafında apksigner, bir APK\'nın imza şemasını (v2/v3) ve imzalayan sertifikayı doğrular.',
-        shells: [{ label: 'terminal (temsilî)', copy: 'apksigner verify --verbose --print-certs app.apk', pre: '<span class="c">$</span> apksigner verify --verbose app.apk\nVerified using v2 scheme (APK Signature Scheme v2): <span class="g">true</span>\nVerified using v3 scheme: <span class="g">true</span>\nSigner #1 certificate SHA-256 digest: ...' }] }
+      { h3: '1. Kendi ikilinin imzasını incele (macOS · gözlemsel)', p: 'codesign -dvvv bir ikilinin imza bilgilerini döker: CodeDirectory başlığı, cdhash, bayraklar ve sertifika zinciri (Authority satırları). Yalnızca <strong>inceleme</strong>; hiçbir şeyi imzalamaz veya değiştirmez. Lab\'daki "iki garanti"nin (bütünlük + köken) gerçek çıktısı.',
+        shells: [{ label: 'terminal · macOS · gözlemsel (çıktı makineye göre değişir)', copy: 'codesign -dvvv /bin/ls', pre: '<span class="c">$</span> codesign -dvvv /bin/ls\nExecutable=/bin/ls\nIdentifier=com.apple.ls\n<span class="g">CodeDirectory</span> v=20400 size=... flags=0x0(none) hashType=sha256 hashes=...\n<span class="g">CDHash</span>=ab12...9c2b        <span class="c"># bütünlük: ikilinin tek cümlelik kimliği</span>\nSigned Time=...\n<span class="g">Authority</span>=Software Signing\nAuthority=Apple Code Signing Certification Authority\nAuthority=Apple Root CA   <span class="c"># köken: sertifika zinciri Apple köküne çıkar</span>' }] },
+      { h3: '2. Yetkileri (entitlements) oku (macOS · gözlemsel)', p: 'Bir uygulamanın hangi yetkilere sahip olduğunu imzasından okuyabilirsin. Yetkiler imzanın parçası olduğu için kurcalanamaz — §8\'deki "yetki kötüye kullanımı" sınıfının neye baktığını burada görürsün.',
+        shells: [{ label: 'terminal · macOS · gözlemsel', copy: 'codesign -d --entitlements :- /path/to/App.app', pre: '<span class="c">$</span> codesign -d --entitlements :- /path/to/App\n[Dict]\n  com.apple.security.app-sandbox = true\n  com.apple.security.network.client = true\n<span class="c"># güçlü bir yetki (ör. get-task-allow, disable-library-validation) görürsen,</span>\n<span class="c"># o süreç "imzalı ama geniş yetkili" sınıfına girer — kaldıraç adayı</span>' }] },
+      { h3: '3. Android: APK imza şemasını doğrula (gözlemsel)', p: 'apksigner verify, bir APK\'nin hangi şemalarla (v1/v2/v3/v4) imzalandığını ve imzalayan sertifikayı gösterir. v2+ "true" ise whole-file hash korumalıdır (§5); v1\'in "false" olması downgrade yüzeyi bırakmaz. Android SDK build-tools gerektirir.',
+        shells: [{ label: 'host · apksigner · gözlemsel', copy: 'apksigner verify --verbose --print-certs app.apk', pre: '<span class="c">$</span> apksigner verify --verbose --print-certs app.apk\nVerifies\nVerified using v1 scheme (JAR signing): <span class="g">false</span>\nVerified using v2 scheme (APK Signature Scheme v2): <span class="g">true</span>   <span class="c"># whole-file hash</span>\nVerified using v3 scheme (APK Signature Scheme v3): <span class="g">true</span>\nNumber of signers: 1\nSigner #1 certificate SHA-256 digest: 9f2c...e1a4' }] },
+      { h3: '4. Bir imzalama sertifikasını incele (openssl · gözlemsel)', p: 'İmzanın "köken" tarafı bir sertifikadır. openssl bir X.509 sertifikasının konusunu, vereni, geçerlilik aralığını ve zincirdeki yerini gösterir — §7\'deki "güven zinciri" sınıfının kavramsal karşılığı. Yalnızca okur; hiçbir şeyi imzalamaz.',
+        shells: [{ label: 'terminal · openssl · gözlemsel', copy: 'openssl x509 -in signer.pem -noout -subject -issuer -dates', pre: '<span class="c">$</span> openssl x509 -in signer.pem -noout -subject -issuer -dates\nsubject= /CN=Developer ID Application: Örnek (ABCDE12345)/OU=ABCDE12345\nissuer=  /CN=Apple Worldwide Developer Relations Certification Authority\nnotBefore=...   notAfter=...     <span class="c"># kısa ömür → çalınan anahtarın değerini düşürür</span>\n<span class="c"># issuer zinciri köke bağlanmazsa imza geçersiz; iptal (OCSP/CRL) ayrı kontroldür</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Kod imzası, ikilinin hangi iki şeyini birden garanti eder?', opts: ['Hız ve boyut', 'Kaynak (kim) ve bütünlük (değişmedi)', 'Sürüm ve tarih'], answer: 'Kaynak (kim) ve bütünlük (değişmedi)',
-        ok: 'Doğru. Sertifika zinciri kaynağı, sayfa hash\'leri bütünlüğü kanıtlar. İkisi birden olmadan imza anlamsızdır.', no: 'İpucu: imza hem "kim imzaladı" hem "değişti mi" sorusunu yanıtlar.' },
-      { q: 'Bir saldırgan imzalı bir ikilinin tek bir kod baytını değiştirirse ne olur?', opts: ['Hiçbir şey, çalışır', 'O sayfanın hash\'i tutmaz, çekirdek süreci öldürür', 'İmza otomatik güncellenir'], answer: 'O sayfanın hash\'i tutmaz, çekirdek süreci öldürür',
-        ok: 'Doğru. Code directory o sayfanın hash\'ini tutar; değişen bayt hash\'i bozar ve çekirdek "Code Signature Invalid" ile süreci sonlandırır.', no: 'İpucu: code directory her sayfanın hash\'ini saklıyordu. Değişen bayt hash\'e ne yapar?' },
-      { q: 'Entitlements neden kurcalanamaz?', opts: ['Şifreli olduğu için', 'İmzanın parçası olduğu için — değiştirmek imzayı bozar', 'Çekirdekte saklandığı için'], answer: 'İmzanın parçası olduğu için — değiştirmek imzayı bozar',
-        ok: 'Doğru. Yetkiler imzalanan veriye dahildir; birini eklemek/değiştirmek hash\'i ve dolayısıyla imzayı geçersiz kılar.', no: 'İpucu: yetkiler imzayla birlikte hash\'lenir. Onları değiştirmek imzaya ne yapar?' }
+      { q: 'Kod imzası neyi kanıtlar, neyi kanıtlamaz?', opts: ['Hem bütünlüğü hem kodun güvenli olduğunu', 'Bütünlük + köken; ama kodun güvenli/zararsız olduğunu kanıtlamaz', 'Yalnızca kodun hızlı çalışacağını'], answer: 'Bütünlük + köken; ama kodun güvenli/zararsız olduğunu kanıtlamaz',
+        ok: 'Doğru. İmza "kod değişmedi" (bütünlük) ve "şu kimlik imzaladı" (köken) der; "bu kod iyi niyetli" demez. Saldırgan kendi kötü amaçlı kodunu da geçerli imzalayabilir. imzalı ≠ güvenli.', no: 'İpucu: imza kimlik ve bütünlük verir. Peki niyeti/güvenliği de söyler mi?' },
+      { q: 'Android v1 (JAR) imzasının ZIP metadata\'sını kapsamaması hangi zayıflık sınıfıdır ve nasıl düzeltildi?', opts: ['TOCTOU; page-in ile düzeltildi', 'Eksik kapsam; v2 whole-file hash ile düzeltildi', 'Parser hatası; DER ile düzeltildi'], answer: 'Eksik kapsam; v2 whole-file hash ile düzeltildi',
+        ok: 'Doğru. v1 yalnızca entry içeriklerini korur, yapısal metadata\'yı değil (Master Key, Janus). v2 imzayı tüm dosyaya (entry + central directory + EOCD) taşıyarak kapsamı bütünle çakıştırır.', no: 'İpucu: korunmayan her bölge saldırgana kalır. v2 koruma yüzeyini neye genişletti?' },
+      { q: 'Page-level (sayfa sayfa, page-in) doğrulama tam olarak hangi zayıflık sınıfını kapatır?', opts: ['Çalınan sertifika', 'TOCTOU — doğrulanan ile çalıştırılanın farklı olması', 'JIT için imza eksikliği'], answer: 'TOCTOU — doğrulanan ile çalıştırılanın farklı olması',
+        ok: 'Doğru. Çekirdek çalıştıracağı sayfanın hash\'ini o an hesapladığı için "doğrulanan" ile "kullanılan" aynı baytlardır; araya değiştirme penceresi giremez. Yüklendikten sonra bile kod değiştirilemez.', no: 'İpucu: kontrol ile kullanım arasına pencere bırakmak hangi sınıftı?' },
+      { q: 'Stuxnet çalınan geçerli sürücü sertifikalarıyla imzalanmıştı. Bu neyi gösterir ve savunması nedir?', opts: ['İmza işe yaramaz; imzayı kaldırmalı', 'İmza ancak anahtar kadar güvenilir; iptal (OCSP/CRL) + pinning gerekir', 'Hash algoritması zayıftı; SHA-256\'ya geçmeli'], answer: 'İmza ancak anahtar kadar güvenilir; iptal (OCSP/CRL) + pinning gerekir',
+        ok: 'Doğru. Bütünlük ve köken kontrolleri kusursuz çalıştı ama "köken" çalınmış bir anahtara işaret ediyordu. Savunma: iptal mekanizmaları (revocation), sertifika pinning, kısa ömür ve donanım anahtar koruması.', no: 'İpucu: imza geçerliydi; sorun anahtarın çalınmasıydı. Kötü bir anahtar nasıl öldürülür?' }
     ]
   },
   pipeline: { intro: 'Kod imzalama, sömürü boru hattının (exploitation pipeline) sonundaki "yük (payload) çalıştırma" basamağını hedefler: imzasız kodu çalıştırmayı en baştan engeller.' },
   next: { eyebrow: 'Sıradaki · Ofansif Modül 7', title: 'Sandbox kaçışı kavramları', desc: 'Kod imzalı ve kum havuzundaki (sandbox) bir süreç, sınırlarının dışına nasıl bakmaya çalışır?' },
   sources: [
-    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III Bölüm 5', note: 'Code Signing' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple — Platform Security', note: 'Gatekeeper, notarization, hardened runtime (birincil)' },
     { href: 'https://developer.apple.com/documentation/security/code_signing_services', text: 'Apple — Code Signing Services' },
-    { href: 'https://source.android.com/docs/security/features/apksigning', text: 'Android — APK imzalama (v2/v3)' },
-    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'AMFI / trust cache' }
+    { href: 'https://developer.apple.com/documentation/security/hardened_runtime', text: 'Apple — Hardened Runtime', note: 'runtime bütünlüğü + entitlement istisnaları' },
+    { href: 'https://source.android.com/docs/security/features/apksigning', text: 'AOSP — Application Signing', note: 'v1→v4 genel bakış (birincil)' },
+    { href: 'https://source.android.com/docs/security/features/apksigning/v2', text: 'AOSP — APK Signature Scheme v2', note: 'whole-file hash (eksik kapsam düzeltmesi)' },
+    { href: 'https://developer.android.com/tools/apksigner', text: 'Android — apksigner', note: 'imza şeması doğrulama aracı' },
+    { href: 'https://nvd.nist.gov/vuln/detail/CVE-2017-13156', text: 'CVE-2017-13156 — Janus', note: 'eksik kapsam / TOCTOU (kavramsal)' },
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'Code Signing / AMFI (özetlenerek)' }
   ],
   pageTitle: 'Kod İmzalama'
 };

@@ -29,8 +29,18 @@
 .th .tj { font-family: var(--f-mono); font-size: 11.5px; font-weight: 700; }
 .th.busy { border-color: var(--ok); background: var(--ok-soft); } .th.busy .tj { color: var(--ok); }
 .th.idle .tj { color: var(--muted); font-weight: 400; }
+/* derinlemesine: block bellek düzeni şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 160px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -38,8 +48,8 @@ var MODULE = {
   crumbs: 'macos › gcd › modül 5',
   eyebrow: 'Modül 5 · macOS / iOS · Eşzamanlılık',
   titleHTML: '<code>GCD</code>: iş parçacığı yönetmeden eşzamanlılık',
-  lede: 'Grand Central Dispatch (GCD), thread\'leri elle açıp kapatmak yerine işi "blok" olarak kuyruklara verme fikrine dayanır. Sen ne yapılacağını söylersin; sistem hangi iş parçacığında (thread), ne zaman çalışacağına karar verir. Bu modülde bir bloğun kuyruktan iş parçacığı havuzuna yolculuğunu izleyeceksin.',
-  meta: ['~16 dk', 'ön koşul: thread kavramı', 'bağlam: libdispatch'],
+  lede: 'Grand Central Dispatch (GCD), thread\'leri elle açıp kapatmak yerine işi "blok" olarak kuyruklara verme fikrine dayanır. Sen ne yapılacağını söylersin; sistem hangi iş parçacığında (thread), ne zaman çalışacağına karar verir. Bu modülde bir bloğun kuyruktan iş parçacığı havuzuna yolculuğunu izleyecek; sonra block\'un bellek düzeninden QoS devrine, çekirdekteki pthread workqueue\'ye, thread explosion ve priority inversion tuzaklarına kadar libdispatch kaynağı seviyesinde ineceğiz.',
+  meta: ['~28 dk', 'ön koşul: thread kavramı', 'bağlam: libdispatch / XNU', 'derinlik: Apple docs + libdispatch kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'Klasik eşzamanlılıkta her iş için bir iş parçacığı (thread) açarsın; bu hem pahalıdır hem de yüzlerce thread sistemi boğar. GCD bunu tersine çevirir: işi küçük <strong>blok</strong>\'lar (block, yani closure) hâlinde bir <strong>kuyruğa (queue)</strong> verirsin, sistem de sınırlı bir <strong>iş parçacığı havuzundan (thread pool)</strong> uygun thread\'i seçip bloğu orada çalıştırır.',
@@ -128,81 +138,146 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: GCD gerçekte nasıl çalışır?",
-    html: `<p class="lead">GCD yüzeyde "işi kuyruğa ver, gerisini sistem halleder" gibi basit görünür. Ama altında farklı dispatch queue türleri, bir öncelik/QoS modeli, klasik deadlock tuzakları ve çekirdekteki pthread workqueue yatar. Bu bölüm Apple dispatch man sayfalarına ve libdispatch'e dayanır.</p>
+    html: `<p class="lead">GCD yüzeyde "işi kuyruğa ver, gerisini sistem halleder" gibi basit görünür. Ama altında bir dil eklentisi olan block'un bellek düzeni, farklı dispatch queue türleri, bir QoS devir (propagation) modeli, klasik deadlock tuzakları, kuyrukların hedef (target) hiyerarşisi ve en önemlisi çekirdekteki pthread workqueue yatar. Bu bölüm Apple'ın dispatch man sayfalarına, açık kaynak libdispatch'e (<code>apple-oss-distributions/libdispatch</code>) ve Levin'in *OS Internals serisine dayanır.</p>
 
-<h3>1. Kuyruk türleri: serial, concurrent, main</h3>
-<p>Her şey bir <strong>dispatch queue</strong>'dur; blok'lar bu kuyruklara girer ve kuyruğun türü nasıl çalışacaklarını belirler.</p>
-<div class="deflist">
-<div><dt>serial queue</dt><dd>Blokları teker teker, bir öncekini bitirmeden sonrakine geçmeden çalıştırır. Paylaşılan veriyi lock kullanmadan korumanın temiz yolu — tek seferde tek blok dokunur.</dd></div>
-<div><dt>concurrent queue</dt><dd>Birden çok bloğu havuzdaki farklı thread'lerde paralel çalıştırır. Barrier block destekler (aşağıda).</dd></div>
-<div><dt>main queue</dt><dd>Uygulamanın ana thread'inde çalışan özel bir serial queue. UI'ya yalnızca buradan dokunulur. <code>dispatch_get_main_queue()</code> ile alınır.</dd></div>
-<div><dt>global queue</dt><dd>Sistemin sağladığı, önceliğe/QoS'a göre ayrılmış paylaşılan concurrent queue'lar. <code>dispatch_get_global_queue()</code> ile alınır.</dd></div>
+<h3>1. Block nedir? ^{} sözdizimi ve bellek düzeni</h3>
+<p>GCD'nin tamamı <strong>block</strong> üstüne kuruludur. Block, C/Objective-C/C++ için Apple'ın (clang'ın) getirdiği bir <em>closure</em>: <code>^{ ... }</code> sözdizimiyle yazılan, çevresindeki değişkenleri <strong>yakalayan (capture)</strong> çağrılabilir bir nesnedir. Normalde yakalanan değişkenler değere göre kopyalanır (salt okunur snapshot); <code>__block</code> ile işaretlenirsen değişken referansla paylaşılır ve blok içinden yazılabilir.</p>
+<p>Block derleyici tarafından bir yapı (struct) olarak düzenlenir. 64-bit için düzeni şöyledir:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">+0</span><span class="nm">isa</span></div>
+  <div class="bitcell"><span class="r">+8</span><span class="nm">flags</span></div>
+  <div class="bitcell"><span class="r">+12</span><span class="nm">reserved</span></div>
+  <div class="bitcell wide k"><span class="r">+16</span><span class="nm">invoke (fonksiyon işaretçisi)</span></div>
+  <div class="bitcell wide"><span class="r">+24</span><span class="nm">descriptor → size · copy/dispose · signature</span></div>
+  <div class="bitcell wide sec"><span class="r">+32…</span><span class="nm">yakalanan değişkenler (captured)</span></div>
+  <span class="legend">isa = _NSConcreteStackBlock / _NSConcreteGlobalBlock / _NSConcreteMallocBlock. invoke, bloğun gövdesini taşıyan asıl fonksiyondur; GCD "bloğu çalıştır" derken bu işaretçiyi çağırır.</span>
 </div>
-<div class="manpage src-apple"><div class="ref">dispatch · QUEUES</div><p class="orig">Dispatch queues are the basic units of organization of blocks. All blocks submitted to dispatch queues are dequeued in FIFO order.</p><p>Bloklar kuyruğa giriş sırasıyla (FIFO) alınır. "Dequeue sırası" ile "bitiş sırası" aynı şey değildir: serial queue'da ikisi de sıralıdır; concurrent queue'da bloklar sırayla başlar ama paralel çalıştığı için farklı sırada bitebilir.</p></div>
-<div class="manpage src-apple"><div class="ref">dispatch_queue_create · SERIAL</div><p class="orig">Serial queues … wait for the previously dequeued block to complete before dequeuing the next block.</p><p>Serial queue bir sonraki bloğu, bir önceki bitmeden başlatmaz. Bu garanti, onu kilitsiz bir senkronizasyon aracına çevirir: bir veriye hep aynı serial queue üzerinden dokunursan, yarış durumu (race condition) oluşmaz.</p></div>
+<p>Kritik ayrıntı yaşam süresidir: bir block ilk doğduğunda <strong>yığında (stack)</strong> durur (<code>_NSConcreteStackBlock</code>). Onu asenkron çalıştıracaksan — yani oluşturan fonksiyon dönünce bile yaşaması gerekiyorsa — <strong>heap'e kopyalanmalıdır</strong> (<code>Block_copy</code> → <code>_NSConcreteMallocBlock</code>). İşte <code>dispatch_async</code>'in ilk yaptığı iş budur: bloğu heap'e kopyalar, böylece çağıran fonksiyon dönse de blok kuyrukta güvenle bekler. Bitince <code>Block_release</code> ile serbest bırakılır. Hiç değişken yakalamayan bir block ise derleme zamanında sabit olur (<code>_NSConcreteGlobalBlock</code>) ve kopyalanması gerekmez.</p>
+<div class="manpage src-code"><div class="ref">libclosure · Block-ABI-Apple · _Block_copy</div><p>Block çalışma zamanı (libclosure) bir block'u stack'ten heap'e <code>_Block_copy</code> ile taşır ve bir referans sayacı tutar; <code>__block</code> değişkenler ayrı bir "byref" yapısına alınır ve stack kopyası heap kopyasına "forwarding" işaretçisiyle yönlendirilir. Böylece hem blok hem de paylaşılan değişken, onları oluşturan kapsam (scope) dönse bile yaşamaya devam eder. GCD'nin asenkron blokları bu kopyalama olmadan çalışamazdı.</p></div>
 
-<h3>2. async vs sync ve deadlock tuzağı</h3>
-<p><code>dispatch_async</code> bloğu kuyruğa koyar ve <strong>hemen döner</strong> — çağıran beklemez. <code>dispatch_sync</code> ise bloğu koyar ve <strong>bitene kadar bekler</strong>. Buradaki en klasik hata: hâlihazırda çalıştığın serial queue'ya (özellikle main queue'ya) <code>dispatch_sync</code> yapmak. Kuyruk meşgul olduğun bloğu bitirmeni bekler, sen ise sync'in dönmesini beklersin — ikisi birbirini bekler, bu bir <strong>deadlock</strong>'tır. Kural: UI thread'inde ağır iş için <code>dispatch_async(global, ...)</code>, sonucu geri vermek için <code>dispatch_async(main, ...)</code>.</p>
-
-<h3>3. Global queue'lar, öncelik ve QoS</h3>
-<p>Global concurrent queue'lar FIFO <em>bitiş</em> garantisi vermez ve bir önceliğe bağlıdır. Eski API dört <strong>priority band</strong> kullanırdı; modern API bunların yerine anlamsal <strong>QoS class</strong>'larını koyar.</p>
+<h3>2. Kuyruk türleri ve FIFO: dequeue ≠ bitiş sırası</h3>
+<p>Her şey bir <strong>dispatch queue</strong>'dur; block'lar bu kuyruklara girer ve kuyruğun türü nasıl çalışacaklarını belirler.</p>
 <div class="deflist">
-<div><dt>userInteractive</dt><dd>Kullanıcının o an beklediği iş (animasyon, UI olayı). En yüksek öncelik, en kısa gecikme.</dd></div>
-<div><dt>userInitiated</dt><dd>Kullanıcının başlattığı, sonucunu hemen beklediği iş (bir belgeyi açma).</dd></div>
+<div><dt>serial queue</dt><dd>Blokları teker teker, bir öncekini bitirmeden sonrakine geçmeden çalıştırır. Paylaşılan veriyi lock kullanmadan korumanın temiz yolu — tek seferde tek blok dokunur. <code>dispatch_queue_create("ad", NULL)</code> varsayılan olarak seri bir kuyruk verir.</dd></div>
+<div><dt>concurrent queue</dt><dd>Birden çok bloğu havuzdaki farklı thread'lerde paralel çalıştırır. <code>DISPATCH_QUEUE_CONCURRENT</code> özniteliğiyle oluşturulur; barrier block destekler (aşağıda).</dd></div>
+<div><dt>main queue</dt><dd>Uygulamanın ana thread'inde çalışan özel bir serial queue. UI'ya yalnızca buradan dokunulur. <code>dispatch_get_main_queue()</code> ile alınır; bloklarını ana run loop (veya <code>dispatch_main()</code>) boşaltır.</dd></div>
+<div><dt>global queue</dt><dd>Sistemin sağladığı, QoS'a göre ayrılmış paylaşılan concurrent queue'lar. <code>dispatch_get_global_queue(QOS, 0)</code> ile alınır; kendiniz oluşturamaz, yalnızca iş verirsiniz.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">dispatch · QUEUES</div><p class="orig">Dispatch queues are the basic units of organization of blocks. All blocks submitted to dispatch queues are dequeued in FIFO order.</p><p>Bloklar kuyruğa giriş sırasıyla (FIFO) <em>alınır</em>. Ama "dequeue sırası" ile "bitiş sırası" aynı şey değildir: serial queue'da ikisi de sıralıdır; concurrent queue'da bloklar FIFO başlar ama paralel çalıştığı için farklı sırada biter. Bu ayrımı atlamak, GCD'de en sık yapılan kavram hatasıdır.</p></div>
+
+<h3>2b. async vs sync ve deadlock tuzağı</h3>
+<p><code>dispatch_async</code> bloğu heap'e kopyalar, kuyruğa koyar ve <strong>hemen döner</strong> — çağıran beklemez. <code>dispatch_sync</code> ise bloğu koyar ve <strong>bitene kadar bekler</strong>; dahası, bir optimizasyon olarak bloğu çoğu zaman yeni bir worker uyandırmadan doğrudan <em>çağıran thread üstünde</em> çalıştırır. Buradaki en klasik hata: hâlihazırda çalıştığın serial queue'ya (özellikle main queue'ya) <code>dispatch_sync</code> yapmak. Kuyruk, o an meşgul olduğun bloğu bitirmeni bekler; sen ise <code>sync</code>'in dönmesini beklersin — ikisi birbirini bekler, bu bir <strong>deadlock</strong>'tır. Kural: UI thread'inde ağır iş için <code>dispatch_async(global, ...)</code>, sonucu geri vermek için <code>dispatch_async(main, ...)</code>.</p>
+<div class="manpage src-apple"><div class="ref">dispatch_sync · DISCUSSION</div><p class="orig">Calling this function and targeting the current queue results in deadlock.</p><p>Apple'ın kendi uyarısı: <code>dispatch_sync</code>'i o an üstünde çalıştığın kuyruğa yöneltmek deadlock üretir. Bu yüzden "sonucu main'e geri yolla" kalıbı hep <code>async</code>'tir; <code>sync</code> yalnızca <em>başka</em> bir kuyruğa, kısa ve bloklamayan iş için güvenlidir.</p></div>
+
+<h3>3. QoS: sınıflar, devir (propagation) ve override</h3>
+<p>Global concurrent queue'lar FIFO <em>bitiş</em> garantisi vermez ve bir önceliğe bağlıdır. Eski API dört ham <strong>priority band</strong> kullanırdı; modern API bunların yerine anlamsal <strong>QoS class</strong>'larını koyar. Fikir: ham sayı yerine işin <em>niyetini</em> söylersin, sistem de onu zamanlayıcı önceliğine ve enerji politikasına çevirir.</p>
+<div class="deflist">
+<div><dt>userInteractive</dt><dd>Kullanıcının o an beklediği iş (animasyon, UI olayı, ana thread). En yüksek öncelik, en kısa gecikme.</dd></div>
+<div><dt>userInitiated</dt><dd>Kullanıcının başlattığı, sonucunu hemen beklediği iş (bir belgeyi açma). Yüksek öncelik.</dd></div>
 <div><dt>utility</dt><dd>İlerleme çubuğuyla süren iş (indirme, içe aktarma). Enerji verimliliği gözetilir.</dd></div>
-<div><dt>background</dt><dd>Kullanıcının farkında olmadığı iş (yedekleme, indeksleme). En düşük öncelik.</dd></div>
+<div><dt>background</dt><dd>Kullanıcının farkında olmadığı iş (yedekleme, indeksleme). En düşük öncelik; sistem enerjiyi ve termal bütçeyi kollar.</dd></div>
 </div>
-<div class="manpage src-apple"><div class="ref">dispatch_queue_create · GLOBAL</div><p class="orig">The global concurrent queues schedule blocks as soon as threads become available (non-FIFO completion order). … The priority … controls the scheduling priority of the threads.</p><p>Global queue'lar thread boşaldıkça blok başlatır; öncelik, o blokları çalıştıran thread'lerin zamanlama önceliğini belirler. QoS class bu önceliği anlamsal bir etikete bağlar, böylece sistem enerji ile tepkiselliği birlikte dengeler ve priority inversion'ı (düşük öncelikli bir işin yüksek öncelikliyi bekletmesi) yönetebilir.</p></div>
+<p>İki ince mekanizma QoS'u asıl güçlü kılar. İlki <strong>propagation (devir)</strong>: <code>dispatch_async</code> ile iş gönderdiğinde, blok çağıran bağlamın QoS'unu bir "snapshot" olarak taşır — böylece userInitiated bir akıştan tetiklenen alt işler de uygun öncelikle çalışır. İkincisi <strong>QoS override (önceliğin yükseltilmesi)</strong>: yüksek QoS'lu bir thread, düşük öncelikli bir serial queue'da bekleyen bir işe <code>dispatch_sync</code> ile bağımlı hâle gelirse, GCD o düşük öncelikli işi geçici olarak yükseltir. Bu, klasik <strong>priority inversion</strong>'ı (düşük öncelikli işin yükseği bekletmesi) otomatik çözer.</p>
+<div class="manpage src-apple"><div class="ref">dispatch · GLOBAL CONCURRENT QUEUES</div><p class="orig">The system manages a collection of global concurrent queues according to quality-of-service. … Blocks submitted to these queues are scheduled according to the quality of service.</p><p>Global queue'lar QoS'a göre ayrışır ve thread boşaldıkça blok başlatır; QoS, o blokları çalıştıran worker thread'lerin zamanlama önceliğini belirler. Önceliğin ham sayı değil anlamsal bir sınıf olması, sistemin tepkisellik ile enerjiyi birlikte dengelemesine ve override ile priority inversion'ı yönetmesine izin verir. QoS'un zamanlayıcıya nasıl düştüğü: [[macos-scheduler]].</p></div>
 
-<h3>4. Thread pool'u kim yönetir: pthread workqueue</h3>
-<p>GCD'nin asıl inceliği şudur: thread sayısını <code>libdispatch</code> kendi tutmaz. "Şu kadar çalıştırılabilir iş var" bilgisini çekirdeğe iletir; çekirdekteki <strong>pthread workqueue</strong> mekanizması CPU çekirdeği sayısına ve yüke bakarak kaç worker thread uyandıracağına karar verir. Bu yüzden her kütüphane kendi thread'lerini açmaz — sistem geneli tek bir havuz vardır. Yanlış kullanım (havuzdaki thread'leri bloklayan senkron/bekleyen işler yığmak) <strong>thread explosion</strong>'a yol açabilir: iş bitmediği için çekirdek sürekli yeni thread uyandırır.</p>
-<div class="manpage src-apple"><div class="ref">dispatch · FRAMEWORK</div><p class="orig">The dispatch framework allows blocks to be scheduled for asynchronous and concurrent execution. … Several queues are created by default, and applications may create additional queues for their own use.</p><p>Çatı, blokların asenkron ve eşzamanlı çalışmasını sağlar; birkaç kuyruk varsayılan olarak hazır gelir, uygulamalar kendi kuyruklarını ekleyebilir. "Kaç thread" sorusunun cevabı uygulamada değil, bu paylaşılan altyapıdadır.</p></div>
+<h3>4. Thread pool'u kim yönetir: pthread workqueue (çekirdek tarafı)</h3>
+<p>GCD'nin asıl inceliği şudur: thread sayısını <code>libdispatch</code> kendi tutmaz. "Şu kadar çalıştırılabilir iş var" bilgisini çekirdeğe iletir; XNU'daki <strong>pthread workqueue</strong> mekanizması CPU çekirdeği sayısına ve yüke bakarak kaç worker thread uyandıracağına karar verir. libdispatch bir <code>__workq_kernreturn</code> sistem çağrısıyla "thread isteği (thread request)" bırakır; çekirdek uygun QoS "kovasında" (bucket) bir worker thread'i oluşturur ya da uyandırır ve onu libdispatch'in giriş noktasına (<code>_dispatch_worker_thread2</code>) sokar.</p>
+<p>Burada iki politika vardır. <strong>Non-overcommit</strong> kuyruklar (global concurrent queue'lar) için çekirdek, aktif worker sayısını kabaca CPU çekirdeği sayısıyla sınırlar — amaç, çekirdek sayısından fazla çalışan thread tutup gereksiz bağlam değişimi yaratmamaktır. Özel olarak oluşturulan kuyruklar ise tarihsel olarak <strong>overcommit</strong>'tir: her birine, tüm çekirdekler meşgul olsa bile bir thread verilir (çünkü bunlar çoğunlukla bloklayan/bekleyen iş taşır). Bu yüzden "her kütüphane kendi thread'lerini açmaz" — sistem geneli, çekirdeğin yönettiği tek bir havuz vardır.</p>
+<div class="manpage src-code"><div class="ref">libdispatch · src/queue.c — _dispatch_root_queue_poke → __workq_kernreturn</div><p>libdispatch'in "kök kuyruğunda" (root queue) iş biriktiğinde, kuyruk çekirdeğe bir thread isteği gönderir; worker uyandığında <code>_dispatch_worker_thread2</code> ile libdispatch'e döner ve kuyruğu boşaltmaya (<code>_dispatch_root_queue_drain</code>) başlar. "Kaç thread" sorusunun cevabı uygulamada değil, XNU'nun pthread workqueue altsistemindedir — XNU'nun genel mimarisi: [[macos-xnu]].</p></div>
 
-<h3>5. Barrier, group, semaphore, source</h3>
+<h3>5. Thread explosion ve priority inversion tuzakları</h3>
+<p>Workqueue modelinin bedeli, yanlış kullanıldığında ortaya çıkar. Çekirdek "kaç thread" kararını <em>ilerleme</em> gözlemine göre verir: havuzdaki worker'lar iş yapıyor ama hiçbiri bitmiyorsa (çünkü hepsi bir kilitte, semaforda ya da senkron I/O'da <strong>bloklanmış</strong>), çekirdek "demek ki daha çok paralelliğe ihtiyaç var" diye yorumlar ve yeni worker uyandırır. Bu, kendini besleyen bir döngüdür: <strong>thread explosion</strong>. Her yeni worker bir stack ve zamanlama maliyetidir; süreç başına üst sınıra (tarihsel olarak birkaç yüz worker mertebesinde sabit bir tavan) dayanınca performans çöker, hatta kilitlenebilir.</p>
+<p>Kaçınmanın yolu, worker thread'leri asla bloklamamaktır: senkron bekleme yerine iş bitince <code>dispatch_async</code> ile geri dönmek, olayları <code>dispatch_source</code> ile beklemek (aşağıda), ve paralelliği sınırlamak için her işe bir kuyruk açmak yerine <strong>eşzamanlılık sayacı</strong> olarak bir <code>dispatch_semaphore</code> kullanmak. Benzer biçimde, düşük QoS'lu bir işin tuttuğu kilit yüksek QoS'lu bir işi beklettiğinde <strong>priority inversion</strong> doğar; GCD bunu QoS override ile hafifletir ama kilit tasarımını yanlış kurarsan yine de sıkışırsın.</p>
+
+<h3>6. Dispatch source: olay-güdümlü GCD (kqueue üstünde)</h3>
+<p>GCD yalnızca "şu işi çalıştır" değil, "şu olay olunca şu bloğu çalıştır" da diyebilir. <strong>Dispatch source</strong>, düşük seviyeli bir olay kaynağını bir kuyruğa bağlar ve olay geldiğinde handler bloğunu o kuyrukta çalıştırır — worker'ı meşgul tutmadan, bekleyerek değil olay-güdümlü (event-driven). Altında büyük ölçüde <strong>kqueue/kevent</strong> yatar; libdispatch, çekirdekten gelen olayları doğrudan workqueue'ye bağlar (kevent + workqueue entegrasyonu).</p>
+<div class="deflist">
+<div><dt>TIMER</dt><dd>Zamanlayıcı. <code>leeway</code> (tolerans) verirsin; sistem birden çok timer'ı bu tolerans içinde birleştirip (coalescing) CPU'yu daha az uyandırır — pil ömrü için kritik.</dd></div>
+<div><dt>READ / WRITE</dt><dd>Bir dosya tanımlayıcısı (fd) okunabilir/yazılabilir olduğunda tetiklenir. Soket ve pipe sunucularının temeli.</dd></div>
+<div><dt>SIGNAL / PROC / VNODE</dt><dd>Unix sinyali, bir sürecin durum değişimi, ya da bir dosyadaki değişiklik (silindi, yeniden adlandırıldı) olaylarını kuyruğa bağlar.</dd></div>
+<div><dt>MACH_RECV / MACH_SEND</dt><dd>Bir Mach port'una mesaj geldiğinde (veya gönderilebilir olduğunda) tetiklenir — XPC ve sistem servislerinin olay döngüsü bunun üstündedir. Mach port hakları ve mesajlaşma: [[macos-mach-ports]].</dd></div>
+<div><dt>MEMORYPRESSURE</dt><dd>Sistem bellek baskısına girince tetiklenir; uygulamalar önbelleklerini bu sinyalle boşaltır.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">libdispatch · src/source.c — dispatch_source_create</div><p>Her dispatch source, bir çekirdek olay mekanizmasını (çoğunlukla <code>kevent</code>) bir hedef kuyruğa sarmalar: olay geldiğinde handler bloğu o kuyruğa gönderilir. Böylece "bir fd'yi bekleyen thread" yerine, fd hazır olana kadar hiçbir worker tüketilmez. Bu, bir programın onlarca olayı az sayıda worker'la, bloklamadan izlemesini sağlar — raw pthread'de her biri için bir thread bloklamak zorunda kalırdın.</p></div>
+
+<h3>7. Barrier, group, semaphore, once</h3>
+<p>libdispatch, çekirdek primitiflerinin üstüne tanıdık senkronizasyon araçları kurar:</p>
 <ul>
-<li><strong>Barrier block</strong>: concurrent queue'da bir yazma bariyeri. Kendisi çalışırken kuyruktaki tüm okuma blokları durur — reader/writer kilidinin GCD karşılığı.</li>
-<li><strong>Dispatch group</strong>: birden çok asenkron işi gruplayıp "hepsi bitince şunu yap" demek.</li>
-<li><strong>Dispatch semaphore</strong>: sayaçlı klasik senkronizasyon; sınırlı bir kaynağa erişimi yönetmek için.</li>
-<li><strong>Dispatch source</strong>: dosya tanımlayıcısı, sinyal, timer, Mach port gibi düşük seviyeli olayları bir kuyruğa bağlayıp olay-güdümlü işlemek.</li>
+<li><strong>Barrier block</strong> (<code>dispatch_barrier_async</code>): concurrent queue'da bir yazma bariyeri. Kendisi çalışırken kuyruktaki tüm okuma blokları durur, bitince serbest kalır — reader/writer kilidinin GCD karşılığı. Paylaşılan bir yapıyı "çok okur, tek yazar" modeliyle korumanın kilitsiz yolu.</li>
+<li><strong>Dispatch group</strong>: birden çok asenkron işi gruplayıp "hepsi bitince şunu yap" demek (<code>dispatch_group_enter/leave</code> + <code>dispatch_group_notify</code>). Fan-out/join deseni.</li>
+<li><strong>Dispatch semaphore</strong>: sayaçlı klasik senkronizasyon. Hızlı yolda atomik bir sayaçtır; yalnızca gerçekten beklemek gerekince yavaş yolda bir çekirdek semaforuna düşer. Sınırlı bir kaynağa erişimi (veya eşzamanlılık derecesini) yönetmek için kullanılır.</li>
+<li><strong>dispatch_once</strong>: bir başlatma kodunun süreç ömründe yalnızca bir kez çalışmasını garanti eder (<code>dispatch_once_t</code> yordamıyla). Singleton kurulumunun kilitsiz, yarış-güvenli standardıdır; hızlı yol tek bir atomik okumadır.</li>
 </ul>
 
-<h3>6. Linux ile karşılaştırma</h3>
-<p>Linux'ta sistem geneli tek bir GCD yoktur; thread pool'ları kütüphaneler (veya libdispatch'in Linux portu, swift-corelibs-libdispatch) kendi kurar. Fikir aynıdır: bir görev kuyruğu + sınırlı bir worker thread havuzu. macOS'un farkı, bunu dile (block) ve çekirdeğe (workqueue) gömülü, tüm uygulama ve sistem servisleri için ortak tek bir altyapı olarak sunmasıdır.</p>`
+<h3>8. Target queue hiyerarşisi</h3>
+<p>Görünmeyen ama belirleyici bir kural: <em>her</em> kuyruğun bir <strong>hedef kuyruğu (target queue)</strong> vardır. Oluşturduğun bir serial queue, varsayılan olarak uygun QoS'lu bir global (kök) kuyruğu hedefler; blokların asıl çalışması için gereken worker thread o kök kuyruktan gelir. <code>dispatch_set_target_queue</code> ile bu zinciri sen kurabilirsin.</p>
+<p>Bu neden işe yarar? Birçok ayrı kuyruğu tek bir serial queue'ya hedeflersen, hepsi o seri boğazdan teker teker geçer — dağınık bileşenleri tek bir "serileştirme noktasında" birleştirmenin temiz yolu. Dikkat edilecek nokta: bir serial queue'nun <em>dışlama (exclusivity)</em> garantisini kuyruğun kendisi uygular; hedef zinciri yalnızca işin hangi worker havuzunda ve hangi QoS'ta koşacağını belirler, "aynı anda tek blok" kuralını değil.</p>
+<div class="manpage src-code"><div class="ref">libdispatch · src/queue.c — dispatch_set_target_queue</div><p>Kuyruklar bir ağaç oluşturur: yapraklar senin kuyrukların, kök ise QoS'a göre ayrılmış global kuyruklardır. Bir blok, hedef zinciri boyunca aşağı süzülür ve en sonunda bir kök kuyruk çekirdekten thread ister. Bu hiyerarşi, hem QoS'un nasıl miras alındığını hem de worker'ların nereden geldiğini tek bir modelde toplar.</p></div>
+
+<h3>9. Raw pthread ile karşılaştırma ve libdispatch'in Linux portu</h3>
+<p>Doğrudan <strong>pthread</strong> kullanınca her görev için bir thread'i sen <code>pthread_create</code> ile açar, <code>pthread_join</code> ile toplar, sayısını ve ömrünü elle yönetirsin. Naif tasarım tam da GCD'nin kaçındığı tuzağa düşer: görev başına bir thread → yüzlerce thread → bağlam değişimi ve bellek israfı. GCD, "thread yerine iş tanımla" diyerek bu yönetimi çekirdeğe devreder. pthread'in kullanıcı-alanı kilitleri ve thread modeli (ve Linux'taki futex karşılığı): [[linux-threads]]. GCD'nin dayandığı senkronizasyon primitiflerinin genel kuramı: [[linux-sync]].</p>
+<p>libdispatch açık ve taşınabilir bir kütüphanedir; Linux'ta <strong>swift-corelibs-libdispatch</strong> olarak çalışır (Swift eşzamanlılığının altında da yatar). Ama Linux'ta XNU'nun pthread workqueue'si yoktur: port, worker thread havuzunu <em>kendi</em> kullanıcı-alanı yöneticisiyle tutar ve dispatch source'lar için <code>kqueue</code> yerine <code>epoll</code> kullanır. Fikir aynıdır — görev kuyruğu + sınırlı worker havuzu — ama macOS'un farkı, bunu dile (block), çekirdeğe (workqueue) ve tüm sistem servislerine ortak tek bir altyapı olarak gömmesidir. Linux'taki thread/zamanlama tarafı: [[linux-scheduler]].</p>`
   },
   underHood: {
-    html: '<p class="prose">GCD\'nin kullanıcı tarafı <code>libdispatch</code> kütüphanesindedir; blokları kuyruklarda tutar ve çalıştırılacakları thread\'leri çekirdekten ister. Thread havuzunu doğrudan GCD değil, çekirdekteki <strong>pthread workqueue</strong> mekanizması yönetir: GCD "şu kadar iş var" der, çekirdek kaç thread uyandıracağına CPU yüküne bakarak karar verir.</p>' +
-      '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/dispatch/dispatch_async" target="_blank" rel="noopener">dispatch_async()</a><span class="where">libdispatch</span><p>Bloğu kopyalar (heap\'e taşır) ve hedef kuyruğun sonuna ekler; hemen döner.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">dispatch_queue · invoke</span><span class="where">libdispatch</span><p>Kuyruk çalıştırılabilir olduğunda bir worker thread ister.</p></div></li>' +
-      '<li class="boundary"><div>kullanıcı → çekirdek · workqueue</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">pthread_workqueue</span><span class="where">XNU · bsd/pthread</span><p>Çekirdek, CPU çekirdeği sayısı ve yüke göre worker thread uyandırır veya uyutur. GCD\'nin "sihri" buradadır.</p></div></li>' +
-      '</ol>' +
-      '<p class="prose" style="margin-top:14px">Linux\'ta doğrudan karşılığı yoktur ama fikir tanıdıktır: bir <strong>iş parçacığı havuzu (thread pool)</strong> + bir görev kuyruğu. GCD bunu dile ve çekirdeğe gömülü, sistem geneli tek bir havuz olarak sunar; böylece her kütüphane kendi thread\'lerini açıp sistemi boğmaz.</p>'
+    html: `<p class="prose">GCD'nin kullanıcı tarafı <code>libdispatch</code> kütüphanesindedir; blokları kuyruklarda tutar ve çalıştırılacakları thread'leri çekirdekten ister. Bir <code>dispatch_async</code> çağrısının bloğu kuyruğa koymaktan worker thread'de çalışmaya kadar izlediği yol şudur:</p>
+      <ol class="chain">
+      <li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://developer.apple.com/documentation/dispatch/1453057-dispatch_async" target="_blank" rel="noopener">dispatch_async()</a><span class="where">libdispatch · src/queue.c</span><p>Bloğu <code>Block_copy</code> ile heap'e taşır (stack kopyası ölse de yaşasın diye), bir "continuation" nesnesine sarar ve hedef kuyruğun sonuna atomik olarak ekler. Hemen döner — çağıran beklemez.</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">_dispatch_queue_push → wakeup</span><span class="where">libdispatch</span><p>Kuyruk "çalıştırılabilir iş var" durumuna geçer. Zaten aktif değilse, hedef zincirini izleyerek bir kök (root) kuyruğa kadar iner ve oradan thread talep etmeyi tetikler.</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">_dispatch_root_queue_poke → __workq_kernreturn</span><span class="where">libdispatch → syscall</span><p>Kök kuyruk çekirdeğe bir "thread isteği" bırakır: uygun QoS kovasında bir worker lazım. Bu, kullanıcı alanından çekirdeğe geçiş noktasıdır.</p></div></li>
+      <li class="boundary"><div>kullanıcı → çekirdek · pthread workqueue</div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">pthread workqueue</span><span class="where">XNU · bsd/pthread + libpthread</span><p>Çekirdek, CPU çekirdeği sayısı, yük ve QoS'a göre bir worker thread uyandırır veya yeni oluşturur (non-overcommit için ~çekirdek sayısıyla sınırlı). GCD'nin "sihri" burada, uygulamada değil.</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">_dispatch_worker_thread2 → _dispatch_root_queue_drain</span><span class="where">libdispatch</span><p>Uyanan worker libdispatch'e döner, kuyruktan continuation'ları çeker ve her birinin bloğunu — yani block struct'ındaki <code>invoke</code> işaretçisini — çağırır. Senin kodun artık bu worker thread üstünde çalışıyordur; bitince <code>Block_release</code>.</p></div></li>
+      </ol>
+      <p class="prose" style="margin-top:14px">Özet: libdispatch yalnızca "muhasebeyi" (blok kopyalama, kuyruk, QoS, hedef zinciri) yapar; "kaç thread" kararını XNU'nun pthread workqueue'si verir. Bu iş bölümü, neden tek tek uygulamaların thread sayısını yönetmediğini ve neden tüm sistemin tek bir paylaşılan worker havuzunu kullandığını açıklar. Worker'ı bloklayan iş (senkron bekleme) bu modeli bozar — thread explosion tam burada doğar.</p>`
   },
   tryIt: {
     items: [
-      { h3: '1. Seri vs eşzamanlı farkı', p: 'Aynı blokları önce seri sonra eşzamanlı kuyruğa ver; çıktı sırasına bak. Seri\'de sıra korunur, eşzamanlıda karışır.',
-        shells: [{ label: 'gcd.c (macOS\'ta derle)', copy: 'clang gcd.c -o gcd && ./gcd', pre: '<span class="c">$</span> clang gcd.c -o gcd &amp;&amp; ./gcd   <span class="c"># temsilî</span>\nseri:  A B C        <span class="c"># her zaman bu sıra</span>\neş:    C A B        <span class="c"># sıra çalışmaya göre değişir</span>' }] },
-      { h3: '2. Hangi thread\'desin?', p: 'Bir blok içinde thread kimliğini yazdır; ana kuyruğun hep ana thread\'de, global kuyruğun farklı thread\'lerde çalıştığını gör.',
-        shells: [{ label: 'terminal (macOS)', copy: 'dispatch_async(dispatch_get_main_queue(), ^{ NSLog(@"%@", [NSThread currentThread]); });', pre: '<span class="c"># main queue → isMainThread = YES</span>\n<span class="c"># global queue → ayri worker thread</span>' }] }
+      { h3: '1. Seri vs eşzamanlı farkı (macOS)', p: 'Aynı blokları önce seri sonra eşzamanlı kuyruğa ver; çıktı sırasına bak. Seri\'de sıra korunur, eşzamanlıda çalışmaya göre karışır. Kaydet, derle, çalıştır (blocks macOS clang\'da açıktır):',
+        shells: [
+          { label: 'gcd_demo.c', copy: '#include <dispatch/dispatch.h>\n#include <stdio.h>\n#include <unistd.h>\n\nint main(void) {\n    dispatch_queue_t s = dispatch_queue_create("seri", NULL); // serial\n    dispatch_queue_t c = dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0); // concurrent\n\n    for (int i = 0; i < 3; i++) {\n        int n = i;\n        dispatch_async(s, ^{ usleep(1000*(3-n)); printf("seri %d\\n", n); });\n    }\n    for (int i = 0; i < 3; i++) {\n        int n = i;\n        dispatch_async(c, ^{ usleep(1000*(3-n)); printf("es   %d\\n", n); });\n    }\n    sleep(1); // bloklarin bitmesini bekle\n    return 0;\n}',
+            pre: '<span class="c">// gcd_demo.c — ayni isler, iki kuyruk turu</span>\n<span class="pa">#include</span> &lt;dispatch/dispatch.h&gt;\n...\n<span class="y">for</span> (int i=0;i&lt;3;i++) dispatch_async(s, ^{ ... <span class="g">"seri %d"</span> ...; });\n<span class="y">for</span> (int i=0;i&lt;3;i++) dispatch_async(c, ^{ ... <span class="g">"es   %d"</span> ...; });' },
+          { label: 'terminal · macOS (temsilî çıktı)', copy: 'clang gcd_demo.c -o gcd_demo && ./gcd_demo', pre: '<span class="c">$</span> clang gcd_demo.c -o gcd_demo &amp;&amp; ./gcd_demo\nseri 0\nseri 1\nseri 2          <span class="c"># seri: HER ZAMAN 0,1,2 — sira korunur</span>\nes   2\nes   0\nes   1          <span class="c"># eszamanli: sira calismaya gore degisir</span>' }
+        ] },
+      { h3: '2. Hangi thread\'de ve hangi QoS\'ta? (macOS)', p: 'Bir blok içinde thread kimliğini ve QoS\'u yazdır; ana kuyruğun ana thread\'de, global kuyruğun ayrı worker thread\'lerde çalıştığını gör.',
+        shells: [
+          { label: 'qos_demo.c', copy: '#include <dispatch/dispatch.h>\n#include <pthread/qos.h>\n#include <pthread.h>\n#include <stdio.h>\n\nvoid tag(const char *q) {\n    qos_class_t qos = qos_class_self();\n    printf("%-8s thread=%p  main=%d  qos=%u\\n",\n           q, (void*)pthread_self(), pthread_main_np(), qos);\n}\n\nint main(void) {\n    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ tag("global"); });\n    dispatch_async(dispatch_get_main_queue(), ^{ tag("main"); });\n    dispatch_main(); // ana run loop\'u calistir\n}',
+            pre: '<span class="c">// qos_demo.c — thread kimligi + QoS sinifi</span>\nqos_class_t qos = qos_class_self();\nprintf(<span class="g">"thread=%p main=%d qos=%u"</span>, pthread_self(), pthread_main_np(), qos);' },
+          { label: 'terminal · macOS (temsilî çıktı)', copy: 'clang qos_demo.c -o qos_demo && ./qos_demo', pre: '<span class="c">$</span> ./qos_demo\nglobal   thread=0x16b2f  main=0  qos=0x11   <span class="c"># ayri worker, QOS_CLASS_UTILITY</span>\nmain     thread=0x1e0f0  main=1  qos=0x21   <span class="c"># ana thread, yuksek QoS</span>\n<span class="c"># qos degerleri: enum ham sayilari (QOS_CLASS_UTILITY=0x11 vb.)</span>' }
+        ] },
+      { h3: '3. Deadlock\'u gör: aynı seri kuyruğa sync (macOS)', p: 'Üstünde çalıştığın kuyruğa dispatch_sync yapmak kilitlenir. Bu programı çalıştır: ikinci satıra hiç varamaz, asılı kalır (Ctrl-C ile kır). "Kaputun altında" anlatılan karşılıklı beklemeyi kendi gözünle görürsün.',
+        shells: [
+          { label: 'deadlock.c', copy: '#include <dispatch/dispatch.h>\n#include <stdio.h>\n\nint main(void) {\n    dispatch_queue_t q = dispatch_queue_create("seri", NULL);\n    dispatch_sync(q, ^{\n        printf("dis blok: buradayim\\n");\n        dispatch_sync(q, ^{           // AYNI seri kuyruga, ic ice sync\n            printf("ic blok: buraya asla varamam\\n");\n        });\n    });\n    return 0;\n}',
+            pre: '<span class="c">// deadlock.c — ayni seri kuyruga ic ice dispatch_sync</span>\ndispatch_sync(q, ^{\n    dispatch_sync(q, ^{ ... });   <span class="c">// kuyruk mesgul: kendini bekler</span>\n});' },
+          { label: 'terminal · macOS (gerçek davranış)', copy: 'clang deadlock.c -o deadlock && ./deadlock', pre: '<span class="c">$</span> ./deadlock\ndis blok: buradayim\n<span class="c"># ...asili kaldi. "ic blok" satiri asla yazdirilmaz.</span>\n<span class="c"># ^C  (deadlock: dis blok bitmeyi bekler, sync donmeyi bekler)</span>' }
+        ] },
+      { h3: '4. Worker havuzunu ve kuyruk adlarını gözle (macOS)', p: 'Çalışan bir sürecin worker thread\'lerini ve hizmet verdikleri dispatch kuyruklarını sample ile dök. Worker\'ları bloklayan kötü kodda buradaki thread sayısının şiştiğini (thread explosion) görürsün. sample bir macOS geliştirici aracıdır.',
+        shells: [
+          { label: 'terminal · macOS (temsilî çıktı)', copy: 'sample $(pgrep -n gcd_demo) 1', pre: '<span class="c">$</span> sample $(pgrep -n gcd_demo) 1\nCall graph:\n  Thread_0  DispatchQueue "com.apple.main-thread"\n  Thread_1  DispatchQueue "seri"\n  Thread_2  DispatchQueue "com.apple.root.utility-qos"\n<span class="c"># her worker, o an hizmet verdigi kuyrugun adiyla gorunur</span>\n<span class="c"># lldb altinda da: (lldb) thread list → her thread\'in kuyruk adini gosterebilir</span>' }
+        ] }
     ]
   },
   quiz: {
     questions: [
       { q: 'Seri (serial) bir kuyruğa <code>dispatch_async</code> ile verilen bloklar nasıl çalışır?', opts: ['Hepsi paralel', 'Teker teker, sırayla', 'Rastgele'], answer: 'Teker teker, sırayla',
         ok: 'Doğru. Seri kuyruk aynı anda tek blok çalıştırır; bu yüzden paylaşılan veriyi kilit kullanmadan korumanın temiz bir yoludur.', no: 'İpucu: "seri" kelimesi sırayı ima eder. Paralel olan eşzamanlı kuyruktur.' },
-      { q: 'UI (arayüz) güncellemesi hangi kuyrukta yapılmalıdır?', opts: ['Herhangi bir global kuyruk', 'Ana kuyruk (main queue)', 'Yeni bir seri kuyruk'], answer: 'Ana kuyruk (main queue)',
-        ok: 'Doğru. Arayüze yalnızca ana thread\'den dokunulabilir; ana kuyruk her zaman ana thread\'de çalışır. Arka plan işi bitince sonucu buraya yollarsın.', no: 'İpucu: UI yalnızca ana thread\'de güvenlidir. Hangi kuyruk hep ana thread\'de çalışır?' },
+      { q: 'Üstünde çalıştığın bir seri kuyruğa (veya main queue\'ya) <code>dispatch_sync</code> yaparsan ne olur?', opts: ['Blok paralel çalışır', 'Deadlock (karşılıklı bekleme)', 'Hata döner, çağrı başarısız olur'], answer: 'Deadlock (karşılıklı bekleme)',
+        ok: 'Doğru. Kuyruk, o an çalıştırdığın bloğun bitmesini bekler; sen ise sync\'in dönmesini beklersin. İkisi birbirini bekler — klasik GCD deadlock\'u. Sonucu main\'e hep async yollarsın.', no: 'İpucu: kuyruk meşgul, sen de bekliyorsun. İkisi birbirini beklerse buna ne denir?' },
       { q: 'GCD\'de iş parçacığı havuzunun kaç thread çalıştıracağına asıl kim karar verir?', opts: ['Uygulama', 'libdispatch tek başına', 'Çekirdek (pthread workqueue)'], answer: 'Çekirdek (pthread workqueue)',
-        ok: 'Doğru. GCD çekirdeğe "iş var" der; çekirdek CPU yükü ve çekirdek sayısına göre worker thread uyandırır. Bu yüzden thread\'leri sen yönetmezsin.', no: 'İpucu: GCD iş ister ama thread sayısını yüke göre ayarlayan daha alttaki katman hangisi?' }
+        ok: 'Doğru. libdispatch çekirdeğe "iş var" der; XNU\'nun pthread workqueue\'si CPU yükü ve çekirdek sayısına göre worker uyandırır. Bu yüzden thread\'leri sen yönetmezsin.', no: 'İpucu: libdispatch iş ister ama thread sayısını yüke göre ayarlayan daha alttaki katman hangisi?' },
+      { q: 'Worker thread\'leri senkron bekleme/kilitle sürekli bloklamak neye yol açar?', opts: ['Thread explosion', 'Daha hızlı yürütme', 'Blokların kaybolması'], answer: 'Thread explosion',
+        ok: 'Doğru. Worker\'lar bloklanıp ilerleme olmayınca çekirdek "daha çok paralellik gerek" diye yeni thread\'ler uyandırır; sayı tavana dayanır ve performans çöker. Çözüm: worker\'ı bloklamamak (async, dispatch_source, semaphore ile sınırlama).', no: 'İpucu: iş bitmiyor diye çekirdek sürekli yeni worker açarsa havuz nasıl büyür?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 6', title: 'Bellek: libmalloc ve sıkıştırma', desc: 'Nano zone, bellek bölgeleri, bellek baskısı (memory pressure) ve Jetsam.' },
   sources: [
-    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'Bölüm 8' },
-    { href: 'https://developer.apple.com/documentation/dispatch', text: 'Apple — Dispatch (GCD)' },
-    { href: 'https://github.com/apple-oss-distributions/libdispatch', text: 'libdispatch kaynağı', note: 'apple-oss' },
-    { href: 'https://developer.apple.com/documentation/dispatch/dispatchqos', text: 'Apple — Quality of Service', note: 'QoS sınıfları' }
+    { href: 'https://developer.apple.com/documentation/dispatch', text: 'Apple — Dispatch (GCD)', note: 'resmi API' },
+    { href: 'https://github.com/apple-oss-distributions/libdispatch', text: 'libdispatch kaynağı', note: 'apple-oss (birincil)' },
+    { href: 'https://github.com/apple/swift-corelibs-libdispatch', text: 'swift-corelibs-libdispatch', note: 'Linux/çapraz port' },
+    { href: 'https://github.com/apple-oss-distributions/libclosure', text: 'libclosure kaynağı', note: 'block çalışma zamanı' },
+    { href: 'https://clang.llvm.org/docs/Block-ABI-Apple.html', text: 'clang — Block ABI (Apple)', note: 'block bellek düzeni' },
+    { href: 'https://developer.apple.com/documentation/dispatch/dispatchqos', text: 'Apple — Quality of Service', note: 'QoS sınıfları' },
+    { href: 'https://github.com/apple-oss-distributions/libpthread', text: 'libpthread kaynağı', note: 'pthread workqueue (çekirdek)' },
+    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'GCD / workqueue (paraphrase)' }
   ],
   pageTitle: 'GCD ve Dispatch'
 };

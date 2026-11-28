@@ -20,8 +20,18 @@
 .tq .slot { font-family: var(--f-mono); font-size: 12.5px; border: 1.5px solid var(--line); border-radius: var(--r); background: var(--surface); padding: 7px 10px; display: flex; justify-content: space-between; gap: 8px; }
 .tq .slot.armed { border-color: var(--warn); background: var(--warn-soft); color: var(--warn); }
 .tq .slot.fired { border-color: var(--track); background: var(--track-soft); color: var(--track); }
+/* saat ailesi / bit şeridi görseli (linux-vm'den) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -30,7 +40,7 @@ var MODULE = {
   eyebrow: 'Modül 16 · Linux · Zaman ve zamanlayıcılar',
   titleHTML: 'Zaman: çekirdek saati nasıl tutar ve <code>timer</code> nasıl ateşler?',
   lede: 'Bir süreç 2 saniye uyuduğunda, çekirdek bunu nasıl ölçer? Bir ağ zaman aşımı tam zamanında nasıl tetiklenir? Bu modülde iki ayrı saat kavramını (monotonic ve realtime), çekirdeğin donanım sayaçlarını zamana nasıl çevirdiğini ve bir timer\'ın kuyruğa girip ateşlemesini izleyeceksin — sonra kendi makinende saatleri okuyacaksın.',
-  meta: ['~15 dk', 'ön koşul: kesmeler, süreç kavramı', 'çekirdek: Linux 6.x'],
+  meta: ['~25 dk', 'ön koşul: kesmeler, süreç kavramı', 'mimari: x86-64', 'derinlik: man + çekirdek kaynağı + deney'],
   intuition: {
     paras: [
       'Çekirdeğin elinde serbest akan bir donanım sayacı vardır (örneğin CPU\'nun TSC\'si): sürekli tıklayan bir metronom. Çekirdek bu sayacı bir <strong>clocksource</strong> olarak soyutlar ve ondan "şu an ne zaman?" sorusunun cevabını üretir. Ayrı olarak, programlanabilir bir donanım (<strong>clockevents</strong>) "N nanosaniye sonra beni kes" diyebilir; işte zamanlayıcılar (timer) bunun üstüne kurulur.',
@@ -89,53 +99,112 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: sayaçtan saate, tick\'ten timer\'a",
-    html: `<p class="lead">Çekirdeğin zaman altyapısı iki soruya cevap verir: "şu an ne zaman?" (timekeeping) ve "N sonra beni uyandır" (timer). İlki clocksource\'tan okunur, ikincisi clockevents donanımıyla kurulur. Araya jiffies, tickless çekirdek ve vDSO hızlandırması girer. Bu bölüm bu katmanları ayrıntılandırır.</p>
+    html: `<p class="lead">Çekirdeğin zaman altyapısı iki soruya cevap verir: «şu an ne zaman?» (timekeeping, okuma tarafı) ve «N sonra beni uyandır» (timer, uyandırma tarafı). İlki bir <strong>clocksource</strong>\'tan okunur, ikincisi bir <strong>clockevents</strong> aygıtıyla programlanır. Araya jiffies, tick, tickless çekirdek, hrtimer ve vDSO girer. Bu bölüm bu katmanları man sayfası, çekirdek dokümanı ve kaynak kodu seviyesinde açar.</p>
 
 <h3>1. jiffies ve HZ: en kaba zaman birimi</h3>
-<p>Tarihsel olarak çekirdek zamanı <strong>jiffies</strong> ile sayar: periyodik bir timer interrupt (tick) her geldiğinde artan global bir sayaç. Tick frekansı derleme zamanı sabiti <strong>HZ</strong> ile belirlenir (tipik olarak 100, 250 veya 1000) — yani <code>HZ=1000</code> ise her jiffy 1 ms\'tir. jiffies kaba ama ucuzdur; zaman aşımı gibi milisaniye hassasiyeti yeten işler için hâlâ kullanılır.</p>
-<div class="manpage"><div class="ref">docs · linux-insides · jiffies</div><p class="orig">[jiffies] holds the number of ticks that have occurred since the system booted.</p><p>jiffies açılıştan beri geçen tick sayısıdır. Gerçek saniyeye çevirmek için HZ\'e bölersin: <code>saniye = jiffies / HZ</code>. Düşük çözünürlüğü (bir tick\'ten ince ölçemez) yüzünden modern kod hassas iş için hrtimer\'a geçmiştir.</p></div>
+<p>Tarihsel olarak çekirdek zamanı <strong>jiffies</strong> ile sayar: periyodik bir <strong>timer interrupt</strong> (tick) her geldiğinde artan global bir sayaç. Tick frekansı derleme zamanı sabiti <strong>HZ</strong> ile belirlenir — <code>CONFIG_HZ</code> tipik olarak 100, 250, 300 veya 1000\'dir; yani <code>HZ=1000</code> ise her jiffy 1 ms, <code>HZ=250</code> ise 4 ms sürer. Yüksek HZ daha ince zamanlayıcı çözünürlüğü ama daha çok kesme (gürültü, güç) demektir; sunucular sık sık 250\'de kalır, masaüstü/az gecikme isteyen sistemler 1000\'i seçer.</p>
+<p>jiffies ucuzdur ama kabadır: bir tick\'ten ince ölçemez. 32-bit <code>jiffies</code> HZ=1000\'de yaklaşık 49 günde başa sarar (wraparound); çekirdek bunu güvenle karşılaştırmak için <code>time_after()</code>/<code>time_before()</code> makrolarını ve 64-bit <code>jiffies64</code>\'ü kullanır. Hatta <code>jiffies</code> açılışta sıfırdan değil, başa-sarma hatalarını erken yakalamak için açılıştan 5 dk sonra sarılacak bir değerden başlatılır.</p>
+<div class="manpage src-code"><div class="ref">include/linux/jiffies.h — HZ, jiffies, INITIAL_JIFFIES</div><p>Çekirdek <code>jiffies</code>\'i global bir <code>unsigned long</code> olarak tutar ve <code>INITIAL_JIFFIES</code>\'i <code>(unsigned long)(-300*HZ)</code> ile başlatır — yani açılıştan ~5 dakika sonra başa sarar ki wraparound hataları geliştirmede hemen görünsün. Saniyeye çevirmek için <code>jiffies / HZ</code>; ters yönde <code>msecs_to_jiffies()</code> gibi yardımcılar kullanılır.</p></div>
+<p>Dikkat: kullanıcı alanının gördüğü <code>sysconf(_SC_CLK_TCK)</code> (yani <code>getconf CLK_TCK</code>) değeri bu çekirdek içi HZ <em>değildir</em>; o <strong>USER_HZ</strong>\'tir ve Linux\'ta <code>times()</code> arayüzü için neredeyse her zaman 100\'e sabitlenmiştir — <code>CONFIG_HZ</code> ne olursa olsun. İkisini karıştırmak klasik bir hatadır.</p>
 
-<h3>2. clocksource: "şu an"ın okunduğu yer</h3>
-<p>Hassas ve geri gitmeyen zaman jiffies\'ten değil, bir <strong>clocksource</strong>\'tan gelir. Clocksource, serbest akan bir donanım sayacının çekirdek soyutlamasıdır; çekirdek birden çok aday arasından (TSC, HPET, ACPI PM timer...) en iyi çözünürlüklü ve kararlı olanı seçer. x86\'da genellikle <strong>TSC</strong> (Time Stamp Counter) kazanır çünkü en hızlı okunandır.</p>
-<div class="manpage"><div class="ref">docs · linux-insides · clocksource</div><p class="orig">[A clocksource is a] hardware abstraction for a free-running counter.</p><p>Clocksource yalnızca "sayaç şu an kaçta?" sorusunu cevaplar — kesme üretmez. Çekirdek bu ham sayacı bir çarpan/kaydırma (mult/shift) ile nanosaniyeye çevirir. Hangi clocksource\'un seçildiğini <code>/sys/devices/system/clocksource/.../current_clocksource</code>\'tan görebilirsin.</p></div>
-
-<h3>3. İki zaman tabanı: MONOTONIC ve REALTIME</h3>
-<p>Aynı clocksource\'tan çekirdek birkaç mantıksal saat türetir. İkisi en kritiktir ve farkları süre ölçümünde hayatidir:</p>
+<h3>2. Tick ve tickless çekirdek (NO_HZ)</h3>
+<p>Klasik "tick", HZ frekansında gelen periyodik bir clockevents kesmesidir ve her gelişinde bir dizi iş tetikler: bir CPU (<code>tick_do_timer_cpu</code>) <code>jiffies</code> ile duvar zamanını ilerletir, zamanlayıcı dürtülür (bkz. [[linux-scheduler]]), süreç muhasebesi (user/sys zamanı) işlenir, timer wheel softirq\'i uyandırılır ve RCU ilerletilir. Yani tick, çekirdeğin "kalp atışı"dır ve bir kesmedir: bkz. [[linux-interrupts]].</p>
+<p>Ama CPU boştayken bile saniyede 1000 kez kesilmek güç israfıdır. Çözümler:</p>
 <div class="deflist">
-<div><dt>CLOCK_MONOTONIC</dt><dd>Açılıştan beri tek yönlü ilerler; ayarlanamaz, geri gitmez. İki olay arası <strong>süreyi</strong> ölçmek için tek doğru seçenektir.</dd></div>
-<div><dt>CLOCK_REALTIME</dt><dd>Takvim/duvar saati. NTP düzeltmesi veya leap second ile ileri/geri <strong>sıçrayabilir</strong>. Zaman damgası, dosya tarihi, "saat kaç?" için uygundur; süre ölçümü için değil.</dd></div>
+<div><dt>CONFIG_HZ_PERIODIC</dt><dd>Eski davranış: tick hep çalışır, CPU boşta olsa bile. Basit ama güç dostu değil.</dd></div>
+<div><dt>CONFIG_NO_HZ_IDLE (varsayılan)</dt><dd>Dyntick-idle: bir CPU boşa düşünce periyodik tick durdurulur, yalnızca bir sonraki gerçek iş (en yakın timer) için tek bir clockevents kesmesi programlanır. Boş CPU gereksiz yere uyanmaz.</dd></div>
+<div><dt>CONFIG_NO_HZ_FULL</dt><dd>Uyarlanır tick (adaptive): bir CPU\'da çalışmaya hazır tek bir görev varsa tick o CPU\'da da durdurulur — HPC, gerçek zamanlı ve düşük gecikme iş yükleri için. Bedeli: <code>jiffies</code> ve timekeeping\'i sürdürmek için en az bir CPU hâlâ tick almak zorundadır (timekeeping CPU); <code>nohz_full=</code> önyükleme parametresiyle CPU\'lar seçilir.</dd></div>
+</div>
+<p>Derin uyku (C-state) modunda CPU\'nun yerel timer\'ı (lapic) durabilir; o zaman <strong>tick broadcast</strong> devreye girer: her zaman açık kalan bir aygıt (ör. HPET) uyuyan çekirdekleri süresi gelince uyandırır. Bu, <code>clock_event_device</code>\'ın <code>CLOCK_EVT_FEAT_C3STOP</code> bayrağıyla işaretlenir.</p>
+<div class="manpage src-docs"><div class="ref">kernel.org · timers/no_hz — NO_HZ: Reducing Scheduling-Clock Ticks</div><p>Çekirdek dokümanı üç kipi (periodic, idle-dynticks, full-dynticks) ve full-dynticks\'in sınırlarını anlatır: timekeeping\'i canlı tutmak için bir CPU tick almaya devam etmelidir ve çoğu <code>nohz_full</code> CPU\'su yalnızca tek görevliyken tick\'ten kurtulur.</p></div>
+
+<h3>3. clocksource: "şu an"ın okunduğu yer</h3>
+<p>Hassas ve geri gitmeyen zaman jiffies\'ten değil, bir <strong>clocksource</strong>\'tan gelir. Clocksource, serbest akan bir donanım sayacının çekirdek soyutlamasıdır: yalnızca <code>.read()</code> ile "sayaç kaçta?" sorusunu cevaplar, kesme üretmez. Çekirdek bu ham sayacı bir çarpan/kaydırma (<code>mult</code>/<code>shift</code>) ile nanosaniyeye çevirir: <code>ns = (cycles * mult) &gt;&gt; shift</code>. Bu tamsayı aritmetiği, her okumada pahalı bölme yapmamak içindir.</p>
+<p>x86\'da birkaç aday vardır ve çekirdek en yüksek <code>rating</code>\'e sahip, kararlı olanı seçer:</p>
+<div class="deflist">
+<div><dt>TSC (Time Stamp Counter)</dt><dd>CPU içi, <code>rdtsc</code> ile tek komutta okunur — en hızlısı, tercih edilen. Ancak yalnızca "invariant/constant TSC" (frekanstan ve C-state\'ten bağımsız sabit hız) varsa clocksource olarak güvenilir.</dd></div>
+<div><dt>HPET</dt><dd>High Precision Event Timer: TSC\'ye göre yavaş okunur (MMIO) ama kararlıdır; broadcast için de kullanılabilir.</dd></div>
+<div><dt>acpi_pm</dt><dd>ACPI Power Management timer: eski, yavaş ama çok güvenilir bir yedek.</dd></div>
+</div>
+<p>Çekirdek bir <strong>clocksource watchdog</strong>\'u ile TSC\'yi bilinen-iyi bir kaynağa (HPET/acpi_pm) karşı sürekli doğrular; TSC sürüklenirse (unstable) onu düşürüp bir sonrakine geçer. O an seçili ve mevcut adayları <code>/sys/devices/system/clocksource/clocksource0/</code> altında görürsün.</p>
+<div class="manpage src-code"><div class="ref">include/linux/clocksource.h — struct clocksource</div><p><code>struct clocksource</code> alanları: <code>read</code> (ham sayacı okur), <code>mask</code> (kaç bit anlamlı), <code>mult</code>/<code>shift</code> (nanosaniye dönüşümü) ve <code>rating</code> (seçim için kalite puanı; TSC gibi hızlı/kararlı kaynaklar daha yüksek alır). Çekirdek kayıtlı kaynaklar arasından en yüksek rating\'liyi aktifleştirir.</p></div>
+
+<h3>4. clockevents: uyandırma tarafı</h3>
+<p>Okuma tarafı clocksource ise, <strong>uyandırma</strong> tarafı <strong>clockevents</strong>\'tir: "N nanosaniye sonra bir kesme üret" diyebilen programlanabilir donanım (<code>struct clock_event_device</code>, <code>set_next_event()</code>). İki çalışma kipi vardır: <em>periodic</em> (sabit aralıkla tekrar eden tick için) ve <em>oneshot</em> (tek seferlik, tickless ve hrtimer için). x86\'da tipik aygıtlar: her CPU\'nun kendi <strong>lapic timer</strong>\'ı (hızlı ama derin uykuda durabilir), <strong>HPET</strong> (broadcast yeteneği), ve eski <strong>PIT</strong>. Bir timer ateşlemesi dizisi hep buradan geçer: çekirdek en yakın süreyi clockevents\'e yükler, süre dolunca kesme gelir, çekirdek o süresi dolan timer\'ı çalıştırır. Lab\'daki <code>nanosleep</code>\'in uyanışı tam olarak bu kesmedir.</p>
+
+<h3>5. timekeeping ve ktime: ham sayaçtan nanosaniyeye</h3>
+<p>Çekirdeğin "şu an" cevabını üreten çekirdek bileşen <strong>timekeeping</strong>\'tir. Merkezinde <code>struct timekeeper</code> durur: seçili clocksource\'un son okunan değeri (<code>cycle_last</code>), <code>mult</code>/<code>shift</code> ve biriken temel zaman. Her timekeeping güncellemesinde (tick ya da clocksource adımı) sayaç okunur, geçen cycle nanosaniyeye çevrilip tabana eklenir. Bu yapı bir <strong>seqlock</strong> (<code>tk_core.seq</code>) ile korunur: okuyucular kilit almadan, yalnızca bir sayaç tutarsızlık gösterirse tekrar okur (bkz. [[linux-sync]]).</p>
+<p>Önemli ayrıntı: monotonic ve realtime <em>aynı</em> cycle sayımından türetilir — realtime = monotonic + bir ofset. Bu yüzden ikisi arasındaki ilişki atomik kalır. Çekirdek içi kodun zamanı <code>ktime_t</code> ile taşınır: artık basit bir 64-bit işaretli nanosaniye sayısıdır ve <code>ktime_get()</code> (monotonic), <code>ktime_get_real()</code> (realtime), <code>ktime_get_boottime()</code> gibi erişimcilerle okunur.</p>
+<div class="manpage src-docs"><div class="ref">kernel.org · core-api/timekeeping — ktime_get()</div><p class="orig">Starts at system boot time but stops during suspend.</p><p><code>ktime_get()</code> (monotonic) güvenilir zaman damgası ve kısa aralık ölçümü için önerilir. Doküman, realtime tabanlı erişimciler için leap second yüzünden "geriye sıçrayabilir" uyarısı yapar; bu yüzden iç ölçümlerde onlardan kaçınılır.</p></div>
+
+<h3>6. Saat ailesi: MONOTONIC, REALTIME, BOOTTIME, RAW</h3>
+<p>Aynı timekeeping çekirdeğinden kullanıcı alanına birkaç mantıksal saat (POSIX clock id) sunulur. Numaralı kimlikleriyle en çok kullanılanlar:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">id 0</span><span class="nm">REALTIME</span></div>
+  <div class="bitcell"><span class="r">id 1</span><span class="nm">MONOTONIC</span></div>
+  <div class="bitcell"><span class="r">id 4</span><span class="nm">MONOTONIC_RAW</span></div>
+  <div class="bitcell"><span class="r">id 7</span><span class="nm">BOOTTIME</span></div>
+  <div class="bitcell"><span class="r">id 11</span><span class="nm">TAI</span></div>
+  <div class="bitcell"><span class="r">id 5/6</span><span class="nm">*_COARSE</span></div>
+  <span class="legend">Numaralar gerçek <code>CLOCK_*</code> kimlikleridir; hepsi tek bir donanım sayacından türetilir, farkları "nasıl düzeltildikleri"dir.</span>
+</div>
+<div class="deflist">
+<div><dt>CLOCK_MONOTONIC</dt><dd>Açılıştan beri tek yönlü ilerler; ayarlanamaz, geri gitmez. <em>Ama</em> NTP tarafından hız olarak hafifçe yönlendirilir (slew). İki olay arası <strong>süreyi</strong> ölçmek için doğru seçenektir.</dd></div>
+<div><dt>CLOCK_REALTIME</dt><dd>Takvim/duvar saati (Unix epoch). NTP düzeltmesi, <code>settimeofday</code> veya leap second ile ileri/geri <strong>sıçrayabilir</strong>. Zaman damgası, dosya tarihi, "saat kaç?" için uygundur; süre ölçümü için değil.</dd></div>
+<div><dt>CLOCK_MONOTONIC_RAW</dt><dd>Monotonic gibi ama NTP yönlendirmesine (slew) ve <code>adjtime</code> düzeltmelerine tabi <em>değildir</em>: donanımın ham hızını verir. Donanım frekansını ölçmek gibi işler için.</dd></div>
 <div><dt>CLOCK_BOOTTIME</dt><dd>Monotonic gibidir ama suspend (uyku) süresini de sayar — cihaz uyurken geçen süreyi de kapsaması gerektiğinde kullanılır.</dd></div>
+<div><dt>CLOCK_TAI / *_COARSE</dt><dd>TAI leap second içermez (realtime + sabit TAI ofseti). <code>_COARSE</code> varyantları donanım sayacını hiç okumadan son tick değerini verir: daha az hassas ama daha hızlı.</dd></div>
 </div>
-<p>man sayfası bu farkı tam olarak şöyle tanımlar:</p>
-<div class="manpage"><div class="ref">2 clock_gettime · DESCRIPTION</div><p class="orig">CLOCK_REALTIME: A settable system-wide clock that measures real (i.e., wall-clock) time.</p><p>"Settable" (ayarlanabilir) kelimesi kritik: bu saat dışarıdan değiştirilebildiği için ölçüm sırasında sıçrayabilir.</p></div>
-<div class="manpage"><div class="ref">2 clock_gettime · DESCRIPTION</div><p class="orig">CLOCK_MONOTONIC: A nonsettable system-wide clock that represents monotonic time since—as described by POSIX—"some unspecified point in the past".</p><p>"Nonsettable" ve "monotonic": ayarlanamaz ve geri gitmez. Başlangıç noktasının "belirsiz bir an" olması önemli değildir çünkü sen yalnızca <em>fark</em>ı (iki okuma arası) kullanırsın.</p></div>
-<p>Çekirdek içi kod için önerilen erişimci <code>ktime_get()</code>\'tir (monotonic):</p>
-<div class="manpage"><div class="ref">docs · core-api · timekeeping</div><p class="orig">Starts at system boot time but stops during suspend.</p><p>ktime_get() güvenilir zaman damgası ve kısa aralık ölçümü için önerilir. Çekirdek dokümanı realtime tabanlı erişimciler için şu uyarıyı yapar: leap second güncellemesi yüzünden "geriye sıçrayabilir", bu yüzden iç ölçümlerde kaçınılmalıdır.</p></div>
+<div class="manpage src-posix"><div class="ref">2 clock_gettime · DESCRIPTION — CLOCK_MONOTONIC</div><p class="orig">CLOCK_MONOTONIC: A nonsettable system-wide clock that represents monotonic time since—as described by POSIX—"some unspecified point in the past".</p><p>"Nonsettable" ve "monotonic": ayarlanamaz ve geri gitmez. Başlangıç noktasının "belirsiz bir an" olması önemli değildir çünkü sen yalnızca iki okuma arasındaki <em>fark</em>ı kullanırsın.</p></div>
+<div class="manpage src-posix"><div class="ref">2 clock_gettime · DESCRIPTION — CLOCK_MONOTONIC_RAW</div><p class="orig">CLOCK_MONOTONIC_RAW: Similar to CLOCK_MONOTONIC, but provides access to a raw hardware-based time that is not subject to NTP adjustments or the incremental adjustments performed by adjtime(3).</p><p>İşte MONOTONIC ile RAW\'ın tek farkı: RAW, NTP\'nin saati hızlandırıp yavaşlatan düzeltmelerinden etkilenmez.</p></div>
 
-<h3>4. clockevents, timer wheel ve hrtimer</h3>
-<p>Okuma tarafı clocksource ise, <strong>uyandırma</strong> tarafı <strong>clockevents</strong>\'tir: "N nanosaniye sonra bir kesme üret" diyebilen programlanabilir donanım. Timer\'lar bunun üstüne iki farklı yapıyla kurulur:</p>
+<h3>7. hrtimer ve timer wheel: iki timer altyapısı</h3>
+<p>Clockevents ham "beni kes" yeteneğidir; çekirdek bunun üstüne <em>iki</em> farklı timer altyapısı kurar, çünkü ihtiyaçlar farklıdır:</p>
 <div class="deflist">
-<div><dt>timer wheel (timer_list)</dt><dd>Klasik, düşük çözünürlüklü (jiffy tabanlı) timer\'lar. Zaman aşımları gibi "yaklaşık" hassasiyet yeten işler için; O(1) ekleme sağlayan "tekerlek" veri yapısında tutulur.</dd></div>
-<div><dt>hrtimer</dt><dd>Yüksek çözünürlüklü (high-resolution) timer\'lar. Nanosaniye hassasiyeti; bir <strong>red-black tree</strong>\'de süresine göre sıralı tutulur, en yakın süre dolanı clockevents donanımına programlanır. nanosleep, POSIX timer\'lar ve gerçek zamanlı iş bunu kullanır.</dd></div>
+<div><dt>timer wheel (timer_list)</dt><dd>Klasik, düşük çözünürlüklü (jiffy tabanlı) timer\'lar. Ağ zaman aşımı gibi "yaklaşık" hassasiyet yeten işler için. Zamanı kovalara (buckets) bölen bir "tekerlek" yapısında tutulur: O(1) ekleme, ve enerji için yakın süreleri gruplama. <code>mod_timer()</code> ile kurulur, <code>TIMER_SOFTIRQ</code>\'te çalışır. Milisaniye altı garanti vermez.</dd></div>
+<div><dt>hrtimer (high-resolution timer)</dt><dd>Yüksek çözünürlüklü, nanosaniye tabanlı (<code>ktime_t</code>) timer\'lar. Her CPU\'da süreye göre sıralı bir <strong>timerqueue</strong>\'da (kırmızı-siyah ağaç) tutulur; en yakın süre dolan clockevents donanımına programlanır. <code>nanosleep</code>, <code>clock_nanosleep</code>, POSIX aralık timer\'ları ve gerçek zamanlı iş bunu kullanır.</dd></div>
 </div>
-<p>Lab\'daki <code>nanosleep</code> işte bir hrtimer kurar: red-black tree\'ye bir düğüm girer, en yakın süre clockevents\'e yüklenir, kesme gelince timer ateşler ve süreç uyandırılır.</p>
+<p>Lab\'daki <code>nanosleep</code> işte bir hrtimer kurar: timerqueue\'ya bir düğüm girer, en yakın süre clockevents\'e yüklenir, kesme gelince <code>hrtimer_interrupt()</code> süresi dolanları çalıştırır ve süreç uyandırılır.</p>
+<div class="manpage src-code"><div class="ref">kernel/time/hrtimer.c — hrtimer_interrupt()</div><p>clockevents kesmesi geldiğinde <code>hrtimer_interrupt()</code> çağrılır; <code>__hrtimer_run_queues()</code> süresi dolan tüm hrtimer\'ları timerqueue\'dan çıkarıp geri çağırımlarını (ör. uyuyan görevi uyandıran <code>hrtimer_wakeup</code>) çalıştırır, sonra bir sonraki en yakın süreyi tekrar clockevents\'e programlar.</p></div>
 
-<h3>5. Tickless çekirdek (NO_HZ) ve vDSO</h3>
-<p>Eskiden çekirdek HZ frekansında <em>sürekli</em> tick kesmesi alırdı — CPU boştayken bile. Bu güç israfıdır. <strong>Dyntick / NO_HZ</strong> (tickless) bunu düzeltir: CPU boştaysa veya tek bir görev çalışıyorsa periyodik tick durdurulur, bir sonraki gerçek iş (en yakın timer) için tek bir clockevents kesmesi programlanır. <strong>Tick broadcast</strong>, derin uyku modunda kendi timer\'ı duran CPU\'ları başka bir CPU\'nun uyandırması için kullanılır.</p>
-<p>Diğer yönde bir hız sorunu daha vardır: <code>clock_gettime</code> çok sık çağrılır ve her seferinde tam bir syscall (user→kernel geçişi) pahalıdır. Çözüm <strong>vDSO</strong>\'dur: çekirdek, saat verisini kullanıcı alanına eşlenmiş bir sayfaya yazar; <code>clock_gettime</code> bu sayfadan okuyarak çoğu zaman <em>hiç</em> çekirdeğe girmeden cevap verir. Bu yüzden milyonlarca <code>clock_gettime</code> çağrısı bile ucuzdur.</p>
+<h3>8. vDSO hızlı yolu: clock_gettime neden (çoğu zaman) syscall değil</h3>
+<p><code>clock_gettime</code> çok sık çağrılan bir işlevdir (ölçüm, log, zaman aşımı...). Her çağrı için tam bir syscall — user→kernel geçişi, bağlam kaydı — yapmak pahalı olurdu (bkz. [[linux-syscalls]]). Çözüm <strong>vDSO</strong>\'dur (virtual dynamic shared object): çekirdek, güncel zaman verisini (seçili clocksource\'un <code>mult</code>/<code>shift</code>/taban değerleri) her kullanıcı sürecine salt-okunur eşlenmiş bir sayfaya yazar. <code>clock_gettime</code> bu sayfadan okur, donanım sayacını kendisi okur (<code>rdtsc</code>), nanosaniyeye çevirir ve <em>hiç çekirdeğe girmeden</em> döner.</p>
+<p>Tutarlılık yine bir <strong>seqlock</strong> ile sağlanır: okuyucu veri değişirken yakalarsa yeniden okur. Desteklenmeyen bir saat (veya coarse olmayan egzotik durumlar) için vDSO zarifçe gerçek syscall\'a geri düşer. Bu yüzden milyonlarca <code>clock_gettime</code> çağrısı bile ucuzdur; <code>_COARSE</code> varyantları donanım sayacını bile okumadığından daha da hızlıdır.</p>
+<div class="manpage src-code"><div class="ref">lib/vdso/gettimeofday.c — __cvdso_clock_gettime()</div><p>vDSO\'nun mimariden bağımsız çekirdeği: paylaşılan <code>vdso_data</code> sayfasını <code>vdso_read_begin()</code>/<code>vdso_read_retry()</code> seqlock\'uyla okur, <code>__arch_get_hw_counter()</code> ile donanım sayacını alır, nanosaniyeyi hesaplar. Saat vDSO\'da desteklenmiyorsa <code>clock_gettime</code> syscall\'ına fallback eder.</p></div>
 
-<h3>6. Uykunun hangi saatle ölçüldüğü</h3>
-<p>nanosleep\'in kendisi de bu ayrımın içindedir. man sayfası davranışı net verir:</p>
-<div class="manpage"><div class="ref">2 nanosleep · DESCRIPTION</div><p class="orig">nanosleep() suspends the execution of the calling thread until either at least the time specified in *duration has elapsed…</p><p>"at least" (en az): nanosleep istenen süreden <em>erken</em> dönmez ama zamanlayıcı gecikmesi yüzünden biraz geç dönebilir. Linux bu süreyi CLOCK_MONOTONIC ile ölçer — yani duvar saati ayarlansa bile uyku bundan etkilenmez. Hassas aralıklı uyku için <code>clock_nanosleep</code> ile saat ve mutlak zaman da seçilebilir.</p></div>`
+<h3>9. NTP, adjtimex ve saat yönlendirme (clock steering)</h3>
+<p>Duvar saatinin doğru kalması için bir servis (ntpd, chrony) onu dış bir referansa göre <strong>disipline eder</strong>. İki yöntem vardır. <strong>Step</strong>: saati doğrudan yeni değere kurmak (<code>clock_settime</code>) — büyük farklarda kullanılır ama <em>süreksiz bir sıçrama</em> yaratır (lab\'da gördüğün tehlike). <strong>Slew</strong>: saatin hızını geçici olarak biraz artırıp azaltarak farkı yumuşakça kapatmak — süreklilik korunur, tercih edilen yöntemdir.</p>
+<p>Slew\'i çekirdeğe anlatan arayüz <code>adjtimex()</code> / <code>clock_adjtime()</code>\'tır: çekirdeğin NTP durumundaki frekans ofsetini (ppm) ve faz düzeltmesini ayarlar; çekirdek de her saniye realtime ve monotonic saatlerin <code>mult</code>\'unu buna göre hafifçe değiştirir. İşte <code>CLOCK_MONOTONIC</code>\'in bile bu yönlendirmeye tabi, <code>CLOCK_MONOTONIC_RAW</code>\'ın tabi olmamasının sebebi budur.</p>
+<p>Aynı arayüz leap second\'ı da yönetir: <code>adjtimex</code>\'e <code>STA_INS</code>/<code>STA_DEL</code> bayrağı verilir ve ilgili ayın sonunda <code>CLOCK_REALTIME</code> bir saniyeyi tekrar eder ya da atlar. <code>CLOCK_TAI</code> ise leap second içermediğinden bu sıçramadan hiç etkilenmez.</p>
+<div class="manpage src-posix"><div class="ref">2 adjtimex · DESCRIPTION</div><p class="orig">Linux uses David L. Mills' clock adjustment algorithm (see RFC 5905). ... adjtimex() ... reads and optionally sets adjustment parameters for this algorithm.</p><p>adjtimex, kullanıcı alanı NTP istemcisinin çekirdeğin saat disiplin algoritmasını (frekans, faz, leap second bayrakları) okuyup ayarladığı arayüzdür; saatin hızını kademeli yönlendiren (slewing) mekanizmanın kalbidir.</p></div>`
+  },
+  underHood: {
+    html: '<p class="prose">«Şu an ne zaman?» sorusunun cevabı çoğu zaman çekirdeğe hiç girmeden, kullanıcı alanına eşlenmiş vDSO sayfasından okunur. Bir <code>clock_gettime(CLOCK_MONOTONIC, &amp;ts)</code> çağrısının izlediği yol (x86-64) — okuma (hızlı yol) ve onu besleyen yazma tarafı:</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">clock_gettime() → __vdso_clock_gettime()</span><span class="where">libc → vDSO (kullanıcı alanı)</span><p>libc, syscall yapmak yerine vDSO\'da eşlenmiş <code>__vdso_clock_gettime</code> simgesine atlar. Burada henüz çekirdeğe girilmez; bkz. [[linux-syscalls]].</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__cvdso_clock_gettime" target="_blank" rel="noopener">__cvdso_clock_gettime()</a><span class="where">lib/vdso/gettimeofday.c</span><p>Mimariden bağımsız vDSO çekirdeği. Paylaşılan <code>vdso_data</code>\'yı seqlock ile okumaya başlar (<code>vdso_read_begin</code>); saat vDSO\'da desteklenmiyorsa gerçek syscall\'a düşer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__arch_get_hw_counter" target="_blank" rel="noopener">__arch_get_hw_counter()</a><span class="where">arch/x86/include/asm/vdso/gettimeofday.h</span><p>Donanım sayacını okur (TSC için <code>rdtsc</code>) ve <code>ns = base + ((cyc - cycle_last) * mult) &gt;&gt; shift</code> ile nanosaniyeyi hesaplar. Sonuç seqlock tutarlıysa döner — çekirdeğe hiç girilmeden.</p></div></li>' +
+      '<li class="boundary"><div>yazma sınırı · okuma bu veriyi tüketir, çekirdek onu tazeler</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/update_vsyscall" target="_blank" rel="noopener">update_vsyscall()</a><span class="where">kernel/time/vsyscall.c</span><p>Her timekeeping güncellemesinde (tick/clocksource adımı) çağrılır; güncel <code>mult</code>/<code>shift</code>/taban değerlerini seqlock altında <code>vdso_data</code> sayfasına kopyalar. Yukarıdaki kullanıcı-alanı okuması hep bu taze veriyi görür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">fallback → sys_clock_gettime()</span><span class="where">kernel/time/posix-timers.c</span><p>Saat vDSO-uyumlu değilse (ör. bazı süreç-CPU saatleri) 2. adım gerçek syscall yapar; bu sefer user→kernel geçişi olur ve çekirdek <code>ktime_get</code> ailesini doğrudan çağırır.</p></div></li>' +
+      '</ol>'
   },
   tryIt: {
     items: [
-      { h3: '1. Hangi clocksource seçilmiş?', p: 'Çekirdeğin "şu an"ı hangi donanım sayacından okuduğunu ve hangi adayların mevcut olduğunu gör.',
-        shells: [{ label: 'terminal', copy: 'cat /sys/devices/system/clocksource/clocksource0/current_clocksource; cat /sys/devices/system/clocksource/clocksource0/available_clocksource', pre: '<span class="c">$</span> cat .../current_clocksource\ntsc\n<span class="c">$</span> cat .../available_clocksource\ntsc hpet acpi_pm\n<span class="c"># çekirdek en hızlı/kararlı olanı (tsc) seçmiş</span>' }] },
-      { h3: '2. İki saati karşılaştır', p: 'Aynı anda monotonic ve realtime oku. Monotonic açılıştan beri geçen saniyedir; realtime takvim zamanıdır.',
-        shells: [{ label: 'terminal', copy: 'cat /proc/uptime; date +%s.%N', pre: '<span class="c">$</span> cat /proc/uptime\n48213.75 95622.10   <span class="c"># 1. alan ≈ CLOCK_MONOTONIC (sn)</span>\n<span class="c">$</span> date +%s.%N\n1730000000.123456789   <span class="c"># CLOCK_REALTIME (epoch sn)</span>' }] },
-      { h3: '3. Timer ve uyku çözünürlüğünü ölç', p: 'clock_gettime çözünürlüğünü ve kısa bir uykunun gerçekte ne kadar sürdüğünü gör (çizelgeleme gecikmesi yüzünden hep biraz fazladır).',
-        shells: [{ label: 'terminal', copy: 'for i in 1 2 3; do \\\n  /usr/bin/time -v sleep 0.001 2>&1 | grep Elapsed; \\\ndone', pre: '<span class="c">$</span> clock_getres(CLOCK_MONOTONIC) ≈ 1 ns\n<span class="c">$</span> sleep 0.001  →  gerçekte ~0.001–0.002 sn\n<span class="c"># istenen \'en az\'dır; timer gecikmesi eklenir</span>' }] }
+      { h3: '1. Hangi clocksource seçilmiş?', p: 'Çekirdeğin "şu an"ı hangi donanım sayacından okuduğunu ve hangi adayların mevcut olduğunu gör. En yüksek rating\'li (genelde tsc) seçilir.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'cat /sys/devices/system/clocksource/clocksource0/current_clocksource\ncat /sys/devices/system/clocksource/clocksource0/available_clocksource', pre: '<span class="c">$</span> cat .../clocksource0/current_clocksource\ntsc\n<span class="c">$</span> cat .../clocksource0/available_clocksource\ntsc hpet acpi_pm\n<span class="c"># çekirdek en hızlı/kararlı olanı (tsc) seçmiş; bir VM\'de kvm-clock da görülebilir</span>' }] },
+      { h3: '2. Tick frekansı: CLK_TCK ve CONFIG_HZ', p: 'getconf CLK_TCK sana USER_HZ\'i verir (times() arayüzü için, Linux\'ta neredeyse hep 100). Çekirdeğin gerçek iç tick frekansı (CONFIG_HZ) ayrıdır; varsa derleme ayarlarından okunur.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'getconf CLK_TCK\nzcat /proc/config.gz 2>/dev/null | grep -E "^CONFIG_HZ(_|=)"', pre: '<span class="c">$</span> getconf CLK_TCK\n100                        <span class="c"># USER_HZ — CONFIG_HZ ne olursa olsun çoğunlukla 100</span>\n<span class="c">$</span> zcat /proc/config.gz | grep -E "^CONFIG_HZ(_|=)"\nCONFIG_HZ_250=y            <span class="c"># gerçek çekirdek tick\'i: 250 Hz = 4 ms/jiffy (dağıtıma göre değişir)</span>\nCONFIG_HZ=250' }] },
+      { h3: '3. clock_gettime ile saat ailesini oku', p: 'Bu küçük C programı aynı anda dört saati ve çözünürlüğü okur. BOOTTIME suspend\'i de sayar; MONOTONIC_RAW, NTP yönlendirmesi yüzünden MONOTONIC\'ten azıcık farklı olabilir. Kaydet, derle, çalıştır:',
+        shells: [
+          { label: 'clocks.c', copy: '#include <stdio.h>\n#include <time.h>\n\nstatic double secs(struct timespec *t) {\n    return t->tv_sec + t->tv_nsec / 1e9;\n}\n\nint main(void) {\n    struct timespec mono, raw, boot, real, res;\n    clock_gettime(CLOCK_MONOTONIC,     &mono);\n    clock_gettime(CLOCK_MONOTONIC_RAW, &raw);\n    clock_gettime(CLOCK_BOOTTIME,      &boot);\n    clock_gettime(CLOCK_REALTIME,      &real);\n    clock_getres(CLOCK_MONOTONIC,      &res);\n\n    printf("MONOTONIC     = %.9f\\n", secs(&mono));\n    printf("MONOTONIC_RAW = %.9f\\n", secs(&raw));\n    printf("BOOTTIME      = %.9f\\n", secs(&boot));\n    printf("REALTIME      = %.9f  (epoch)\\n", secs(&real));\n    printf("res(MONOTONIC)= %ld ns\\n", res.tv_nsec);\n    return 0;\n}',
+            pre: '<span class="c">// clocks.c — tek anda dört saati oku</span>\n<span class="pa">#include</span> &lt;stdio.h&gt;\n<span class="pa">#include</span> &lt;time.h&gt;\n\n<span class="y">static double</span> secs(<span class="y">struct timespec</span> *t) {\n    <span class="y">return</span> t-&gt;tv_sec + t-&gt;tv_nsec / <span class="y">1e9</span>;\n}\n\n<span class="y">int</span> main(<span class="y">void</span>) {\n    <span class="y">struct timespec</span> mono, raw, boot, real, res;\n    clock_gettime(CLOCK_MONOTONIC,     &amp;mono);\n    clock_gettime(CLOCK_MONOTONIC_RAW, &amp;raw);\n    clock_gettime(CLOCK_BOOTTIME,      &amp;boot);\n    clock_gettime(CLOCK_REALTIME,      &amp;real);\n    clock_getres(CLOCK_MONOTONIC,      &amp;res);\n    <span class="c">// ... printf ...</span>\n}' },
+          { label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'gcc clocks.c -o clocks && ./clocks', pre: '<span class="c">$</span> gcc clocks.c -o clocks\n<span class="c">$</span> ./clocks\nMONOTONIC     = 48213.512345678   <span class="c"># açılıştan beri (sn)</span>\nMONOTONIC_RAW = 48213.498765432   <span class="c"># NTP slew\'siz → MONOTONIC\'ten azıcık farklı</span>\nBOOTTIME      = 48250.512345678   <span class="c"># suspend süresi de dahil (&gt; MONOTONIC)</span>\nREALTIME      = 1764240000.123456  <span class="c"># Unix epoch (duvar saati)</span>\nres(MONOTONIC)= 1 ns              <span class="c"># bildirilen çözünürlük</span>' }
+        ] },
+      { h3: '4. hrtimer kuyruğuna ve clockevents aygıtına bak', p: 'Çekirdek, aktif hrtimer\'ları ve her CPU\'nun clockevents aygıtını /proc/timer_list\'te açar. Baştaki birkaç satır clocksource\'u, "now"ı ve clock bazlarını gösterir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sudo cat /proc/timer_list | head -n 22', pre: '<span class="c">$</span> sudo cat /proc/timer_list | head -n 22\nTimer List Version: v0.9\nHRTIMER_MAX_CLOCK_BASES: 8\nnow at 48213512345678 nsecs\n\ncpu: 0\n clock 0:                       <span class="c"># MONOTONIC bazı</span>\n  .index:      0\n  .resolution: 1 nsecs\n  .get_time:   <span class="g">ktime_get</span>\nactive timers:\n #0: &lt;...&gt;, <span class="g">hrtimer_wakeup</span>, ...   <span class="c"># uyuyan bir görevin timer\'ı</span>\n  expires at 48215000000000 nsecs\n...\nTick Device: mode:     1        <span class="c"># 1 = oneshot (tickless)</span>\nClock Event Device: <span class="g">lapic-deadline</span>\n max_delta_ns:   2147483647' }] },
+      { h3: '5. İki saati kabaca kabukta karşılaştır', p: 'Program yazmadan: /proc/uptime\'ın ilk alanı kabaca CLOCK_MONOTONIC\'tir (açılıştan beri sn), date +%s.%N ise CLOCK_REALTIME (epoch sn). İkisi farklı amaçlar içindir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'cat /proc/uptime\ndate +%s.%N', pre: '<span class="c">$</span> cat /proc/uptime\n48213.75 95622.10      <span class="c"># 1. alan ≈ CLOCK_MONOTONIC (sn), 2. alan = toplam idle</span>\n<span class="c">$</span> date +%s.%N\n1764240000.123456789   <span class="c"># CLOCK_REALTIME (epoch sn.ns)</span>' }] }
     ]
   },
   quiz: {
@@ -144,17 +213,22 @@ var MODULE = {
         ok: 'Doğru. Monotonic geri gitmez ve ayarlanamaz; realtime ise NTP/leap second ile sıçrayabilir ve negatif süre bile ölçtürebilir.', no: 'İpucu: hangisi "nonsettable" ve geri gitmez?' },
       { q: '<code>clocksource</code> ile <code>clockevents</code> arasındaki temel fark nedir?', opts: ['clocksource "şu an"ı okur; clockevents "N sonra kes" diyen programlanabilir donanımdır', 'İkisi aynı şeyin iki adıdır', 'clocksource yalnızca jiffies içindir'], answer: 'clocksource "şu an"ı okur; clockevents "N sonra kes" diyen programlanabilir donanımdır',
         ok: 'Doğru. clocksource okuma (serbest akan sayaç), clockevents ise uyandırma (programlanabilir kesme) tarafıdır. Timer\'lar clockevents üstüne kurulur.', no: 'İpucu: biri okuma, diğeri kesme üretme içindir.' },
-      { q: 'Tickless çekirdek (NO_HZ) ne sağlar?', opts: ['Saati daha hassas yapar', 'CPU boştayken gereksiz periyodik tick kesmelerini durdurur (güç tasarrufu)', 'jiffies\'i devre dışı bırakır'], answer: 'CPU boştayken gereksiz periyodik tick kesmelerini durdurur (güç tasarrufu)',
-        ok: 'Doğru. Dyntick/NO_HZ, boşta veya tek görevli CPU\'da sabit tick yerine yalnızca bir sonraki gerçek iş için tek kesme programlar; bu güç tasarrufu sağlar.', no: 'İpucu: sürekli tick kesmesi CPU boşken ne israf eder?' }
+      { q: '<code>clock_gettime</code> çoğu zaman neden tam bir syscall kadar pahalı değildir?', opts: ['Çekirdek sonucu önbelleğe alır', 'vDSO sayesinde çekirdeğe hiç girmeden kullanıcı alanında okunur', 'jiffies her zaman hazırdır'], answer: 'vDSO sayesinde çekirdeğe hiç girmeden kullanıcı alanında okunur',
+        ok: 'Doğru. Çekirdek zaman verisini vDSO sayfasına yazar; clock_gettime oradan okuyup donanım sayacını kendisi çevirir, çoğu zaman user→kernel geçişi hiç olmaz.', no: 'İpucu: user→kernel geçişini atlayan, kullanıcıya eşlenmiş sayfa neydi?' },
+      { q: 'NTP yönlendirmesinden (slew) <em>etkilenmeyen</em>, donanımın ham hızını veren saat hangisidir?', opts: ['CLOCK_REALTIME', 'CLOCK_MONOTONIC', 'CLOCK_MONOTONIC_RAW'], answer: 'CLOCK_MONOTONIC_RAW',
+        ok: 'Doğru. MONOTONIC bile NTP ile hız olarak hafifçe yönlendirilir; MONOTONIC_RAW ise bu düzeltmelere tabi değildir, ham sayaç hızını verir.', no: 'İpucu: man sayfası "not subject to NTP adjustments" diyen hangi saat?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux', title: 'Zamanlayıcı (EEVDF)', desc: 'Timer\'lar zamanı ölçtü; peki CPU\'yu hangi sürece, ne kadar süreyle çekirdek nasıl dağıtır?', href: 'linux-scheduler.html' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man2/clock_gettime.2.html', text: 'man 2 clock_gettime', note: 'CLOCK_* tanımları' },
+    { href: 'https://man7.org/linux/man-pages/man2/clock_gettime.2.html', text: 'man 2 clock_gettime', note: 'CLOCK_* tanımları, MONOTONIC_RAW' },
     { href: 'https://man7.org/linux/man-pages/man2/nanosleep.2.html', text: 'man 2 nanosleep', note: '"at least" davranışı' },
+    { href: 'https://man7.org/linux/man-pages/man2/adjtimex.2.html', text: 'man 2 adjtimex', note: 'saat disiplini / leap second' },
     { href: 'https://docs.kernel.org/core-api/timekeeping.html', text: 'kernel.org — timekeeping', note: 'ktime_get erişimcileri' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/Timers/', text: 'linux-insides — Timers', note: 'jiffies, clocksource, hrtimer' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/time/hrtimer.c', text: 'kernel/time/hrtimer.c', note: 'hrtimer, Elixir' }
+    { href: 'https://docs.kernel.org/timers/no_hz.html', text: 'kernel.org — NO_HZ', note: 'tickless kipler' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/time/hrtimer.c', text: 'kernel/time/hrtimer.c', note: 'hrtimer, Elixir' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/lib/vdso/gettimeofday.c', text: 'lib/vdso/gettimeofday.c', note: 'vDSO clock_gettime, Elixir' },
+    { href: 'https://0xax.gitbooks.io/linux-insides/content/Timers/', text: 'linux-insides — Timers', note: 'jiffies, clocksource, hrtimer' }
   ],
   pageTitle: 'Zaman ve Zamanlayıcılar'
 };

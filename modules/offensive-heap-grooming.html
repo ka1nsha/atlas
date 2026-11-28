@@ -31,8 +31,19 @@
 .ptr.safe .pv { color: var(--ok); }
 .achieve { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; font-size: 13.5px; }
 .achieve b { font-family: var(--f-mono); font-size: 11px; color: var(--muted); font-weight: 700; display: block; margin-bottom: 2px; }
+/* derinlemesine: size-class şeridi ve savunma şeridi (linux-vm .bitstrip'ten uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -41,7 +52,7 @@ var MODULE = {
   eyebrow: 'Ofansif izlek · Modül 13 · Heap hazırlama',
   titleHTML: 'Heap grooming ve <code>feng shui</code>: güvenilirlik mühendisliği',
   lede: 'Bir heap bug\'ı (UAF, overflow) tek başına nadiren güvenilirdir: heap\'in o anki düzeni öngörülemez. Saldırganın asıl işi heap\'i <strong>deterministik</strong> hale getirmektir — doğru nesneyi doğru deliğe düşürmek. Bu modül heap spraying ve feng shui\'nin <em>mantığını</em> kavramsal olarak çözer ve modern allocator\'ların (kalloc_type, randomization, MTE) bu güvenilirliği nasıl kırdığını gösterir.',
-  meta: ['~18 dk', 'ön koşul: UAF + primitifler + kalloc', 'kavramsal'],
+  meta: ['~26 dk', 'ön koşul: UAF + primitifler + malloc/kalloc', 'kavramsal (ofansif)', 'derinlik: araştırma + allocator belgeleri + gözlem'],
   ethic: '<b>İlke.</b> Bu modül yalnızca mekanizmayı ve neden güvenilirlik gerektirdiğini kavramsal olarak öğretir; çalışır bir spray/grooming kodu, somut boyut, offset ya da PoC içermez. Tüm fikirler <b>kendi makinende, kasıtlı zafiyetli ya da CTF hedeflerinde</b> öğrenilir ve savunmayı güçlendirmek içindir.',
   intuition: {
     paras: [
@@ -119,56 +130,116 @@ var MODULE = {
   deepDive: {
     heading: 'Derinlemesine: belirsizlikten belirliliğe, ve geri',
     html:
-      '<p class="lead">Heap exploitation\'ın asıl zorluğu bug bulmak değil, bug\'ı <strong>güvenilir</strong> kılmaktır. Bu bölüm heap\'i neden öngörülemez olduğunu, saldırganın onu nasıl deterministik hale getirmeye çalıştığını (spray ve grooming) ve modern allocator\'ların bu determinizmi nasıl geri aldığını savunmacı gözüyle çözer. Her şey kavramsaldır; silahlandırılmış hiçbir ayrıntı yoktur.</p>' +
+      '<p class="lead">Heap exploitation\'ın asıl zorluğu bug bulmak değil, bug\'ı <strong>güvenilir</strong> kılmaktır. Bir heap-overflow ya da UAF ancak saldırgan serbest kalan deliğin yanına / içine <em>ne düşeceğini</em> kontrol edebildiğinde bir işe yarar — ve bunun için heap\'i şekillendirmek zorundadır. Bu bölüm heap\'in neden öngörülemez olduğunu, allocator\'ların bu öngörülemezliği nasıl (farkında olmadan) determinizme çevirdiğini, saldırganın bu determinizmi spray ve grooming ile nasıl kullandığını ve modern allocator sertleştirmelerinin bu zinciri savunma adına nasıl geri kırdığını çözer. Her şey kavramsaldır: tek bir çalışır spray, somut boyut, offset veya PoC yoktur. Amaç, "neden determinizm saldırgana yarar, bu yüzden onu rastgeleleştiririz" seviyesinde kalmaktır.</p>' +
 
-      '<h3>1. Heap neden öngörülemez</h3>' +
-      '<p>Stack\'in aksine heap\'in düzeni derleme zamanında belli değildir: hangi nesnenin nereye düşeceği, programın o ana dek yaptığı tüm <code>malloc</code>/<code>free</code> çağrılarının sırasına, allocator\'ın serbest listelerinin (free list) durumuna ve boyut sınıflarına (size class) bağlıdır. Aynı program iki kez çalıştığında aynı nesne farklı yerlere düşebilir. Bir saldırgan için bu belirsizlik düşmandır: serbest kalan bir deliğe neyin düşeceğini bilemezse, bir UAF yalnızca rastgele bir çökmedir.</p>' +
+      '<h3>1. Saldırganın asıl problemi: bug ≠ güvenilir exploit</h3>' +
+      '<p>Bir bellek hatası (bkz. [[offensive-bugclasses]]) tek başına yalnızca bir <em>olasılık</em>tır. Bir heap taşması komşu bir bölmeye yazar — ama o komşuda ne var? Bir use-after-free serbest kalan bir bölmeyi tekrar okur — ama oraya ne düştü? Cevap "bilmiyoruz" ise, elde kalan tek şey rastgele bir çökmedir. Saldırganın işi, bu belirsizliği ortadan kaldırıp o komşuyu / o deliği <strong>kendi kontrol ettiği bir nesne</strong> yapmaktır. İşte heap grooming (heap şekillendirme) tam olarak budur: bug\'ı kontrole çeviren, az konuşulan "ikinci yarı". UAF tarafındaki somut örnek için [[offensive-uaf]], bu kontrolün sonraki adımlara (info leak, keyfi okuma/yazma) nasıl zincirlendiği için [[offensive-primitives]].</p>' +
 
-      '<h3>2. Heap spraying: belleği kendi verinle doldur</h3>' +
-      '<p><strong>Heap spraying</strong>, tek bir deliği hedeflemek yerine heap\'in büyük bir bölümünü saldırganın verisiyle doldurma tekniğidir. Fikir basittir: aynı boyutta yüzlerce/binlerce nesne tahsis edersen, kontrol akışı öngörülemez bir adrese atlasa bile büyük olasılıkla senin verine düşer.</p>' +
+      '<h3>2. Allocator fırsatı yaratır: determinizm</h3>' +
+      '<p>Heap, stack\'in aksine derleme zamanında belli değildir; düzeni programın o ana dek yaptığı tüm tahsis/serbest geçmişine bağlıdır. İlk bakışta bu, saldırganın <em>aleyhine</em> bir belirsizliktir. Ama allocator\'lar performans için tam tersi bir şey yapar: davranışlarını <strong>deterministik</strong> kılarlar. Grooming\'i mümkün kılan üç allocator özelliği şudur:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>boyut sınıfları (size class / bin)</dt><dd>İstekler en yakın sabit boyuta yuvarlanır ve aynı sınıftan nesneler aynı havuzdan verilir. glibc\'de bu tcache/fastbin/smallbin ayrımıdır (bkz. [[linux-malloc]]); XNU\'da aynı boyut (ve tipteki) nesneler aynı <code>zone</code>\'a düşer (bkz. [[macos-kalloc]]). Sonuç: saldırgan, hedefle <em>aynı boyutta</em> nesneler seçerek onların aynı havuza düşeceğinden emin olur.</dd></div>' +
+      '<div><dt>LIFO serbest listeler (freelist / tcache)</dt><dd>Serbest bırakılan bir bölme listenin <em>başına</em> eklenir ve bir sonraki aynı-boyut istek onu <em>ilk</em> geri alır. Son giren, ilk çıkar. Bu, "az önce free ettiğim şeyi geri alacağım" garantisidir.</dd></div>' +
+      '<div><dt>free + alloc = aynı bölme</dt><dd>Yukarıdakinin doğrudan sonucu: aynı boyutta <code>free</code> sonrası <code>malloc</code> çoğu zaman tam olarak az önce serbest bıraktığın adresi döndürür. [[offensive-uaf]] lab\'ında gözlenen <code>c == a</code> eşitliği budur.</dd></div>' +
+      '</div>' +
+      '<p>Bu determinizm görsel olarak şöyle düşünülebilir — bir size class\'ın bölmeleri bellekte yan yana bir şerit gibi dizilir ve allocator onları tahmin edilebilir bir sırayla dağıtıp geri alır:</p>' +
+      '<div class="bitstrip">' +
+      '<div class="bitcell k"><span class="r">slot 0</span><span class="nm">64B</span></div>' +
+      '<div class="bitcell k"><span class="r">slot 1</span><span class="nm">64B</span></div>' +
+      '<div class="bitcell k"><span class="r">slot 2</span><span class="nm">64B</span></div>' +
+      '<div class="bitcell k"><span class="r">slot 3</span><span class="nm">64B</span></div>' +
+      '<div class="bitcell k"><span class="r">slot 4</span><span class="nm">64B</span></div>' +
+      '<div class="bitcell k"><span class="r">slot 5</span><span class="nm">64B</span></div>' +
+      '<span class="legend">Tek bir size class (örn. 64B): eşit bölmeler bir şerit halinde. LIFO freelist bunları öngörülebilir sırayla dağıtır — grooming\'in tüm kaldıracı bu düzenliliktir.</span>' +
+      '</div>' +
+      '<div class="manpage src-book"><div class="ref">araştırma · allocator determinizmi (parafraz)</div><p>Heap güvenilirliği üzerine kamuya açık çalışmaların ortak tespiti: bir exploit\'in tekrarlanabilir olması, allocator\'ın aynı girdiye aynı yerleşimle yanıt vermesine dayanır. Yani güvenilirlik bir "allocator sözleşmesinden" doğar — saldırgan allocator\'ın <em>belgelenmiş, performans odaklı</em> davranışını kendi lehine okur. (Kitap/araştırma özeti; silahlandırılmış ayrıntı içermez.)</p></div>' +
+
+      '<h3>3. Heap spraying: belleği kendi verinle doldur</h3>' +
+      '<p><strong>Heap spraying</strong>, tek bir deliği hedeflemek yerine heap\'in büyük bir bölümünü saldırganın kontrol ettiği nesnenin birçok kopyasıyla doldurma tekniğidir. Fikir basittir: aynı boyutta yüzlerce/binlerce nesne tahsis edersen, bir erişim öngörülemez bir adrese düşse bile büyük olasılıkla <em>senin</em> verine denk gelir. Tarihsel olarak spray, tarayıcı (browser) exploit\'lerinde çok önemliydi: JavaScript, saldırgana heap\'i istediği nesnelerle doldurma imkânı verir (bkz. [[browser-v8]]). "Tek deliği kesin vurmak" yerine "her yeri benim yapmak" yaklaşımıdır.</p>' +
       '<div class="manpage src-docs"><div class="ref">Wikipedia · Heap spraying</div><p class="orig">In computer security, heap spraying is a technique used in exploits to facilitate arbitrary code execution.</p><p>Heap spraying, keyfi kod çalıştırmayı (arbitrary code execution) <em>kolaylaştıran</em> bir tekniktir — tek başına bir zafiyet değil, var olan bir bug\'ı güvenilir kılan bir yardımcıdır. Bug akışı ele geçirir; spray, o akışın saldırgan verisine düşmesini olasılıkla garantiler.</p></div>' +
       '<div class="manpage src-docs"><div class="ref">Wikipedia · Heap spraying</div><p class="orig">This means that the sprayed heap will roughly be in the same location each and every time the heap spray is run.</p><p>Sprey sonrası heap kabaca her çalıştırmada aynı yerde olur. "Kabaca aynı yer" ifadesi kritiktir: spray determinizmi <em>olasılıksal</em> olarak sağlar. Saldırganın istediği tam da budur — belirsizliği, exploit\'in güvenilir çalışacağı kadar azaltmak.</p></div>' +
 
-      '<h3>3. Heap feng shui / grooming: düzeni önceden şekillendir</h3>' +
-      '<p>Spray kaba kuvvetse, <strong>feng shui</strong> hassas cerrahidir. Terim Alexander Sotirov\'un 2007\'deki "Heap Feng Shui in JavaScript" çalışmasından gelir: saldırgan, hedef bug\'ı tetiklemeden <em>önce</em> bir dizi dikkatli tahsis ve serbest bırakma yaparak heap\'i istediği şekle sokar. Amaç, serbest kalacak deliğin tam da saldırganın kontrol ettiği bir nesneyle komşu (veya onunla dolacak) olmasını sağlamaktır.</p>' +
-      '<p>Pratikte grooming şu adımlara dayanır: (1) hedefle <strong>aynı size class\'tan</strong> çok sayıda nesne tahsis ederek allocator\'ı düzenli bir duruma getir; (2) aralara bilinçli delikler aç; (3) bug\'ı tetikle; (4) serbest kalan deliği, hemen ardından yapılan bir tahsisle (reclaim) kendi nesnenle doldur. Bu yüzden grooming bir "güvenilirlik mühendisliğidir": rastgele bir çökmeyi, her seferinde aynı sonucu veren bir primitife dönüştürür.</p>' +
-      '<div class="manpage src-docs"><div class="ref">docs · size class &amp; reclaim</div><p class="orig">allocators serve same-sized requests from the same pool of free chunks</p><p>Allocator\'lar aynı boyuttaki istekleri aynı serbest yonga (chunk) havuzundan karşılar. Grooming\'in temel kaldıracı budur: serbest kalan bir nesnenin yerini, <em>aynı size class\'tan</em> yeni bir tahsis alabilir. Bu yüzden saldırgan hedefle aynı boyutta nesneler sprey\'ler. (Kavramın özeti; ayrıntı için allocator belgelerine bakınız.)</p></div>' +
+      '<h3>4. Heap feng shui / defragmentation: düzeni önceden şekillendir</h3>' +
+      '<p>Spray kaba kuvvetse, <strong>feng shui</strong> hassas cerrahidir. Terim Alexander Sotirov\'un 2007\'deki "Heap Feng Shui in JavaScript" çalışmasından gelir. Buradaki <em>fikir</em> (tarif değil) şudur: saldırgan hedef bug\'ı tetiklemeden <em>önce</em> bir dizi dikkatli tahsis ve serbest bırakma ile heap\'i istediği şekle sokar. Tipik mantık üç harekete dayanır:</p>' +
+      '<ul>' +
+      '<li><strong>Doldur (defragmentation):</strong> Aynı size class\'tan çok sayıda nesne tahsis ederek allocator\'ın elindeki dağınık eski delikleri kapat; heap\'i düzenli, tahmin edilebilir bir duruma getir.</li>' +
+      '<li><strong>Delik aç:</strong> Bu düzenli dizinin içinde, seçili bölmeleri serbest bırakarak <em>doğru boyutta</em> bir delik yarat.</li>' +
+      '<li><strong>Kurbanı deliğe düşür:</strong> Bug\'ı ya da hedef nesnenin tahsisini tetikle; az önce açtığın delik, kurban nesneyi öngörülebilir bir komşuluğa oturtur.</li>' +
+      '</ul>' +
+      '<p>Bu yüzden grooming bir "güvenilirlik mühendisliğidir": rastgele bir çökmeyi her seferinde aynı sonucu veren bir kuruluma dönüştürür. Dikkat: burada hiçbir adım bir hedefe özel "grooming reçetesi" değildir — hepsi, <em>neden</em> düzenli bir heap\'in saldırgana yaradığını anlatan kavramlardır.</p>' +
+      '<div class="manpage src-book"><div class="ref">Sotirov · "Heap Feng Shui in JavaScript" (2007, parafraz)</div><p>Çalışmanın ana fikri: saldırgan, tetiklenecek bug\'dan bağımsız olarak heap\'in <em>durumunu</em> önceden kontrol edebilirse, bug\'ın sonucu da öngörülebilir olur. "Feng shui" benzetmesi tam da buradan gelir — nesneleri odada (heap\'te) öyle yerleştirirsin ki olay patlak verdiğinde her şey istenen yere düşer. (Kamuya açık sunumun kavramsal özeti.)</p></div>' +
 
-      '<h3>4. UAF ile bağ: deliği yeniden ele geçirmek</h3>' +
-      '<p>Grooming\'in en klasik kullanımı use-after-free\'dir. Bir nesne serbest kalır ama bir dangling pointer onu gösterir. Saldırgan, serbest kalan bölmeyi aynı boyuttan kontrollü bir nesneyle yeniden ele geçirirse (reclaim), dangling pointer artık saldırganın verisini gösterir. Program eski tipi (<code>Session</code>) beklerken belleği saldırgan kontrol eder — bu bir <strong>type confusion</strong>\'a dönüşebilir. Bu zincirin ayrıntısı için bu serideki UAF ve kalloc modüllerine bakınız.</p>' +
+      '<h3>5. İki hedef: komşuya yerleştir (overflow) vs. yuvayı yeniden al (UAF)</h3>' +
+      '<p>Grooming\'in <em>amacı</em> bug\'ın türüne göre değişir ama mantık aynıdır — doğru nesneyi doğru yere koymak:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>Overflow için: kurbanı komşuya yerleştir</dt><dd>Bir heap taşması <em>bitişik</em> bölmeye yazar. Saldırgan, taşan bölmenin hemen ardına değerli bir nesne (ör. bir fonksiyon işaretçisi ya da uzunluk alanı taşıyan bir yapı) gelecek şekilde heap\'i dizer. Grooming burada "komşuyu seçmektir".</dd></div>' +
+      '<div><dt>UAF için: serbest yuvayı yeniden ele geçir (reclaim)</dt><dd>Bir nesne serbest kalır ama dangling pointer onu gösterir. Saldırgan, serbest kalan bölmeyi <em>aynı boyuttan</em> kontrollü bir nesneyle yeniden tahsis ettirirse (reclaim), dangling pointer artık saldırganın verisini okur/yazar. Eski tip (ör. <code>Session</code>) beklenirken bellek saldırganın — bu bir <strong>type confusion</strong>\'dır. Ayrıntı: [[offensive-uaf]].</dd></div>' +
+      '</div>' +
 
-      '<h3>5. Savunma: determinizmi geri al</h3>' +
-      '<p>Modern allocator\'lar tam olarak bu güvenilirliği hedef alır. Mantık nettir: saldırgan determinizme muhtaçsa, savunma belirsizliği (ve yakalanabilirliği) geri getirmelidir.</p>' +
-      '<dl class="deflist">' +
-      '<dt>free-list randomization</dt><dd>Serbest bölmelerin hangi sırayla yeniden verileceğini rastgeleleştirir; reclaim\'in öngörülebilirliğini düşürür.</dd>' +
-      '<dt>type isolation (kalloc_type)</dt><dd>XNU\'da farklı C tipleri ayrı zone\'lara düşer; serbest kalan bir nesnenin yerini <em>farklı tipte</em> bir nesne alamaz, type confusion zorlaşır.</dd>' +
-      '<dt>guard page</dt><dd>Zone\'ların arasına erişilince hata veren sayfalar koyar; sınır-dışı (out-of-bounds) grooming girişimlerini çökertir.</dd>' +
-      '<dt>free-list mangling</dt><dd>Serbest liste işaretçilerini şifreler/karıştırır; bir sızıntı olmadan listenin ele geçirilmesini zorlaştırır.</dd>' +
-      '<dt>MTE (Memory Tagging)</dt><dd>Her tahsise bir etiket atar; serbest sonrası etiket değişir. Dangling pointer eski etiketi taşıdığı için reclaim edilen belleğe erişim <em>anında</em> yakalanır — grooming ne kadar iyi olursa olsun.</dd>' +
-      '</dl>' +
-      '<p>Sonuç: heap grooming, saldırının "görünmeyen yarısıdır" — bug kadar önemli ama daha az konuşulur. Savunmacı için dersi açıktır: bir bug\'ı kapatmak kadar, bug\'ın <em>güvenilir</em> hale gelmesini engellemek de değerlidir. kalloc_type ve MTE gibi korumalar tam da bu güvenilirliği kırdığı için modern sistemlerde bir UAF\'in exploit\'e dönme maliyetini katbekat artırır.</p>'
+      '<h3>6. Çekirdek heap\'ini groom etmek</h3>' +
+      '<p>Aynı mantık kullanıcı alanından çekirdeğe (kernel) taşınır — ve orada ödül çok daha büyüktür, çünkü çekirdek belleğini kontrol etmek tüm sistemi kontrol etmektir. Fark şudur: saldırgan çekirdek heap\'ine doğrudan <code>malloc</code> çağıramaz; bunun yerine, <em>arka planda çekirdek nesnesi tahsis eden sistem çağrılarını (syscall)</em> kullanır. Kontrol edilebilir boyutta çekirdek nesneleri (mesaj tamponları, soket yapıları, port nesneleri) yaratan API\'ler, kullanıcı alanındaki <code>malloc</code> spray\'inin çekirdek karşılığı olur. Bu yüzden XNU\'da kalloc zone\'ları ([[macos-kalloc]]) ve genel olarak çekirdek sömürüsü ([[offensive-kernel-exploit]]) grooming açısından kritik hedeflerdir. Kavram aynı; yalnızca "tahsis düğmesi" artık bir syscall\'dır.</p>' +
+      '<div class="manpage src-book"><div class="ref">araştırma · kernel heap grooming (parafraz)</div><p>Kamuya açık çekirdek sömürü yazılarının ortak teması: saldırgan, hedef boyuttaki bir zone\'u doldurmak için kullanıcıdan tetiklenebilen tahsisleri "ilkel bir tahsis/serbest düğmesi" gibi kullanır. Savunma tarafı için çıkarım nettir — bu düğmelerin öngörülebilirliğini azaltmak (zone başına rastgelelik, tip ayrımı) saldırının güvenilirliğini düşürür. (Kavramsal özet; hedefe özel adım içermez.)</p></div>' +
+
+      '<h3>7. Savunma I: allocator rastgeleleştirmesi</h3>' +
+      '<p>Buradan itibaren hikâye tersine döner. Saldırgan determinizme muhtaçsa, savunmanın işi belirsizliği (ve yakalanabilirliği) geri getirmektir. İlk ve en doğrudan cevap <strong>rastgeleleştirmedir</strong>:</p>' +
+      '<div class="deflist">' +
+      '<div><dt>randomized freelist / slot</dt><dd>Serbest bölmelerin hangi sırayla geri verileceğini rastgeleleştirir. "free + alloc = aynı bölme" garantisi kırılır; saldırgan deliğin sprey\'le dolacağından artık emin olamaz. XNU zone allocator\'ı ve sertleştirilmiş kullanıcı-alanı allocator\'ları bunu uygular.</dd></div>' +
+      '<div><dt>ASLR ile birlikte</dt><dd>Adres uzayı rastgeleleştirmesi, sprey\'in "kabaca aynı yer" varsayımını zayıflatır; saldırgan önce bir adres sızdırmak zorunda kalır (bkz. [[offensive-primitives]]).</dd></div>' +
+      '</div>' +
+
+      '<h3>8. Savunma II: izolasyon, metadata koruması, geciktirilmiş yeniden kullanım</h3>' +
+      '<p>Rastgelelik tek katman değil. Modern allocator\'lar grooming\'in her bir kaldıracına ayrı bir cevap geliştirdi. Aşağıdaki şerit, savunmanın hangi grooming varsayımını hedeflediğini özetler:</p>' +
+      '<div class="bitstrip">' +
+      '<div class="bitcell ok wide"><span class="r">tip ayrımı</span><span class="nm">kalloc_type / PartitionAlloc</span></div>' +
+      '<div class="bitcell ok wide"><span class="r">guard / örnekleme</span><span class="nm">GWP-ASan, guard page</span></div>' +
+      '<div class="bitcell ok wide"><span class="r">metadata koruması</span><span class="nm">safe-linking / pointer mangling</span></div>' +
+      '<div class="bitcell ok wide"><span class="r">geciktirilmiş reuse</span><span class="nm">quarantine / sequestering</span></div>' +
+      '<span class="legend">Her kutu bir grooming varsayımını kıran bir savunma ailesidir — hiçbiri tek başına bug\'ı kapatmaz, ama hepsi birlikte güvenilirliği düşürür.</span>' +
+      '</div>' +
+      '<div class="deflist">' +
+      '<div><dt>type / size-class isolation</dt><dd>Nesneleri tipine (ya da en azından boyut sınıfına) göre ayrı heap\'lerde tutar. XNU\'da <strong>kalloc_type</strong> farklı C tiplerini ayrı zone\'lara koyar; Chrome\'da <strong>PartitionAlloc</strong> "partition"larla aynı ayrımı yapar. Sonuç: serbest kalan bir A-tipi yuvanın yerini bir B-tipi nesne <em>alamaz</em> — reclaim yoluyla type confusion ciddi biçimde zorlaşır (bkz. [[macos-kalloc]], [[macos-mitigations]]).</dd></div>' +
+      '<div><dt>guard page / örnekleme (sampling)</dt><dd><strong>GWP-ASan</strong> gibi düşük maliyetli örnekleyici dedektörler, tahsislerin küçük bir rastgele kısmını guard page\'lerle (erişilince hata veren sayfalar) çevreler; bir grooming/overflow girişimi örneklenen tahsise denk gelirse üretimde dahi yakalanır. Zone\'lar arası guard page\'ler ise sınır-dışı taşmaları çökertir.</dd></div>' +
+      '<div><dt>metadata koruması</dt><dd>İki fikir: (a) satır-içi metadata\'yı kaldırmak — bir overflow\'un hemen ezebileceği bitişik başlık/işaretçi bırakmamak; (b) kalan serbest-liste işaretçilerini <strong>safe-linking</strong> / pointer mangling ile bir sırla maskelemek. glibc 2.32\'nin safe-linking\'i (bkz. [[linux-malloc]]) buna örnektir: bir sızıntı olmadan freelist ele geçirilemez.</dd></div>' +
+      '<div><dt>quarantine / geciktirilmiş yeniden kullanım</dt><dd>Serbest kalan bir bölme hemen yeniden verilmez; bir süre "karantinada" bekletilir. Bu, "hemen reclaim" varsayımını kırar ve hızlı free→alloc dansını zorlaştırır.</dd></div>' +
+      '<div><dt>single-owner / sequestering</dt><dd>Bir sanal adres aralığı bir kez bir tip/amaç için kullanıldıysa, başka bir tip için yeniden kullanılmaz (VA yeniden kullanılmaz). Böylece "serbest kalan sanal adresi bambaşka bir nesneyle geri doldurma" yolu kapanır.</dd></div>' +
+      '<div><dt>MTE (Memory Tagging)</dt><dd>Her tahsise bir etiket (tag) atanır; serbest sonrası etiket değişir. Dangling pointer eski etiketi taşıdığı için reclaim edilen belleğe erişim <em>anında</em> yakalanır — grooming ne kadar iyi olursa olsun. Hem temporal hem spatial.</dd></div>' +
+      '</div>' +
+
+      '<h3>9. Silahlanma yarışı: her primitif bir sertleştirme doğurdu</h3>' +
+      '<p>Bu modülün asıl dersi bir kronolojidir: her grooming primitifi, onu etkisiz kılan bir allocator savunmasını tetikledi. Tarayıcı spray\'leri PartitionAlloc ve izolasyonu; freelist üzerine yazma safe-linking\'i; "hemen reclaim" karantinayı; type confusion kalloc_type\'ı doğurdu. Savunmacı için çıkarım açıktır: bir bug\'ı kapatmak kadar, bug\'ın <em>güvenilir</em> hale gelmesini engellemek de değerlidir. Bir heap hatasının <em>var olması</em> ile onun <em>tekrarlanabilir bir primitife dönüşmesi</em> arasındaki yolu kesen her katman, saldırının ekonomisini bozar — çoğu zaman bug\'ı hiç kapatmadan onu pratikte kullanılamaz kılar.</p>'
   },
   pipeline: { intro: 'Heap grooming, genel sömürü boru hattında (exploitation pipeline) "bug → güvenilir primitif" geçişini sağlayan görünmez adımdır: bug kontrolü verir, grooming o kontrolü <em>her seferinde</em> tekrarlanabilir kılar.' },
   underHood: {
-    heading: 'Kaputun altında: grooming\'in ekonomisi',
-    html: '<p class="prose">Grooming\'i bir "güvenilirlik vergisi" olarak düşün: saldırgan, bir bug\'ı silaha çevirmek için fazladan iş yapmak zorundadır. Her savunma katmanı bu vergiyi artırır ve bir noktada saldırıyı ekonomik olarak değersiz kılar.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Saldırgan ihtiyacı</th><th>Grooming tekniği</th><th>Onu kıran savunma</th></tr></thead><tbody>' +
-      '<tr><td>Deliği öngörülebilir doldurmak</td><td>Aynı size class\'tan spray</td><td>free-list randomization</td></tr>' +
-      '<tr><td>Serbest yeri aynı tiple almak</td><td>Reclaim (UAF)</td><td>type isolation / kalloc_type</td></tr>' +
-      '<tr><td>Komşu bölmeye taşmak</td><td>Feng shui yerleşimi</td><td>guard page</td></tr>' +
-      '<tr><td>Serbest listeyi ele geçirmek</td><td>Free-list üzerine yazma</td><td>free-list mangling</td></tr>' +
-      '<tr><td>Dangling erişimi gizlemek</td><td>Hızlı reclaim</td><td>MTE / tagging (anında yakalar)</td></tr>' +
+    heading: 'Kaputun altında: grooming zinciri ve onu kıran savunmalar',
+    html: '<p class="prose">Grooming\'i kavramsal bir dört adımlı zincir olarak düşün: <strong>sprey → şekillendir → kurbanı yerleştir/yeniden al → deterministik düzen</strong>. Aşağıda her adım ve <em>o adımı kıran</em> allocator sertleştirmesi birlikte verilir. Bu bir çalışır groom değil; her halka bir kavramı ve ona karşı gelişen savunmayı eşler — "nerede determinizm var, savunma orayı rastgeleleştirir" mantığını gösterir.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">1 · Sprey: aynı size class\'ı doldur</span><span class="where">kavram · tahsis</span><p>Saldırgan hedefle aynı boyutta çok sayıda kontrollü nesne tahsis eder; aynı havuza düşeceklerinden emindir. <strong>Kıran savunma:</strong> randomized freelist/slot + ASLR — "nereye düşerse benim" varsayımını olasılıktan belirsizliğe çeker.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">2 · Şekillendir: düzenle ve delik aç</span><span class="where">kavram · defragmentation</span><p>Dağınık eski delikleri doldurup heap\'i düzenler, sonra seçili bölmeleri serbest bırakarak doğru boyutta bir delik açar. <strong>Kıran savunma:</strong> guard page + örnekleme (GWP-ASan) — sınır-dışı şekillendirme girişimlerini çökertir ya da örneklenen tahsiste üretimde yakalar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">3 · Kurbanı yerleştir / yuvayı yeniden al</span><span class="where">kavram · overflow / UAF reclaim</span><p>Overflow\'da değerli nesneyi taşan bölmenin komşusuna; UAF\'te serbest yuvayı aynı boyuttan kontrollü bir nesneyle (reclaim) doldurur. <strong>Kıran savunma:</strong> type/size-class isolation (kalloc_type, PartitionAlloc) + quarantine — farklı tipin aynı yuvayı almasını ve hızlı reclaim\'i engeller.</p></div></li>' +
+      '<li class="boundary"><div>kavram sınırı · kurulum → güvenilir primitif</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">4 · Deterministik düzen = her seferinde çalışan exploit</span><span class="where">kavram · güvenilirlik</span><p>Delik öngörülebilir biçimde saldırgan verisiyle dolduğu için primitif tekrarlanabilir. <strong>Kıran savunma:</strong> metadata koruması (safe-linking) + single-owner/sequestering + MTE — düzen ele geçirilse bile dangling erişim <em>anında</em> yakalanır veya VA hiç yeniden kullanılmaz.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Aynı eşleşmenin tablo hâli — saldırganın her ihtiyacı, bir grooming kavramı ve onu etkisizleştiren savunma:</p>' +
+      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Saldırgan ihtiyacı</th><th>Grooming kavramı</th><th>Onu kıran savunma</th></tr></thead><tbody>' +
+      '<tr><td>Deliği öngörülebilir doldurmak</td><td>Aynı size class\'tan spray</td><td>freelist/slot randomization</td></tr>' +
+      '<tr><td>Serbest yeri aynı tiple almak</td><td>Reclaim (UAF)</td><td>type isolation / kalloc_type · PartitionAlloc</td></tr>' +
+      '<tr><td>Komşu bölmeye taşmak</td><td>Feng shui yerleşimi</td><td>guard page / GWP-ASan örnekleme</td></tr>' +
+      '<tr><td>Serbest listeyi ele geçirmek</td><td>Free-list üzerine yazma</td><td>metadata koruması / safe-linking</td></tr>' +
+      '<tr><td>Hemen yeniden kullanmak</td><td>Hızlı reclaim</td><td>quarantine / sequestering</td></tr>' +
+      '<tr><td>Dangling erişimi gizlemek</td><td>Sessiz reclaim</td><td>MTE / tagging (anında yakalar)</td></tr>' +
       '</tbody></table></div>' +
       '<p class="prose" style="margin-top:14px">Dikkat: tablodaki hiçbir satır bir "tarif" değildir — her biri bir <em>kavramı</em> ve onu etkisizleştiren savunmayı eşler. Asıl mesaj, savunmaların neden <strong>güvenilirliği</strong> hedef aldığıdır: bir bug\'ı tamamen kapatamadığın durumda bile, onu güvenilmez kılmak çoğu saldırganı eler.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Kendi allocator\'ının size class\'larını gözlemle', p: 'Bir allocator\'ın aynı boyuttaki istekleri nasıl grupladığını görmek grooming\'in temelini somutlaştırır. Aşağıdaki küçük program, ardışık aynı-boyut tahsislerin adreslerini yazdırır — çoğu zaman düzenli bir desen görürsün. Bu bir saldırı değil, allocator davranışını anlamaktır.',
-        shells: [{ label: 'terminal', copy: 'cat > sc.c << "EOF"\n#include <stdio.h>\n#include <stdlib.h>\nint main(void){\n  for(int i=0;i<8;i++){ void*p=malloc(64); printf("%p\\n",p); }\n  return 0;\n}\nEOF\ncc -o sc sc.c && ./sc', pre: '<span class="c">$</span> ./sc\n<span class="c"># (temsilî) aynı 64B sınıfı; adresler çoğu zaman düzenli aralıklarla</span>\n<span class="c"># bu düzen, grooming\'in neden mümkün olduğunu gösterir</span>' }] },
-      { h3: '2. Glibc tcache / ayırıcı sertleştirmesini oku', p: 'Modern glibc, serbest liste işaretçilerini "safe-linking" ile karıştırır. Belgeleri okumak, savunmanın grooming\'i nasıl zorlaştırdığını gösterir.',
-        shells: [{ label: 'referans', copy: 'https://sourceware.org/glibc/wiki/MallocInternals', pre: '<span class="c"># glibc MallocInternals → tcache, fastbins, safe-linking</span>\n<span class="c"># "free-list mangling" fikrinin gerçek bir örneği</span>' }] },
-      { h3: '3. Güvenli ortamda pratik', p: 'Heap exploitation\'ı meşru biçimde öğrenmenin yolu CTF ve kasıtlı zafiyetli hedeflerdir. pwn.college ve how2heap, grooming/spray kavramlarını kendi izole ortamlarında, yasal biçimde çalıştırır.',
-        shells: [{ label: 'referans', copy: 'https://github.com/shellphish/how2heap\nhttps://pwn.college/', pre: '<span class="c"># shellphish/how2heap → heap teknikleri, çalışır örneklerle (izole)</span>\n<span class="c"># pwn.college → rehberli heap modülleri</span>' }] }
+      { h3: '1. LIFO determinizmini gözle: free + malloc = aynı işaretçi', p: 'Grooming\'in tüm temeli tek bir gözlemde görülür: aynı boyutta free sonrası malloc, çoğu zaman <em>tam olarak</em> az önce serbest bıraktığın adresi geri verir. Bu bir saldırı değil — zararsız bir malloc/free/malloc üçlüsünün işaretçilerini yazdırmak; allocator\'ın neden "öngörülebilir" olduğunu kendi gözünle doğrularsın. Beklenen: ikinci adres birinciyle aynı.',
+        shells: [{ label: 'terminal · gözlem (makineye göre değişir)', copy: 'cat > lifo.c << "EOF"\n#include <stdio.h>\n#include <stdlib.h>\nint main(void){\n  void *a = malloc(64); printf("a = %p\\n", a);\n  free(a);\n  void *b = malloc(64); printf("b = %p\\n", b);\n  printf("ayni mi? %s\\n", a==b ? "EVET (LIFO reuse)" : "hayir");\n  return 0;\n}\nEOF\ncc -o lifo lifo.c && ./lifo', pre: '<span class="c">$</span> ./lifo\na = 0x55e9...2a0\nb = 0x55e9...2a0\nayni mi? <span class="g">EVET (LIFO reuse)</span>\n<span class="c"># free edilen yuva bir sonraki ayni-boyut malloc\'a geri geldi</span>\n<span class="c"># grooming\'in kaldiraci tam olarak bu determinizm</span>' }] },
+      { h3: '2. Aynı size class\'ın düzenini gözle', p: 'Ardışık aynı-boyut tahsislerin adreslerini yazdır: çoğu zaman düzenli, sabit aralıklı bir desen görürsün — bir size class\'ın bölmeleri bellekte bir şerit gibi dizilidir. Bu düzen, feng shui\'nin neden mümkün olduğunu somutlaştırır. Gözlemsel; sömürü yok.',
+        shells: [{ label: 'terminal · gözlem (makineye göre değişir)', copy: 'cat > sc.c << "EOF"\n#include <stdio.h>\n#include <stdlib.h>\nint main(void){\n  for(int i=0;i<8;i++){ void*p=malloc(64); printf("%p\\n",p); }\n  return 0;\n}\nEOF\ncc -o sc sc.c && ./sc', pre: '<span class="c">$</span> ./sc\n<span class="c"># ayni 64B sinifi; adresler cogu zaman duzenli araliklarla</span>\n<span class="c"># dusun: slot randomization acik olsaydi bu desen kaybolurdu —</span>\n<span class="c"># iste savunmanin grooming\'i kirma mantigi budur</span>' }] },
+      { h3: '3. Allocator sertleştirmesini oku', p: 'Savunma tarafını belgeden gör: modern glibc serbest-liste işaretçilerini "safe-linking" ile maskeler; Chrome\'un PartitionAlloc\'u ve XNU\'nun kalloc_type\'ı tip/partition ayrımı yapar. Bu belgeler, deepDive\'daki savunmaların gerçek örnekleridir.',
+        shells: [{ label: 'referans', copy: 'https://sourceware.org/glibc/wiki/MallocInternals\nhttps://chromium.googlesource.com/chromium/src/+/HEAD/base/allocator/partition_allocator/PartitionAlloc.md', pre: '<span class="c"># glibc MallocInternals → tcache, fastbins, safe-linking</span>\n<span class="c"># PartitionAlloc.md → partition/type izolasyonu, guard page, GWP-ASan</span>\n<span class="c"># ikisi de "determinizmi geri al" fikrinin gercek ornekleri</span>' }] },
+      { h3: '4. Güvenli ortamda pratik', p: 'Heap kavramlarını meşru biçimde öğrenmenin yolu CTF ve kasıtlı zafiyetli hedeflerdir. pwn.college ve how2heap, grooming/spray kavramlarını kendi izole ortamlarında, yasal biçimde çalıştırır. Kendi makinenin / CTF\'in dışında kullanma.',
+        shells: [{ label: 'referans', copy: 'https://github.com/shellphish/how2heap\nhttps://pwn.college/', pre: '<span class="c"># shellphish/how2heap → heap teknikleri, calisir orneklerle (izole)</span>\n<span class="c"># pwn.college → rehberli heap modulleri</span>' }] }
     ]
   },
   quiz: {
@@ -178,16 +249,21 @@ var MODULE = {
       { q: 'Heap spraying temelde ne yapar?', opts: ['Belleği temizler', 'Aynı boyutta çok sayıda nesneyle belleği saldırgan verisiyle doldurur', 'free-list\'i şifreler'], answer: 'Aynı boyutta çok sayıda nesneyle belleği saldırgan verisiyle doldurur',
         ok: 'Doğru. Spray, "nereye düşerse düşsün benim verim olsun" mantığıyla heap\'i öngörülebilir hale getirir; bug\'ın akışı saldırgan verisine düşer.', no: 'İpucu: "spray" = püskürtmek. Belleğe ne püskürtülür?' },
       { q: 'kalloc_type gibi type isolation grooming\'i nasıl zorlaştırır?', opts: ['Heap\'i büyütür', 'Farklı tipleri ayrı zone\'lara koyarak serbest yerin farklı tiple alınmasını engeller', 'Tüm tahsisleri yavaşlatır'], answer: 'Farklı tipleri ayrı zone\'lara koyarak serbest yerin farklı tiple alınmasını engeller',
-        ok: 'Doğru. Serbest kalan bir nesnenin yerini yalnızca aynı tipten bir nesne alabilir; bu, UAF\'teki type confusion\'ı ve reclaim güvenilirliğini ciddi biçimde kırar.', no: 'İpucu: "type isolation" neyi ayırır? Reclaim için saldırgan neye muhtaçtı?' }
+        ok: 'Doğru. Serbest kalan bir nesnenin yerini yalnızca aynı tipten bir nesne alabilir; bu, UAF\'teki type confusion\'ı ve reclaim güvenilirliğini ciddi biçimde kırar.', no: 'İpucu: "type isolation" neyi ayırır? Reclaim için saldırgan neye muhtaçtı?' },
+      { q: 'Allocator\'ın hangi davranışı "free + malloc = aynı bölme" garantisini verir ve grooming\'i besler?', opts: ['Coalescing', 'LIFO serbest liste (tcache/fastbin)', 'Overcommit'], answer: 'LIFO serbest liste (tcache/fastbin)',
+        ok: 'Doğru. Son serbest bırakılan bölme listenin başına eklenir ve bir sonraki aynı-boyut istek onu ilk geri alır; bu determinizm reclaim\'i güvenilir kılar. Savunma: bu sırayı rastgeleleştirmek.', no: 'İpucu: "son giren ilk çıkar" hangi liste disiplini? Lab\'da c neden a ile aynı adresti?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Ofansif Modül 14', title: 'Modern iOS zincirleri', href: 'offensive-ios-chains.html', desc: 'FORCEDENTRY ve diğer dönüm noktalarının teknik anatomisi.' },
   sources: [
-    { href: 'https://en.wikipedia.org/wiki/Heap_spraying', text: 'Wikipedia — Heap spraying', note: 'tanım ve mantık' },
-    { href: 'https://www.blackhat.com/presentations/bh-europe-07/Sotirov/Presentation/bh-eu-07-sotirov-apr19.pdf', text: 'Sotirov — "Heap Feng Shui in JavaScript" (Black Hat 2007)', note: 'terimin kaynağı' },
+    { href: 'https://en.wikipedia.org/wiki/Heap_spraying', text: 'Wikipedia — Heap spraying', note: 'tanım ve mantık (alıntı)' },
+    { href: 'https://www.blackhat.com/presentations/bh-europe-07/Sotirov/Presentation/bh-eu-07-sotirov-apr19.pdf', text: 'Sotirov — "Heap Feng Shui in JavaScript" (Black Hat 2007)', note: 'terimin kaynağı (parafraz)' },
     { href: 'https://github.com/shellphish/how2heap', text: 'shellphish/how2heap', note: 'heap teknikleri, izole örnekler' },
     { href: 'https://sourceware.org/glibc/wiki/MallocInternals', text: 'glibc — Malloc Internals', note: 'size class, tcache, safe-linking' },
-    { href: 'https://googleprojectzero.blogspot.com/', text: 'Google Project Zero', note: 'gerçek zincirlerde grooming analizleri' }
+    { href: 'https://chromium.googlesource.com/chromium/src/+/HEAD/base/allocator/partition_allocator/PartitionAlloc.md', text: 'Chromium — PartitionAlloc', note: 'partition/type izolasyonu, guard page, GWP-ASan' },
+    { href: 'https://security.apple.com/blog/towards-the-next-generation-of-xnu-memory-safety/', text: 'Apple Security — kalloc_type / XNU bellek güvenliği', note: 'type isolation, sequestering (parafraz)' },
+    { href: 'https://github.com/google/gwp_asan', text: 'GWP-ASan', note: 'örnekleyici guard-page dedektörü' },
+    { href: 'https://googleprojectzero.blogspot.com/', text: 'Google Project Zero', note: 'gerçek zincirlerde grooming analizleri (kavramsal)' }
   ],
   pageTitle: 'Heap Grooming'
 };

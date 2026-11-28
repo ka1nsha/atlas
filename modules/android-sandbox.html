@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>İzin ve uygulama sandbox modeli</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.sbx { display: grid; gap: 7px; margin-top: 4px; }
+.sbx .b { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.sbx .b.hot { border-color: var(--track); background: var(--track-soft); }
+.sbx .b b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.sbx .b span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.sbx .b code { font-size: 11.5px; }
+.note2 { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; color: var(--muted); }
+.note2 b { color: var(--track); }
+/* savunma katmanları / UID aralığı bit şeritleri */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .sub { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'android',
+  crumbs: 'android › sandbox › modül 22',
+  eyebrow: 'Modül 22 · Android içsel',
+  titleHTML: 'Android uygulama sandbox\'ı: UID izolasyonu, izinler, SELinux',
+  lede: 'Android\'de her uygulama kendi kullanıcısı gibi davranır. Bu basit fikir — uygulama başına ayrı UID — Android güvenliğinin temelidir. Bu modül, bu izolasyonun Linux çekirdeği üzerine nasıl kurulduğunu, izinlerin onu nasıl genişlettiğini ve SELinux\'un üstüne nasıl zorunlu bir kat eklediğini gösterir.',
+  meta: ['~35 dk', 'ön koşul: Android mimarisi, Linux UID/izinleri, LSM', 'bağlam: AOSP · SELinux · Levin', 'derinlik: AOSP + kaynak + cihaz deneyi'],
+  intuition: {
+    paras: [
+      'Android, bir masaüstü Linux\'tan farklı bir güven modeline sahiptir: kullanıcı değil, <b>her uygulama</b> potansiyel olarak güvenilmezdir. Çözüm zarif biçimde basittir — kurulumda her uygulamaya benzersiz bir <b>UID</b> atanır ve uygulama o UID\'yle çalışır. Böylece Linux çekirdeğinin zaten var olan kullanıcı izolasyonu (bir kullanıcı başka kullanıcının dosyasını okuyamaz) doğrudan uygulama izolasyonuna dönüşür. İki uygulama, birbirinin özel verisine çekirdek düzeyinde erişemez.',
+      'Sandbox dört fikir üzerine oturur. <b>UID izolasyonu</b>: her uygulama ayrı UID, ayrı özel dizin. <b>İzinler</b>: sandbox dışına çıkan her yetenek (kamera, konum, ağ) açık izin gerektirir; tehlikeli olanlar çalışma anında kullanıcı onayına bağlıdır. <b>Scoped storage</b>: dosya erişimi uygulamanın kendi alanına ve açıkça seçilen dosyalara daraltılır. <b>SELinux</b>: tüm bunların üstünde, root bile olsa aşılamayacak zorunlu bir politika kat. Bu dördü birlikte, ele geçirilmiş bir uygulamayı dar bir kutuda tutar.'
+    ],
+    ideas: [
+      { b: 'Uygulama = kullanıcı', span: 'Her uygulamaya ayrı UID. Linux\'un kullanıcı izolasyonu böylece uygulama izolasyonu olur — sandbox\'ın çekirdeği budur.' },
+      { b: 'İzin = sandbox kapısı', span: 'Sandbox dışına her erişim (kamera, konum, kişiler) açık izin ister. Tehlikeli izinler runtime\'da kullanıcıya sorulur.' },
+      { b: 'SELinux her yerde zorunlu', span: 'Android, SELinux\'u enforcing modda kullanır. DAC geçse bile domain politikası son sözü söyler; root dahi aşamaz.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir uygulama kameraya erişmek istiyor',
+    intro: 'Bir uygulama fotoğraf çekmek için kameraya erişmeye çalışıyor. Adımla: UID sandbox\'ından başlayıp izin ve SELinux kapılarına kadar her katmanın kararını izle.',
+    codeLabel: 'erişim yolu',
+    cmd: 'app (uid=10234) → camera',
+    foot: 'Basitleştirilmiş model. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// uygulama: uid=10234, kendi sandbox\'ı</span>' },
+      { t: 'openCamera()' },
+      { t: '<span class="c">// kat 1: UID sandbox — kendi verisi izole</span>' },
+      { t: '<span class="c">// kat 2: izin — CAMERA verildi mi?</span>' },
+      { t: 'checkSelfPermission(CAMERA)' },
+      { t: '<span class="c">// kat 3: runtime onay (tehlikeli izin)</span>' },
+      { t: '<span class="c">// kat 4: SELinux domain politikası</span>' },
+      { t: '→ untrusted_app → camera_service izinli mi?' }
+    ],
+    steps: [
+      { pc: [1,2,3], title: 'Kat 1 · UID sandbox', hot: ['uid'],
+        text: 'Uygulama kendi UID\'siyle (<code>10234</code>) çalışır ve kendi özel dizinine (<code>/data/data/paket.adı</code>) sahiptir. Bu dizin yalnızca o UID\'ye okunur/yazılır; başka uygulama erişemez. Kamera gibi paylaşılan bir kaynağa erişim ise sandbox\'ın <i>dışına</i> çıkmaktır — ek kapılar gerekir.',
+        term: ['uid=10234, özel dizin izole', 'paylaşılan kaynak → sandbox dışı'] },
+      { pc: [4,5], title: 'Kat 2 · İzin bildirimi', hot: ['perm'],
+        text: 'Uygulamanın manifest\'inde <code>CAMERA</code> izni beyan edilmiş olmalı ve sisteme kaydedilmiş olmalıdır. Çekirdek bunu, uygulamanın ait olduğu özel bir gruba (GID) üyelikle ya da izin servisiyle eşler. İzin beyan edilmemişse erişim daha başlamadan reddedilir.',
+        term: ['manifest: CAMERA beyan edildi mi?', 'izin → GID/servis eşlemesi'] },
+      { pc: [6], title: 'Kat 3 · Runtime onay', hot: ['runtime'],
+        text: 'Kamera "tehlikeli" (dangerous) bir izindir; sadece manifest\'te olması yetmez. Android 6+\'da kullanıcı <b>çalışma anında</b>, uygulama ilk kez istediğinde onay verir ve bunu istediği zaman geri alabilir. Böylece sandbox\'ın hassas sınırları kullanıcının elindedir, geliştiricinin değil.',
+        term: ['tehlikeli izin → runtime onay', 'kullanıcı: ver / reddet / geri al'] },
+      { pc: [7,8], title: 'Kat 4 · SELinux (zorunlu)', hot: ['selinux'], final: true,
+        text: 'Son ve aşılamaz kat <b>SELinux</b>\'tur. Uygulama <code>untrusted_app</code> domain\'inde çalışır; politika bu domain\'in <code>camera_service</code> ile konuşmasına izin veriyorsa erişim tamamlanır. Bu politika <b>enforcing</b>\'tir: DAC ve izin geçse, hatta uygulama root olsa bile, SELinux politikası izin vermiyorsa erişim reddedilir. Dört kat da geçerse kamera açılır.',
+        term: ['SELinux: untrusted_app → camera_service', 'enforcing: root bile aşamaz', '→ dört kat geçildi: kamera açık'] }
+    ],
+    render: function (s, el, u) {
+      var boxes = [
+        { id: 'uid', b: 'UID sandbox', s: 'uid=10234, özel dizin — çekirdek izolasyonu' },
+        { id: 'perm', b: 'izin beyanı', s: 'manifest CAMERA + GID/servis eşlemesi' },
+        { id: 'runtime', b: 'runtime onay', s: 'tehlikeli izin → kullanıcı onayı (geri alınabilir)' },
+        { id: 'selinux', b: 'SELinux (MAC)', s: 'untrusted_app domain → enforcing politika' }
+      ];
+      var hot = s.hot || [];
+      var html = boxes.map(function (b) {
+        var on = hot.indexOf(b.id) >= 0;
+        return '<div class="b' + (on ? ' hot' : '') + '"><b>' + b.b + (on ? ' ✓' : '') + '</b><span>' + u.esc(b.s) + '</span></div>';
+      }).join('');
+      var n = s.final
+        ? '<b>dört kat geçildi</b> → kamera erişimi verildi. Bir kat reddetse erişim olmazdı.'
+        : 'her kat bağımsız olarak izin vermeli — güvenlik katların çarpımıdır.';
+      el.innerHTML = '<div class="sbx">' + html + '</div><div class="note2">' + n + '</div>';
+    }
+  },
+  deepDive: {
+    heading: "Derinlemesine: bir uygulamanın etrafındaki katmanlar",
+    html: `<p class="lead">Labdaki dört kapı sandbox'ın iskeletidir; asıl ayrıntı, UID'nin nasıl atandığında, verinin hangi dizinde hangi modla durduğunda, <strong>DAC + MAC + seccomp</strong> katmanlarının nasıl <em>çarpılarak</em> birleştiğinde, iznin default-deny modelinde, scoped storage ve isolatedProcess'in sandbox'ı nasıl daralttığında ve bir katman delinince bir sonrakinin nasıl ayakta kaldığında saklı. Bu bölüm o katmanı AOSP belgeleri, <code>system/sepolicy</code>/<code>bionic</code> kaynağı ve Levin'in <em>Android Internals</em> anlatımı seviyesinde açar. Çekirdek tarafındaki LSM/seccomp mekanizmasını (kanca, BPF makinesi) tekrar anlatmayız — o [[linux-lsm]] modülünün işidir; burada <em>Android'in uygulama sandbox'ı</em> vardır.</p>
+
+<h3>1. Uygulama = kullanıcı: per-app UID nereden gelir</h3>
+<p>Android'in zekice kararı, yeni bir izolasyon mekanizması icat etmek yerine Linux'ta zaten kanıtlanmış olanı — kullanıcı ayrımını — yeniden amaçlamaktır. Bir uygulama kurulduğunda <code>PackageManagerService</code> ona kalıcı, benzersiz bir <strong>appid</strong> atar; eşleme <code>/data/system/packages.list</code> ve <code>packages.xml</code> dosyalarında tutulur (paket→UID defterinin ayrıntısı [[android-packages]]). Uygulama süreçleri o UID'yle çalışır, özel verileri o UID'ye ait dosya izinleriyle korunur. Sonuç: A uygulamasının B'nin verisini okuması, iki Linux kullanıcısının birbirinin ev dizinini okuması kadar engellidir — ve bu engel uygulama koduna değil, çekirdek DAC'ına dayanır.</p>
+<p>UID bir süreçte asıl olarak [[android-zygote]]'un <strong>specialize</strong> adımında, kod çalışmaya başlamadan <em>önce</em> <code>setresuid()</code> ile oturur: zygote'un root ayrıcalığından düşülerek uygulamanın UID'sine inilir. Yani "uygulama = kullanıcı" eşitliği soyut değil, her süreç doğuşunda somut bir syscall'dır.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · Application Sandbox</div><p class="orig">Because the Application Sandbox is in the kernel, this security model extends to native code and to OS applications.</p><p>Sandbox çekirdekte uygulandığı için koruma, yalnızca yüksek seviyeli uygulama koduna değil native koda ve işletim sistemi uygulamalarına da uzanır. Güvenlik, uygulamanın iyi davranmasına değil çekirdek düzeyindeki UID izolasyonuna dayanır; bu yüzden "sandbox'tan kaçış" bir uygulama hilesiyle değil, ancak çekirdek ya da politika düzeyinde bir zafiyetle mümkündür.</p></div>
+
+<h3>2. AID şeması ve UID aralıkları: bir sayının içindeki üç bilgi</h3>
+<p>Android, UID uzayını <strong>AID</strong> (Android ID) adlı sabit bir şemayla böler. Sistem bileşenleri düşük, sabit UID'ler alır (<code>root</code>=0, <code>system</code>=1000, <code>radio</code>=1001, <code>shell</code>=2000…); üçüncü-parti uygulamalar ise 10000'den başlayan aralıktan atanır. Bir uygulama sürecinin UID'si tek bir sayı gibi görünür ama içinde üç bilgi kodludur:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">kullanıcı ofseti (× 100000)</span><span class="nm">userId · 0, 10, …</span><span class="sub">fiziksel kullanıcı / iş profili</span></div>
+  <div class="bitcell ok wide"><span class="r">uygulama kimliği (10000 +)</span><span class="nm">appid · 10000–19999</span><span class="sub">kuruluma özel, kalıcı</span></div>
+  <div class="bitcell"><span class="r">sonuç</span><span class="nm">UID = 100000·userId + appid</span></div>
+  <span class="legend">Örnek: user 0, appid 10234 → UID 10234, kabukta <code>u0_a234</code>. İş profili (user 10) → UID 1010234, <code>u10_a234</code>. Aynı APK, farklı kullanıcı = farklı UID = ayrı sandbox.</span>
+</div>
+<div class="deflist">
+<div><dt>uygulama UID'leri</dt><dd><code>AID_APP_START = 10000</code>'den başlar. Kabuk adı <code>u{userId}_a{appid-10000}</code> biçimindedir; <code>u0_a234</code> → user 0, UID 10234.</dd></div>
+<div><dt>izole süreç UID'leri</dt><dd>Çok daha dar yetkili "isolated" süreçler ayrı, yüksek bir aralıktan (90000'ler) atanır — sıradan uygulama aralığından ayrıdır, böylece politika onları toptan ayırt edebilir (bkz. 7. başlık).</dd></div>
+<div><dt>paylaşılan GID'ler</dt><dd>Bazı yetenekler (ör. ağ, harici depolama) uygulamaya ek bir <strong>GID</strong> grup üyeliğiyle verilir; izin → GID eşlemesi <code>platform.xml</code>'dedir. İzin modelinin DAC'a değen yüzü budur (bkz. 5).</dd></div>
+<div><dt>çoklu kullanıcı / iş profili ofseti</dt><dd><code>AID_USER_OFFSET = 100000</code>: her fiziksel kullanıcı veya iş profili, appid'ye <code>100000·userId</code> ekleyerek aynı uygulamanın örneklerini de birbirinden ayırır (bkz. 8).</dd></div>
+</div>
+<p><em>Belirsizlik:</em> izole süreçlerin tam UID aralığı sınırları (ve paylaşılan-GID aralığı) Android sürümleri arasında genişletilmiştir; yukarıdaki "90000'ler" temsilîdir, kesin sınır için <code>system/core/libcutils/include/private/android_filesystem_config.h</code> kaynağına bakılmalıdır.</p>
+<div class="manpage src-code"><div class="ref">system/core · android_filesystem_config.h — AID_* (paraphrase)</div><p class="orig">#define AID_APP_START 10000  /* first app user */
+#define AID_USER_OFFSET 100000 /* offset for uid per user */</p><p>Çekirdek/Android kullanıcı-alanı sabitleri uygulama UID uzayını bu değerlerle tanımlar: uygulamalar 10000'den başlar, her kullanıcı bir 100000'lik dilim alır. Bir uygulama UID'sini <code>appid = uid % AID_USER_OFFSET</code>, kullanıcıyı <code>userId = uid / AID_USER_OFFSET</code> ile ayrıştırmak bu şemanın doğrudan sonucudur. (Değerler sadeleştirilerek aktarılmıştır.)</p></div>
+
+<h3>3. Per-app veri dizini: mode 700, UID'ye kilitli</h3>
+<p>UID izolasyonunun somut yüzü dosya sistemindedir. Her uygulamanın özel bir veri dizini vardır — klasik yol <code>/data/data/&lt;paket&gt;</code>, çok-kullanıcıda <code>/data/user/&lt;userId&gt;/&lt;paket&gt;</code>. Bu dizin uygulamanın UID'sine aittir ve <strong><code>0700</code> (rwx------)</strong> moduyla oluşturulur: sahibinden başka hiçbir UID giremez bile. İçindeki <code>databases/</code>, <code>shared_prefs/</code>, <code>files/</code> alt dizinleri de aynı UID'ye aittir. Böylece "A, B'nin SQLite veritabanını okuyamaz" ifadesi bir politika değil, basit bir Unix dosya izni sonucudur.</p>
+<p>Android ayrıca veriyi şifreleme sınıfına göre ayırır: <strong>CE</strong> (credential encrypted, <code>/data/user</code>) kullanıcı kilidi açıldıktan sonra erişilebilir; <strong>DE</strong> (device encrypted, <code>/data/user_de</code>) açılıştan hemen sonra erişilebilir ama yine per-app izolasyonludur. SELinux tarafında bu dizinler <code>app_data_file</code> türüyle etiketlenir — DAC'ın dosya izni ile MAC'ın türü aynı dizinde buluşur (tür ayrıntısı [[android-selinux]]).</p>
+
+<h3>4. Katmanlar çarpılır: DAC × MAC × seccomp (derinlemesine savunma)</h3>
+<p>Sandbox tek bir duvar değil; <em>bağımsız</em> ve <em>birlikte çalışan</em> katmanların çarpımıdır. Bir uygulama sürecinin etrafında aynı anda şu kafesler durur — her biri ayrı bir zafiyet sınıfını kapatır ve biri delinse diğeri hâlâ işler:</p>
+<div class="bitstrip">
+  <div class="bitcell k wide"><span class="r">kat 1 · çekirdek DAC</span><span class="nm">per-app UID + GID</span><span class="sub">A, B'nin dosyasına eremez; kaynak erişimi grup üyeliğiyle</span></div>
+  <div class="bitcell sec wide"><span class="r">kat 2 · MAC (SELinux)</span><span class="nm">untrusted_app domain + MLS kategori</span><span class="sub">root bile aşamaz; aynı tür uygulamalar kategoriyle ayrılır</span></div>
+  <div class="bitcell sec wide"><span class="r">kat 3 · seccomp-bpf</span><span class="nm">syscall izin listesi</span><span class="sub">çekirdek saldırı yüzeyini daraltır</span></div>
+  <div class="bitcell ok wide"><span class="r">kat 4 · izin modeli</span><span class="nm">default-deny + runtime onay</span><span class="sub">sandbox dışına her kapı açık izin ister</span></div>
+  <span class="legend">Güvenlik = katların ÇARPIMI (AND). Erişimin olması için hepsi "evet" demeli; birinin "hayır"ı erişimi keser. Kat 1–3 her sürece otomatik kurulur; kat 4 uygulamanın dışarıya uzanışını yönetir.</span>
+</div>
+<p>Bu kompozisyon neden önemli? Çünkü her katman farklı bir tehdidi hedefler. DAC, bir uygulamanın diğerinin <em>dosyasını</em> okumasını keser. MAC, <code>root</code> olmuş ya da DAC'ı bir yolla aşmış bir süreci bile <code>untrusted_app</code> politikasının içinde tutar ve aynı türdeki iki uygulamayı MLS kategorisiyle ayırır. seccomp, ele geçirilmiş bir uygulamanın <em>çekirdeğe</em> uzanmak için kullanabileceği syscall yüzeyini küçültür — yani bir sonraki halkayı (kernel exploit) pahalılaştırır. İzin modeli ise dört katmanın en üstünde, sandbox'ın <em>dış sınırını</em> (kamera, konum, ağ) kullanıcı denetimine verir.</p>
+<div class="manpage src-book"><div class="ref">Levin · Android Internals — güvenlik modeli (paraphrase)</div><p>Çalışma, Android sandbox'ının temelinin çekirdek düzeyinde UID/GID ayrımı olduğunu, bunun üzerine kullanıcı-alanı bir izin çerçevesi ve zorunlu erişim kontrolünün (SELinux) ile seccomp'un katmanlandığını vurgular. Kritik gözlem: sandbox tek bir mekanizma değil, birbirini tamamlayan katmanlar bütünüdür; biri atlatılsa bile diğerleri ayakta kalır. (Türkçe özet; kaynak birebir aktarılmamıştır.)</p></div>
+
+<h3>5. İzin modeli: default-deny ve "dışarıya her kapı"</h3>
+<p>Sandbox'ın içi dardır: bir uygulama, kurulduğunda hiçbir hassas yeteneğe sahip değildir — temel ilke <strong>default-deny</strong>'dir. Sandbox dışındaki her şeye (kamera, konum, kişiler, ağ, başka uygulamanın verisi) erişim <em>açık</em> bir izin gerektirir ve izinler koruma seviyesine göre ağırlıkça ayrışır:</p>
+<div class="deflist">
+<div><dt>normal (install-time)</dt><dd>Düşük riskli (ör. <code>INTERNET</code>, titreşim). Kurulumda otomatik verilir, kullanıcıya sorulmaz. Bazıları bir GID üyeliğine çevrilir (ör. ağ erişimi) — izin modelinin DAC'a değdiği nokta.</dd></div>
+<div><dt>dangerous (runtime)</dt><dd>Kullanıcı mahremiyetini etkiler (kamera, konum, kişiler, mikrofon). Sadece manifest'te olması yetmez; Android 6+'da <strong>çalışma anında</strong> kullanıcı onayı gerekir, gruplar hâlinde yönetilir ve her an geri alınabilir.</dd></div>
+<div><dt>signature (install-time)</dt><dd>Yalnızca platformla aynı imza anahtarıyla imzalanmış uygulamalara verilir. Ayrıcalıklı sistem yetenekleri bu seviyededir; sıradan bir uygulama isteyse de alamaz.</dd></div>
+</div>
+<p>Modern Android kapıyı daha da daraltır: tek seferlik (one-time) izinler, "yalnızca kullanırken" konum, kullanılmayan uygulamaların izinlerinin otomatik geri alınması, arka plan erişimine ayrı onay. Hepsi aynı hedefe hizmet eder — sandbox dışına açılan her kapıyı olabildiğince dar ve kullanıcının elinde tutmak. İzin isteme/akış ayrıntısı uygulama katmanındadır: [[android-app]].</p>
+<div class="manpage src-docs"><div class="ref">source.android.com · Permissions — protection levels</div><p>Belge izinleri koruma seviyesine göre sınıflar: <code>normal</code> izinler kurulumda verilir; <code>dangerous</code> izinler kullanıcı onayını (ve runtime denetimini) gerektirir; <code>signature</code> izinler yalnızca aynı imzaya sahip uygulamalara verilir. Sistem, izin verilmeyen bir yeteneğe erişimi varsayılan olarak reddeder; uygulama ancak açıkça verilen kadarına uzanabilir.</p></div>
+
+<h3>6. Scoped storage: dosya erişiminin daraltılması</h3>
+<p>Eski Android'de geniş depolama izni olan bir uygulama tüm paylaşılan depolamayı tarayabiliyordu — başka uygulamaların fotoğrafları, indirilenler, her şey. Mahremiyet açısından sandbox fikrine aykırıydı. <strong>Scoped storage</strong> bunu tersine çevirir: uygulama varsayılan olarak yalnızca kendi dizinine (<code>getExternalFilesDir()</code>) ve <code>MediaStore</code> üzerinden kendi oluşturduğu medyaya erişir. Başka dosyalara ulaşmak için kullanıcının sistem seçicisiyle (Storage Access Framework / document picker) <em>açıkça</em> dosya seçmesi gerekir. "Tüm dosyalara erişim" (<code>MANAGE_EXTERNAL_STORAGE</code>) ayrı, kısıtlı ve mağaza denetimine tabi özel bir yoldur.</p>
+<p>Böylece dosya sistemi de sandbox ilkesine uyar: erişim geniş değil, <em>açıkça verilen kadardır</em> — tıpkı izin modelindeki default-deny gibi, ama paylaşılan depolama için.</p>
+
+<h3>7. isolatedProcess: sandbox içinde daha dar bir sandbox</h3>
+<p>Bazı kod parçaları, aynı uygulamanın içinde bile güvenilmezdir — klasik örnek bir <strong>tarayıcı/WebView renderer</strong>'ıdır: internetten gelen ham içeriği (HTML, JS, görüntü kod çözücüleri) ayrıştırır, yani saldırı yüzeyi en yüksek bileşendir. Android bunun için <code>android:isolatedProcess="true"</code> ile ilan edilen <strong>izole süreç</strong> sunar. Bu süreç:</p>
+<div class="deflist">
+<div><dt>ayrı, geçici UID</dt><dd>Sıradan uygulama aralığından değil, yüksek "isolated" aralığından (90000'ler) atanan özel bir UID'de çalışır; ana uygulamanın verisine bile erişemez.</dd></div>
+<div><dt>neredeyse sıfır izin</dt><dd>Ana uygulamaya verilen izinler burada geçmez; izole süreç pratikte hiçbir Android iznine sahip olamaz, ağ dahil çoğu yeteneği yoktur.</dd></div>
+<div><dt>daha dar SELinux domain</dt><dd><code>untrusted_app</code> yerine daha kısıtlı <code>isolated_app</code> domain'inde çalışır — politika ona sıradan uygulamadan bile daha azını açar.</dd></div>
+</div>
+<p>Mantık şudur: renderer ele geçirilse bile saldırgan neredeyse boş bir kutuda bulur kendini — ne kullanıcının dosyası, ne izinler, ne de ana uygulamanın kimliği. Zarar için yine ayrı bir IPC/çekirdek zafiyetine zincirlenmesi gerekir. Tarayıcı süreç mimarisinin (site isolation, broker/renderer ayrımı) bütünü için [[browser-arch]]; bu, oradaki çok-süreç modelinin Android UID düzeyindeki karşılığıdır.</p>
+
+<h3>8. Çoklu kullanıcı ve iş profili: aynı APK, ayrı kimlik</h3>
+<p>Aynı uygulama birden çok "kimlikte" kurulu olabilir: ikincil bir kullanıcı, bir misafir oturumu ya da bir <strong>iş profili</strong> (work profile). Android bunların her birini 2. başlıktaki <code>AID_USER_OFFSET = 100000</code> ofsetiyle ayrı bir UID'ye — dolayısıyla ayrı bir sandbox'a — koyar. Kişisel profildeki e-posta uygulaması ile iş profilindeki aynı e-posta uygulaması, farklı UID'ler, farklı veri dizinleri ve (SELinux tarafında) farklı MLS kategorileriyle birbirinden tam izole çalışır.</p>
+<p>Bu, kurumsal yönetim (MDM) için kritik bir özelliktir: iş verisi kişisel uygulamalardan çekirdek düzeyinde ayrılır. Ayrım DAC (UID) ve MAC (MLS kategorisi) tarafından birlikte taşınır — tek bir mekanizma değil, yine katmanların çarpımı.</p>
+
+<h3>9. Katmanlar güvenli başarısız olur (fail safe) ve sandbox escape</h3>
+<p>Bir uygulamayı ele geçirmek (kötü amaçlı bir APK ya da bir uygulamadaki zafiyet yoluyla) saldırganı yalnızca <em>tek bir</em> sandbox'ın içine koyar: dar UID, verilen izinler, <code>untrusted_app</code> domain'i, seccomp filtresi. Gerçek zarar için saldırganın bir <strong>privilege escalation</strong>'a — bir sistem servisindeki ya da çekirdekteki zafiyete — ihtiyacı vardır. Ve kritik olan şudur: katmanlar <em>güvenli başarısız olur</em>. Saldırgan DAC'ı bir yolla aşsa, SELinux politikası hâlâ onu <code>untrusted_app</code> içinde tutar; MAC'ı aşmaya çalışsa, seccomp filtresi kullanabileceği syscall'ları daraltmıştır. Her delinen katmanın arkasında bir sonrakisi durur.</p>
+<p>Bu yüzden ciddi Android saldırıları, tıpkı tarayıcıda olduğu gibi, çoğunlukla bir <em>zincirdir</em> (bir uygulama bug'ı + bir servis/çekirdek bug'ı + çoğu zaman bir politika gediği). Kök elde etme (rooting) de aynı duvarları hedef alır — ama <code>root</code> (UID 0) bile SELinux politikasını aşamadığı için modern cihazda root tek başına yetmez; rooting'in bu katmanlarla ilişkisi [[android-rooting]]'de. Savunmanın felsefesi tersidir: her katmanı sıkı tutup zincirin her halkasını pahalılaştırmak. Bu izlekte saldırıları yalnızca <strong>kavramsal</strong> olarak, savunmayı anlamak için ele alıyoruz; çekirdek açığının neden hâlâ politikayla sınırlı olduğu [[offensive-kernel-exploit]]'te.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · Application Sandbox — reinforcement</div><p>Belge her Android sürümünün sandbox'ı sıkılaştırdığını vurgular: daha sıkı SELinux domain'leri, daraltılan syscall yüzeyi (seccomp), azaltılan ayrıcalıklı servis. Amaç derinlemesine savunmadır — bir katman delinse bile sistemin tümünü ele geçirmek için birden çok bağımsız zafiyetin zincirlenmesi gerekir, böylece aynı sınıftan açıkların zamanla sömürülebilirliği düşer.</p></div>
+
+<h3>10. Karşıt model: iOS sandbox'ı</h3>
+<p>Android'in "uygulama = ayrı UID" yaklaşımı, karşılaştırıldığında daha net anlaşılır. iOS'ta tüm üçüncü-parti uygulamalar <em>aynı</em> kullanıcı kimliğiyle (<code>mobile</code>) çalışır; izolasyon per-app UID'den değil, her uygulamanın ayrı bir <strong>container</strong>'a (veri dizini) hapsedilmesinden ve çekirdeğe gömülü bir <strong>sandbox profili</strong>'nden (Seatbelt/Sandbox.kext, zorunlu erişim kontrolü) gelir — buna kod imzalama zorunluluğu eşlik eder. Yani iki felsefe de MAC'a ve zorunlu izolasyona dayanır, ama Android tabanı klasik Unix DAC'ına (UID), iOS ise doğrudan bir sandbox profil mekanizmasına kurar. XNU/iOS sandbox mimarisinin ayrıntısı [[macos-sandbox]]; ikisini yan yana koymak, "sandbox" sözcüğünün tek bir mekanizma değil bir tasarım hedefi olduğunu gösterir.</p>
+<p><em>Belirsizlik:</em> iOS iç ayrıntıları (profil derleme, container atama) büyük ölçüde kapalı kaynaktır; buradaki karşılaştırma kamuya açık belgelere ve tersine-mühendislik literatürüne dayanır, birincil kaynakla doğrulanmış her ayrıntı değildir.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Bir uygulamanın etrafındaki kafesin <em>nasıl kurulduğunu</em>, kurulumdan ilk kod satırına kadar izleyelim. Zincirin süreç-doğuş tarafı Linux <code>fork()</code>\'u ve [[android-zygote]]\'un specialize adımıdır; burada odak, o adımların sandbox\'ı nasıl <strong>bir araya getirdiğidir</strong>: UID + SELinux domain + seccomp, hepsi kod çalışmadan önce. Çekirdek içindeki LSM/AVC ve seccomp-BPF makinesi [[linux-lsm]]\'dedir.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PackageManager.install()</span><span class="where">kurulum · system_server</span><p>Uygulama kurulurken kalıcı bir <strong>appid</strong> atanır (<code>/data/system/packages.list</code>), <code>0700</code> modlu <code>/data/data/&lt;paket&gt;</code> veri dizini o UID\'ye ait olarak oluşturulur ve <code>app_data_file</code> türüyle etiketlenir. Sandbox\'ın kalıcı iskeleti burada kurulur ([[android-packages]]).</p></div></li>' +
+      '<li class="boundary"><div>kurulum → çalışma zamanı · uygulama ilk açıldığında</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Zygote.forkAndSpecialize()</span><span class="where">frameworks/base · ZygoteServer</span><p>Uygulama açılınca zygote <code>fork()</code> eder; çocuk henüz zygote ayrıcalıklarındadır. Sandbox\'ı kuran specialize boru hattı şimdi, <em>kod çalışmadan önce</em>, sırayla işler ([[android-zygote]]).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">setresgid / setresuid → per-app UID</span><span class="where">core/jni · SpecializeCommon</span><p><strong>Kat 1 (DAC).</strong> Zygote\'un capability\'leri boşaltılır, GID\'ler (ağ/depolama gibi izin-türevi gruplar dahil) ayarlanır ve UID uygulamanınkine (ör. 10234) düşürülür. Bu çağrıdan sonra süreç artık root değil, o uygulamanın kullanıcısıdır — per-app UID izolasyonu bu satırda doğar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">selinux_android_setcontext()</span><span class="where">libselinux · seapp_contexts</span><p><strong>Kat 2 (MAC).</strong> Çocuğun bağlamı <code>seapp_contexts</code>\'ten hesaplanıp <code>/proc/self/attr/current</code>\'a yazılır: <code>u:r:untrusted_app:s0:c512,c768</code>. Domain + benzersiz MLS kategorisi sürecin SELinux kimliğini belirler ([[android-selinux]]).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">set_seccomp_filter()</span><span class="where">bionic · seccomp allowlist</span><p><strong>Kat 3 (seccomp).</strong> Uygulama sürecine bir seccomp-BPF filtresi kurulur (<code>SECCOMP_MODE_FILTER</code>): yalnızca uygulamalara açık syscall kümesine izin verilir, izin verilmeyen bir çağrı süreci sonlandırır (SIGSYS). Çekirdek saldırı yüzeyi burada daralır — BPF makinesi [[linux-lsm]]\'de.</p></div></li>' +
+      '<li class="boundary"><div>ayrıcalıklar düşürüldü · artık sandbox\'lı uygulama</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ActivityThread.main() → app kodu</span><span class="where">child · uygulama</span><p><strong>Kat 4 (izin).</strong> Uygulama kodu nihayet çalışır — ama artık dar UID, <code>untrusted_app</code> domain\'i ve seccomp filtresi içinde. Kamera/konum gibi sandbox dışı her istek, <code>system_server</code>\'daki izin denetiminden geçmek zorundadır ([[android-app]]).</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Özetle sıra <em>güvenliğin kendisidir</em>: UID → SELinux → seccomp katmanlarının hepsi, uygulamanın kendi kodu çalışmaya başlamadan <strong>önce</strong> kurulur. Böylece uygulama hiçbir an için zygote\'un ayrıcalıklarıyla kod çalıştırmaz; doğduğu ilk andan itibaren kafesin içindedir.</p>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Uygulama başına ayrı UID\'yi gör', p: 'Cihaz deneyi (adb · USB/emülatör gerekir). Her uygulama farklı bir u0_aXXX kimliğiyle çalışır — kabuk adındaki XXX = appid − 10000. İki farklı uygulamanın UID\'si asla çakışmaz: per-app sandbox\'ın çekirdeği budur.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell ps -A -o USER,PID,NAME | grep u0_a | head', pre: '<span class="c">$</span> adb shell ps -A -o USER,PID,NAME | grep u0_a\n<span class="y">u0_a234</span>  4120  com.ornek.app\n<span class="y">u0_a235</span>  4377  com.baska.app\n<span class="c"># u0_a234 → user 0, appid 10234. Her uygulama farklı u0_aXXX</span>' }] },
+      { h3: '2. Kendi sürecinin kimliğini oku', p: 'Cihaz deneyi (adb). id, o anki sürecin UID/GID\'lerini ve (context= ile) SELinux domain\'ini birlikte gösterir — DAC ve MAC kimliği tek satırda. Bir uygulama sürecinde context untrusted_app ve bir MLS kategori kümesi olur.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell id', pre: '<span class="c">$</span> adb shell id\nuid=2000(shell) gid=2000(shell) groups=... <span class="y">context=u:r:shell:s0</span>\n<span class="c"># bir uygulama pid\'inde: uid=10234(u0_a234) context=u:r:untrusted_app:s0:c512,c768</span>' }] },
+      { h3: '3. Veri dizinleri UID\'ye ve mode 700\'e kilitli', p: 'Cihaz deneyi (adb · listeleme için çoğu zaman root gerekir). ls -lZ hem sahibi (UID) hem SELinux türünü (app_data_file) gösterir. Her dizin kendi uygulamasının UID\'sine ait ve rwx------ modunda: başka uygulama giremez bile.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell ls -lZ /data/data | head', pre: '<span class="c">$</span> adb shell ls -lZ /data/data\ndrwx------ u0_a234 u0_a234 u:object_r:<span class="y">app_data_file</span>:s0 com.ornek.app\ndrwx------ u0_a235 u0_a235 u:object_r:<span class="y">app_data_file</span>:s0 com.baska.app\n<span class="c"># mode 700 + sahip UID + app_data_file türü: DAC ve MAC aynı dizinde</span>' }] },
+      { h3: '4. Aynı domain, farklı MLS kategorisi', p: 'Cihaz deneyi (adb). ps -AZ süreçlerin SELinux bağlamını gösterir. İki uygulama da untrusted_app domain\'indedir ama kategori kümeleri (c-değerleri) farklıdır — type enforcement\'ın tek başına ayıramayacağı "aynı tür, farklı örnek" durumunu MLS kapatır ([[android-selinux]]).',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell ps -AZ | grep u0_a', pre: '<span class="c">$</span> adb shell ps -AZ | grep u0_a\nu:r:untrusted_app:s0:<span class="y">c512,c768</span>  u0_a234  ...  com.ornek.app\nu:r:untrusted_app:s0:<span class="y">c513,c768</span>  u0_a235  ...  com.baska.app\n<span class="c"># aynı domain, farklı kategori kümesi → MLS ayrımı</span>' }] },
+      { h3: '5. seccomp filtresi kurulu mu?', p: 'Cihaz deneyi (adb). /proc/<pid>/status\'taki Seccomp alanı sürecin syscall filtresini söyler: 0=kapalı, 1=strict, 2=filter. Bir uygulama sürecinde 2 görürsün — Zygote specialize sırasında kurulan izin-listesi filtresi aktiftir.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell "cat /proc/$(pidof com.android.systemui)/status | grep Seccomp"', pre: '<span class="c">$</span> adb shell "cat /proc/&lt;pid&gt;/status | grep Seccomp"\n<span class="y">Seccomp:</span>        2\nSeccomp_filters: 1\n<span class="c"># 2 = SECCOMP_MODE_FILTER → syscall izin listesi aktif</span>' }] },
+      { h3: '6. Bir uygulamanın izinleri ve SELinux kipi', p: 'Cihaz deneyi (adb). dumpsys package bir uygulamanın beyan ettiği ve verilen/reddedilen izinleri döker; getenforce cihazın SELinux kipini verir. Üretim cihazında sonuç daima Enforcing\'tir — sandbox\'ın MAC katı her zaman zorlanır.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell getenforce; adb shell dumpsys package com.android.chrome | grep -i "permission.*granted"', pre: '<span class="c">$</span> adb shell getenforce\n<span class="y">Enforcing</span>            <span class="c"># üretim cihazında daima</span>\n<span class="c">$</span> adb shell dumpsys package com.android.chrome | grep granted\nandroid.permission.CAMERA: granted=<span class="y">true</span>\nandroid.permission.ACCESS_FINE_LOCATION: granted=false\n<span class="c"># default-deny: verilmeyen izin = erişim yok</span>' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Android uygulama sandbox\'ının çekirdek mekanizması nedir?', opts: ['Her uygulamanın şifrelenmesi', 'Her uygulamaya ayrı UID atanması; Linux kullanıcı izolasyonu uygulama izolasyonuna dönüşür', 'Antivirüs taraması'], answer: 'Her uygulamaya ayrı UID atanması; Linux kullanıcı izolasyonu uygulama izolasyonuna dönüşür',
+        ok: 'Doğru. Basit ama güçlü: kanıtlanmış Linux UID ayrımını yeniden amaçlar; UID, zygote specialize sırasında setresuid ile oturur.', no: 'İpucu: uygulama = kullanıcı.' },
+      { q: 'Kabukta bir uygulama <code>u10_a234</code> görünüyorsa UID\'si nedir ve bu neyi anlatır?', opts: ['10234; sadece uygulama kimliği', '1010234; iş profili/ikincil kullanıcıdaki (user 10) aynı uygulama — ayrı sandbox', 'Belirsiz; UID kullanıcıdan bağımsızdır'], answer: '1010234; iş profili/ikincil kullanıcıdaki (user 10) aynı uygulama — ayrı sandbox',
+        ok: 'Doğru. UID = 100000·userId + appid = 100000·10 + 10234 = 1010234. Aynı APK, farklı kullanıcı = farklı UID = ayrı sandbox.', no: 'İpucu: AID_USER_OFFSET = 100000; u{userId}_a{appid−10000}.' },
+      { q: 'DAC (ayrı UID) iki uygulamayı zaten ayırıyorsa, SELinux MLS kategorileri neden gerekir?', opts: ['Gereksizdir; yalnızca DAC yeter', 'İki uygulama da aynı untrusted_app domain/app_data_file türünde olduğu için TE onları ayıramaz; benzersiz kategori kümesi ikinci bir kilit kor', 'Sadece performans için'], answer: 'İki uygulama da aynı untrusted_app domain/app_data_file türünde olduğu için TE onları ayıramaz; benzersiz kategori kümesi ikinci bir kilit kor',
+        ok: 'Doğru. Katmanlar çarpılır: DAC UID ile, MAC ise MLS kategorisiyle aynı türdeki iki uygulamayı ayrı ayrı ayırır — derinlemesine savunma.', no: 'İpucu: aynı domain + aynı tür → type enforcement ayıramaz; dördüncü bağlam alanı neydi?' },
+      { q: 'Bir WebView/tarayıcı renderer\'ı neden <code>isolatedProcess</code> (isolated_app) olarak çalıştırılır?', opts: ['Daha hızlı olduğu için', 'İnternetten gelen ham içeriği ayrıştıran en riskli bileşen olduğu için; ayrı UID + neredeyse sıfır izin + daha dar SELinux domain ile ele geçirilse bile boş bir kutuda kalır', 'Zorunlu olduğu için'], answer: 'İnternetten gelen ham içeriği ayrıştıran en riskli bileşen olduğu için; ayrı UID + neredeyse sıfır izin + daha dar SELinux domain ile ele geçirilse bile boş bir kutuda kalır',
+        ok: 'Doğru. Sandbox içinde daha dar bir sandbox: renderer ele geçse bile ne kullanıcı dosyası ne izin ne ana uygulama kimliği vardır — zarar için ayrı bir zafiyete zincirlenmesi gerekir.', no: 'İpucu: saldırı yüzeyi en yüksek bileşen hangisi? Ona en az ne verirsin?' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Ofansif izlek', title: 'Stack taşması ve shellcode kavramı', desc: 'Bellek bozulmasının klasik temeli — dönüş adresi, stack düzeni ve canary savunması (kavramsal).' },
+  sources: [
+    { href: 'https://source.android.com/docs/security/app-sandbox', text: 'AOSP — Application Sandbox', note: 'çekirdek düzeyinde izolasyon (birincil)' },
+    { href: 'https://source.android.com/docs/security/features/permissions', text: 'AOSP — Permissions', note: 'koruma seviyeleri, default-deny' },
+    { href: 'https://source.android.com/docs/security/features/selinux', text: 'AOSP — SELinux', note: 'zorunlu politika, MLS' },
+    { href: 'https://developer.android.com/training/data-storage#scoped-storage', text: 'developer.android.com — Scoped storage', note: 'daraltılmış dosya erişimi' },
+    { href: 'https://developer.android.com/guide/topics/manifest/service-element#isolated', text: 'developer.android.com — isolatedProcess', note: 'izole süreç modeli' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/core/libcutils/include/private/android_filesystem_config.h', text: 'android_filesystem_config.h', note: 'AID_* / UID aralıkları (kaynak)' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/jni/com_android_internal_os_Zygote.cpp', text: 'com_android_internal_os_Zygote.cpp', note: 'SpecializeCommon: uid+SELinux+seccomp' },
+    { href: 'https://newandroidbook.com/', text: 'Levin — Android Internals', note: 'güvenlik modeli (paraphrase)' }
+  ],
+  pageTitle: 'İzin ve uygulama sandbox modeli'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

@@ -25,8 +25,18 @@
 .mbuf.clu { border-style: dashed; }
 .marrow { color: var(--track); font-weight: 700; }
 .hdrtag { display: inline-block; font-family: var(--f-mono); font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--track); color: #fff; margin-left: 6px; }
+/* derinlemesine: bit/alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -34,8 +44,8 @@ var MODULE = {
   crumbs: 'macos › ağ yığını › modül 24',
   eyebrow: 'Modül 24 · macOS / iOS · Ağ yığını',
   titleHTML: 'Bir paket yığından nasıl geçer?',
-  lede: 'Bir <code>send()</code> çağrısı ile verinin kablodan çıkışı arasında XNU\'nun ağ yığını katman katman çalışır: socket, protokol (TCP/UDP), IP, data link ve sürücü. Her katman veriyi bir <code>mbuf</code> zincirinde taşır ve kendi header\'ını ekler. Bu modül o yolculuğu ve neden ağ yığınının kritik bir saldırı yüzeyi olduğunu gösterir.',
-  meta: ['~16 dk', 'ön koşul: VFS/fd (Linux Modül 8), BSD katmanı (Modül 13)', 'bağlam: XNU bsd/net, bsd/netinet'],
+  lede: 'Bir <code>send()</code> çağrısı ile verinin kablodan çıkışı arasında XNU\'nun ağ yığını katman katman çalışır: socket, protokol (TCP/UDP), IP, data link ve sürücü. Her katman veriyi bir <code>mbuf</code> zincirinde taşır ve kendi header\'ını ekler. Bu modül o yolculuğu — socket ve PCB\'den mbuf zincirine, protosw ve DLIL\'den pf ve NetworkExtension\'a — açar ve neden ağ yığınının kritik bir saldırı yüzeyi olduğunu gösterir.',
+  meta: ['~28 dk', 'ön koşul: VFS/fd (Linux Modül 8), BSD katmanı (Modül 13)', 'bağlam: XNU bsd/net, bsd/netinet', 'derinlik: BSD man + Apple docs + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'XNU\'nun ağ yığını doğrudan BSD\'den (FreeBSD) miras alınmıştır. Bir programın gördüğü yüz tanıdık POSIX <strong>socket</strong> API\'sidir: <code>socket()</code>, <code>connect()</code>, <code>send()</code>, <code>recv()</code>. Ama bu çağrıların altında, verinin katmanlı protokol yığınından geçtiği bir boru hattı vardır.',
@@ -46,6 +56,7 @@ var MODULE = {
       { b: 'socket API', span: 'Programın gördüğü POSIX yüzü. Altta kernel socket yapısı + gönderme/alma tamponları (sockbuf) durur.' },
       { b: 'mbuf zinciri', span: 'Ağ verisinin çekirdekteki taşıma birimi. Küçük mbuf\'lar zincirlenir; büyük veri için mbuf cluster kullanılır.' },
       { b: 'protosw katmanları', span: 'protosw tablosu protokolleri (TCP/UDP/IP) birbirine bağlar: tcp_output → ip_output → dlil → ifnet.' },
+      { b: 'PCB demux', span: 'Gelen paket, 4\'lü anahtarla (yerel/uzak IP+port) bir PCB (inpcb/tcpcb) hash tablosunda aranıp doğru socket\'e eşlenir.' },
       { b: 'saldırı yüzeyi', span: 'Her katman dışarıdan gelen baytı ayrıştırır; parser hataları çekirdekte uzaktan tetiklenebilir.' }
     ]
   },
@@ -124,60 +135,139 @@ var MODULE = {
     }
   },
   underHood: {
-    html: '<p class="prose">Ağ yığını XNU\'nun <code>bsd/net</code> (genel ağ, dlil, pf) ve <code>bsd/netinet</code> (IP/TCP/UDP) dizinlerinde yaşar. Giden bir paketin izlediği çağrı zinciri şöyledir:</p>' +
-      '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">send() / write()</span><span class="where">socket API</span><p>Uygulama verisi; fd üzerinden socket\'e ulaşır.</p></div></li>' +
-      '<li class="boundary"><div>sistem çağrısı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sosend()</span><span class="where">bsd/kern/uipc_socket.c</span><p>Veriyi send sockbuf\'a mbuf zinciri olarak kopyalar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">tcp_output()</a><span class="where">bsd/netinet/tcp_output.c</span><p>TCP header ekler; akış kontrolü ve yeniden gönderim.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ip_output()</span><span class="where">bsd/netinet/ip_output.c</span><p>IP header ekler; route lookup ile çıkış arayüzü seçilir.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">dlil_output() → ifnet</span><span class="where">bsd/net/dlil.c</span><p>Arayüz soyutlaması; paketi aygıt sürücüsüne verir.</p></div></li>' +
-      '</ol>' +
-      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Katman</th><th>Birincil yapı</th><th>Güvenlik rolü</th></tr></thead><tbody>' +
-      '<tr><td>Socket</td><td>socket, sockbuf</td><td>fd erişim denetimi; sockbuf sınırları (DoS)</td></tr>' +
-      '<tr><td>Protokol</td><td>protosw, tcpcb</td><td>TCP/UDP durum makineleri; parser hataları</td></tr>' +
-      '<tr><td>Ağ</td><td>ip header, route</td><td>IP opsiyonları/parça (fragment) ayrıştırma riski</td></tr>' +
-      '<tr><td>Filtre</td><td>socket filter (NKE), pf</td><td>İçerik filtresi, firewall; MACF kancaları</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Kullanıcı alanı için modern yol artık <code>NetworkExtension</code> çatısıdır: eski Network Kernel Extension (NKE) yerine içerik filtresi (content filter), DNS proxy ve VPN sağlayıcıları ayrı, imzalı sistem uzantıları (system extension) olarak çalışır — çekirdek kodu yazmadan ağ trafiğine müdahale edilir.</p>'
+    html: `<p class="prose">Lab giden yolu (outbound) gösterir; asıl ayrıntı çoğu zaman <strong>gelen yolda</strong> (inbound) saklıdır, çünkü gelen baytlar güvenilmezdir. Aşağıda bir TCP segmentinin kablodan kullanıcı alanına, yığını <em>yukarı</em> çıkışı adım adım. Kaynak XNU\'nun <code>bsd/net</code> (dlil, pf) ve <code>bsd/netinet</code> (ip, tcp) dizinlerinde okunabilir (<code>apple-oss-distributions/xnu</code>).</p>
+      <ol class="chain">
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">NIC → sürücü (driver)</span><span class="where">IOKit · IONetworkController</span><p>Donanım paketi DMA ile belleğe alır, bir mbuf\'a (çoğunlukla cluster) sarar ve bir kesme (interrupt) üretir. Sürücü, IOKit ağ sınıfı üzerine kuruludur — rota: [[macos-iokit]].</p></div></li>
+      <li class="boundary"><div>kesme sınırı · donanım → DLIL</div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ifnet_input() → DLIL input thread</span><span class="where">bsd/net/dlil.c</span><p>Sürücü paketi <code>ifnet_input()</code> ile üst katmana verir; DLIL onu bir giriş kuyruğuna koyar, arayüz filtrelerini (interface filter) çalıştırır ve çerçeveyi doğru protokole (ör. ether_input → inet) yönlendirir (demux).</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ip_input()</span><span class="where">bsd/netinet/ip_input.c</span><p>IP header\'ı ve sağlama (checksum) doğrulanır, IP opsiyonları ve <strong>fragment birleştirme</strong> (ip_reass) burada yapılır, pf kancası çalışır; sonra protokol numarasına göre taşıma katmanı seçilir.</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">tcp_input() → in_pcblookup_hash()</span><span class="where">bsd/netinet/tcp_input.c · in_pcb.c</span><p>TCP header\'ı ayrıştırılır; 4\'lü anahtarla (yerel/uzak IP+port) PCB hash tablosunda (<code>tcbinfo</code>) <strong>hangi socket</strong> olduğu bulunur ve TCP durum makinesi (tcpcb) ilerletilir.</p></div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">sbappend() → so_rcv</span><span class="where">bsd/kern/uipc_socket2.c</span><p>Payload mbuf\'ları socket\'in alma tamponuna (receive sockbuf) eklenir ve bekleyen okuyucu uyandırılır. sb_hiwat sınırı aşılırsa veri düşer — akış kontrolü ve DoS sınırı burasıdır.</p></div></li>
+      <li class="boundary"><div>çekirdek → kullanıcı</div></li>
+      <li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">soreceive() / recv()</span><span class="where">bsd/kern/uipc_socket.c</span><p>Uygulama <code>recv()</code> çağırır; <code>soreceive()</code> so_rcv\'deki mbuf zincirini kullanıcı tamponuna kopyalar ve mbuf\'ları serbest bırakır.</p></div></li>
+      </ol>
+      <div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Katman</th><th>Birincil yapı</th><th>Güvenlik rolü</th></tr></thead><tbody>
+      <tr><td>Sürücü / DLIL</td><td>ifnet, iflt filtre</td><td>mbuf ayırma, demux; aygıt/arayüz saldırı yüzeyi</td></tr>
+      <tr><td>Ağ (inet)</td><td>ip header, ip_reass, route</td><td>IP opsiyonları ve fragment birleştirme klasik risk</td></tr>
+      <tr><td>Taşıma</td><td>inpcb, tcpcb</td><td>TCP/UDP durum makinesi; header parser hataları</td></tr>
+      <tr><td>Socket</td><td>socket, sockbuf (so_rcv)</td><td>fd erişim denetimi; sb_hiwat sınırları (DoS)</td></tr>
+      <tr><td>Filtre</td><td>pf, socket filter, CFIL</td><td>Firewall, içerik filtresi; MACF/NECP kancaları</td></tr>
+      </tbody></table></div>
+      <p class="prose" style="margin-top:14px">Kullanıcı alanı için modern yol artık <code>NetworkExtension</code> çatısıdır: eski Network Kernel Extension (NKE) yerine içerik filtresi (content filter), DNS proxy ve VPN sağlayıcıları ayrı, imzalı sistem uzantıları (system extension) olarak çalışır — çekirdek kodu yazmadan ağ trafiğine müdahale edilir. Davranışsal denetimin bir başka yolu olan Endpoint Security için: [[macos-endpointsecurity]].</p>`
   },
   deepDive: {
     heading: "Derinlemesine: XNU ağ yığını",
-    html: `<p class="lead">XNU'nun ağ yığını, FreeBSD'den gelen köklü bir mimariyi taşır: socket katmanı en üstte, protosw ile birbirine bağlı protokol katmanları ortada, dlil ve ifnet ile aygıt sürücüleri en altta. Veriyi tüm bu katmanlar boyunca taşıyan ortak para birimi ise mbuf'tur. Bu bölüm BSD man sayfalarına, Apple geliştirici belgelerine ve Levin'in OS Internals Cilt II (Bölüm 17) kaynağına dayanır.</p>
+    html: `<p class="lead">XNU'nun ağ yığını, FreeBSD'den gelen köklü bir mimariyi taşır: en üstte socket katmanı ve protokol kontrol blokları (PCB), ortada protosw ile birbirine bağlı protokol katmanları, en altta DLIL/ifnet ve aygıt sürücüleri. Veriyi tüm bu katmanlar boyunca taşıyan ortak para birimi ise mbuf'tur. Modern macOS/iOS bu klasik iskeletin üzerine kendi politika ve uzantı katmanlarını (pf, socket filter, NECP, NetworkExtension) ekler. Bu bölüm BSD man sayfalarına, Apple geliştirici belgelerine, XNU kaynağına ve Stevens (<em>TCP/IP Illustrated</em> Cilt II) ile Levin'in (<em>OS Internals</em> Cilt II) kaynağına dayanır.</p>
 
-<h3>1. Socket: her şeyin başladığı uç nokta</h3>
-<p>Ağ programlamanın tanıdık yüzü socket API'sidir. Bir socket, çekirdekte iki tampona (send ve receive <em>sockbuf</em>) sahip bir uç noktadır ve VFS modülündeki gibi bir file descriptor ile temsil edilir — bu yüzden <code>read</code>/<code>write</code>/<code>close</code> socket'lerde de çalışır.</p>
-<div class="manpage src-docs"><div class="ref">2 socket · DESCRIPTION</div><p class="orig">The socket() system call creates an endpoint for communication and returns a descriptor.</p><p><code>socket()</code> bir "iletişim uç noktası" yaratır ve geriye bir descriptor döndürür. <code>AF_INET</code> (adres ailesi) ve <code>SOCK_STREAM</code> (tür) argümanları hangi protokol yığınının (ör. TCP/IP) devreye gireceğini belirler.</p></div>
+<h3>1. Socket ve PCB: uç nokta ile protokol durumu</h3>
+<p>Ağ programlamanın tanıdık yüzü socket API'sidir. Bir <code>socket</code>, çekirdekte iki tampona (<em>send</em> ve <em>receive</em> sockbuf: <code>so_snd</code> / <code>so_rcv</code>) sahip bir uç noktadır ve VFS modülündeki gibi bir file descriptor ile temsil edilir — bu yüzden <code>read</code>/<code>write</code>/<code>close</code> socket'lerde de çalışır ([[macos-fs]]).</p>
+<div class="manpage src-posix"><div class="ref">2 socket · DESCRIPTION</div><p class="orig">The socket() system call creates an endpoint for communication and returns a descriptor.</p><p><code>socket()</code> bir "iletişim uç noktası" yaratır ve geriye bir descriptor döndürür. <code>AF_INET</code> (adres ailesi) ve <code>SOCK_STREAM</code> (tür) argümanları hangi protokol yığınının (ör. TCP/IP) devreye gireceğini belirler.</p></div>
+<p>Socket yapısının altında, o bağlantının asıl protokol durumunu tutan bir <strong>PCB (protocol control block)</strong> vardır. TCP/UDP (inet) için bu, bir <code>inpcb</code> (internet PCB) ve ona bağlı bir <code>tcpcb</code> (TCP control block) çiftidir:</p>
+<div class="deflist">
+<div><dt>inpcb — <code>bsd/netinet/in_pcb.h</code></dt><dd>Bağlantının 4'lü kimliğini tutar: yerel adres/port ve uzak adres/port (<code>inp_laddr/inp_lport/inp_faddr/inp_fport</code>). Gelen paketi doğru socket'e eşlemenin anahtarı budur.</dd></div>
+<div><dt>tcpcb — <code>bsd/netinet/tcp_var.h</code></dt><dd>TCP durum makinesi: sıra/onay numaraları, pencereler, zamanlayıcılar, tıkanıklık kontrolü (congestion control). inpcb'ye <code>inp_ppcb</code> ile asılıdır.</dd></div>
+<div><dt>sockbuf — <code>so_snd</code> / <code>so_rcv</code></dt><dd>Her yönde bir mbuf zinciri + üst sınır (<code>sb_hiwat</code>). Bu sınır hem akış kontrolü sağlar hem de tek bir socket'in sınırsız çekirdek belleği tüketmesini (DoS) engeller.</dd></div>
+</div>
+<p>Gelen bir segmentin <em>hangi</em> socket'e ait olduğu, 4'lü anahtarın bir hash tablosunda (<code>tcbinfo</code>/<code>udbinfo</code>) aranmasıyla bulunur — buna <strong>demultiplexing</strong> (demux) denir:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">src addr</span><span class="nm">uzak IP</span></div>
+  <div class="bitcell k"><span class="r">src port</span><span class="nm">uzak port</span></div>
+  <div class="bitcell k"><span class="r">dst addr</span><span class="nm">yerel IP</span></div>
+  <div class="bitcell k"><span class="r">dst port</span><span class="nm">yerel port</span></div>
+  <div class="bitcell wide"><span class="r">→ sonuç</span><span class="nm">inpcb / tcpcb (socket)</span></div>
+  <span class="legend">4'lü anahtar (4-tuple) → PCB hash araması: in_pcblookup_hash() doğru bağlantıyı bulur. Dinleyen (listen) socket'ler joker (wildcard) girişle eşleşir.</span>
+</div>
+<div class="manpage src-code"><div class="ref">bsd/netinet/in_pcb.c — in_pcblookup_hash()</div><p>Taşıma katmanı (<code>tcp_input</code>/<code>udp_input</code>) gelen paketin 4'lü anahtarıyla bu işlevi çağırır; önce tam eşleşen bağlantı, bulunamazsa joker (dinleyen) PCB aranır. PCB bulunamazsa TCP için RST, UDP için ICMP port-unreachable üretilir. Bu arama yolu her pakette çalıştığı için hem performans hem güvenlik açısından kritiktir.</p></div>
 
 <h3>2. mbuf: ağ verisinin taşıma birimi</h3>
 <p>Ağ verisi katmanlar arasında düz bir tampon olarak değil, <strong>mbuf</strong> adı verilen küçük, zincirlenebilir çekirdek tamponlarında taşınır. Bu tasarım, header eklemeyi/soymayı kopyalamadan yapmayı ve dağınık veriyi (scatter-gather) verimli işlemeyi sağlar.</p>
-<div class="manpage src-docs"><div class="ref">9 mbuf · DESCRIPTION</div><p class="orig">An mbuf is a basic unit of memory management in the kernel IPC subsystem. Network packets and socket buffers are stored in mbufs.</p><p>mbuf, çekirdeğin IPC alt sistemindeki temel bellek yönetim birimidir; network packet'ler ve socket buffer'lar mbuf'larda saklanır. Küçük bir mbuf'a sığmayan büyük veri için harici depolama devreye girer:</p></div>
-<div class="manpage src-docs"><div class="ref">9 mbuf · CLUSTERS</div><p class="orig">The system also supplies a default type of external storage buffer called an mbuf cluster.</p><p>Sistem, <strong>mbuf cluster</strong> denen bir harici depolama tamponu da sunar (tipik olarak 2 KB). Büyük bir paket böylece birkaç mbuf + cluster zinciriyle temsil edilir; her katman zincirin başına kendi header'ını ekleyerek veriyi kopyalamaktan kaçınır.</p></div>
-
-<h3>3. protosw: katmanları birbirine bağlayan tablo</h3>
-<p>XNU protokolleri <code>protosw</code> adlı bir anahtar tablosuyla bağlar. Her protokol kendi giriş (<em>input</em>) ve çıkış (<em>output</em>) işlevlerini bu tabloya kaydeder; böylece <code>tcp_output()</code> bir sonraki katmanı sabit kodlamadan <code>ip_output()</code>'a geçebilir. Giden yol yukarıdan aşağı (socket → TCP → IP → dlil), gelen yol aşağıdan yukarı akar.</p>
-<div class="deflist">
-<div><dt>tcp_output / tcp_input</dt><dd>TCP durum makinesi: header ekleme/soyma, sıra numaraları, akış kontrolü, yeniden gönderim. En karmaşık ve tarihsel olarak en çok incelenen parser'lardan biri.</dd></div>
-<div><dt>ip_output / ip_input</dt><dd>IP datagram oluşturma/doğrulama, route lookup, fragment (parça) birleştirme. Fragment yeniden birleştirme klasik bir güvenlik riski noktasıdır.</dd></div>
-<div><dt>ifnet</dt><dd>Her ağ arayüzünü (en0, lo0...) temsil eden soyutlama; sürücüyü üst katmanlardan ayırır.</dd></div>
-<div><dt>dlil</dt><dd>Data Link Interface Layer: protokol katmanı ile sürücü arasındaki ortak ara katman. Tüm arayüzler için tek bir giriş/çıkış noktası sağlar.</dd></div>
+<div class="manpage src-posix"><div class="ref">9 mbuf · DESCRIPTION</div><p class="orig">An mbuf is a basic unit of memory management in the kernel IPC subsystem. Network packets and socket buffers are stored in mbufs.</p><p>mbuf, çekirdeğin IPC alt sistemindeki temel bellek yönetim birimidir; network packet'ler ve socket buffer'lar mbuf'larda saklanır. Tek bir mbuf tipik olarak küçüktür (XNU'da <code>MSIZE</code> = 256 bayt), bu yüzden iki ayrı zincirleme alanı vardır:</p></div>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">m_next</span><span class="nm">aynı paketin sonraki parçası</span></div>
+  <div class="bitcell k"><span class="r">m_nextpkt</span><span class="nm">sıradaki paket (kuyruk)</span></div>
+  <div class="bitcell"><span class="r">m_len</span><span class="nm">bu parçadaki bayt</span></div>
+  <div class="bitcell"><span class="r">m_data</span><span class="nm">veriye işaretçi</span></div>
+  <div class="bitcell"><span class="r">m_type</span><span class="nm">tür</span></div>
+  <div class="bitcell"><span class="r">m_flags</span><span class="nm">M_EXT, M_PKTHDR…</span></div>
+  <span class="legend">İki boyut: m_next tek bir paketi parçalardan zincirler; m_nextpkt birden çok paketi bir kuyrukta zincirler. M_PKTHDR'li ilk mbuf paket meta verisini (toplam uzunluk, geldiği arayüz, checksum offload) taşır.</span>
 </div>
+<p>Küçük bir mbuf'a sığmayan büyük veri için <strong>harici depolama (external storage)</strong> devreye girer: mbuf'ın <code>M_EXT</code> bayrağı set edilir ve veri ayrı bir <em>cluster</em>'da tutulur.</p>
+<div class="manpage src-posix"><div class="ref">9 mbuf · CLUSTERS</div><p class="orig">The system also supplies a default type of external storage buffer called an mbuf cluster.</p><p>Sistem, <strong>mbuf cluster</strong> denen bir harici depolama tamponu sunar (XNU'da standart <code>MCLBYTES</code> = 2 KB; ayrıca 4 KB ve 16 KB büyük cluster'lar). Büyük bir paket böylece birkaç mbuf + cluster zinciriyle temsil edilir; her katman zincirin başına kendi header'ını ekleyerek (<code>M_PREPEND</code>) veriyi kopyalamaktan kaçınır.</p></div>
+<p>İki pratik nokta güvenlik için kritiktir. Birincisi: bir header'ı okumadan önce o kadar baytın tek bir mbuf'ta <em>bitişik</em> olduğundan emin olmak gerekir; bunu <code>m_pullup()</code> sağlar. Bir katman m_pullup'ı unutup zincir sınırının ötesini okursa, bu klasik bir sınır-dışı (out-of-bounds) okuma hatasıdır. İkincisi: mbuf'lar önceden ayrılmış havuzlardan (XNU'da <code>mcache</code>/zone üzerinden, bkz. [[macos-kalloc]]) gelir; havuz tükenirse paketler düşer (DoS) ve mbuf yaşam döngüsündeki bir hata (double free / use-after-free) doğrudan çekirdek yığınını bozar.</p>
+<div class="manpage src-code"><div class="ref">bsd/sys/mbuf.h · bsd/kern/uipc_mbuf.c</div><p>mbuf yapısı ve <code>m_pullup()</code>, <code>m_adj()</code>, <code>m_copydata()</code>, <code>m_free()</code> gibi yardımcılar burada tanımlanır. mbuf'lar <code>mcache</code> (bsd/kern/mcache.c) üzerinden havuzlanır; <code>netstat -m</code> bu havuzların canlı durumunu (kullanımda olan mbuf/cluster sayısı) gösterir.</p></div>
 
-<h3>4. Filtreleme: socket filter, pf ve NetworkExtension</h3>
-<p>Ağ yığınına birkaç noktadan müdahale edilebilir. Çekirdek içinde <strong>socket filter</strong>'lar (eski adıyla NKE — Network Kernel Extension) ve <strong>pf</strong> (packet filter, OpenBSD'den gelen firewall) trafiği inceleyip değiştirebilir. Modern macOS/iOS'ta Apple, çekirdeğe kod yüklemeyi kısıtladığı için bu işi kullanıcı alanına taşımıştır.</p>
-<div class="manpage src-apple"><div class="ref">docs NetworkExtension · OVERVIEW</div><p class="orig">With the NetworkExtension framework, you can customize and extend the system's core networking features.</p><p>NetworkExtension çatısı, sistemin çekirdek ağ özelliklerini (içerik filtresi, DNS proxy, VPN) özelleştirmeyi sağlar. İçerik filtresi sağlayıcısı için Apple'ın tarifi nettir:</p></div>
-<div class="manpage src-apple"><div class="ref">docs Content filter · TOPIC</div><p class="orig">Create an on-device network content filter.</p><p>İçerik filtresi artık imzalı, sandbox'lı bir <em>system extension</em> olarak çalışır; eski KEXT tabanlı NKE'lerin aksine çekirdek belleğine doğrudan erişmez. Bu, saldırı yüzeyini çekirdekten kullanıcı alanına indiren bilinçli bir güvenlik kararıdır.</p></div>
+<h3>3. domain ve protosw: aileleri ve katmanları bağlayan tablo</h3>
+<p>XNU, protokolleri iki seviyeli bir yapıyla düzenler. Her <strong>adres ailesi</strong> bir <code>domain</code> yapısıyla temsil edilir; her ailenin içindeki protokoller ise bir <code>protosw</code> (protocol switch) dizisinde listelenir. Her protosw girişi protokolün giriş ve çıkış işlevlerini kaydeder: gelen için <code>pr_input</code>, giden için <code>pr_output</code>, kullanıcı istekleri için <code>pr_usrreqs</code> (<code>pru_send</code>, <code>pru_connect</code>…). Böylece <code>tcp_output()</code> bir sonraki katmanı sabit kodlamadan <code>ip_output()</code>'a geçebilir.</p>
+<div class="deflist">
+<div><dt>AF_INET / AF_INET6</dt><dd>IPv4 ve IPv6 aileleri (<code>inetdomain</code>, <code>inet6domain</code>). Altında TCP, UDP, ICMP, raw IP protokolleri. Giden yol yukarıdan aşağı, gelen yol aşağıdan yukarı akar.</dd></div>
+<div><dt>AF_UNIX (PF_LOCAL)</dt><dd>Yerel Unix domain socket'leri: aynı makinedeki süreçler arası iletişim (<code>bsd/kern/uipc_usrreq.c</code>). Kabloya çıkmaz ama aynı socket API'sini kullanır — Linux'taki karşılığıyla karşılaştır: [[linux-ipc]].</dd></div>
+<div><dt>AF_SYSTEM (kernel control)</dt><dd>Çekirdek ile kullanıcı alanı arasında kontrol kanalı (<code>kern_control</code>): <code>utun</code> (VPN sanal arayüzü), NECP ve içerik filtresi bu aileyi kullanır. Modern macOS ağ politikalarının çoğu buradan geçer.</dd></div>
+<div><dt>AF_ROUTE / AF_NDRV</dt><dd><code>AF_ROUTE</code> yönlendirme tablosuyla konuşma kanalı; <code>AF_NDRV</code> ham arayüz erişimi (link-layer). Bunlar BSD'nin klasik "her şey socket" felsefesinin uzantılarıdır.</dd></div>
+</div>
+<p>Gelen tarafta IP, taşıma protokolünü doğrudan değil, bir eşleme tablosu üzerinden seçer: <code>ip_input()</code>, IP header'ındaki protokol numarasını <code>ip_protox[]</code> ile <code>inetsw[]</code> dizisindeki doğru protosw girişine çevirir ve onun <code>pr_input</code>'unu (tcp_input/udp_input) çağırır.</p>
+<div class="manpage src-code"><div class="ref">bsd/sys/protosw.h · bsd/kern/uipc_domain.c</div><p>Her protokol, ait olduğu domain'in protosw listesinde <code>pr_input</code>/<code>pr_output</code>/<code>pr_usrreqs</code> işaretçileriyle kayıtlıdır. domain'ler önyüklemede <code>net_add_domain()</code> ile kaydolur. Bu dolaylılık (indirection) sayesinde katmanlar birbirine gevşekçe bağlanır — ama aynı işaretçi tabloları, bozulduklarında güçlü bir saldırı hedefidir.</p></div>
 
-<h3>5. Neden ağ yığını kritik bir saldırı yüzeyidir?</h3>
+<h3>4. DLIL ve ifnet: arayüz soyutlaması</h3>
+<p>Protokol katmanı ile aygıt sürücüsü arasında <strong>DLIL</strong> (Data Link Interface Layer) durur. Her ağ arayüzü (en0, lo0, utun0, awdl0…) bir <code>ifnet</code> yapısıyla temsil edilir; DLIL, tüm arayüzler için tek bir ortak giriş/çıkış noktası sağlayarak protokolleri sürücü ayrıntılarından soyutlar.</p>
+<div class="deflist">
+<div><dt>Giden (output)</dt><dd><code>ip_output()</code> → <code>dlil_output()</code> → arayüzün <code>if_output</code>'u (sürücü) → donanım. DLIL link-layer header'ını ve arayüz filtrelerini burada uygular.</dd></div>
+<div><dt>Gelen (input)</dt><dd>Sürücü <code>ifnet_input()</code> ile paketi verir; DLIL bir giriş thread'inde (input thread) çerçeveyi ilgili protokole yönlendirir (ether demux → inet). Böylece sürücü, kesme bağlamında uzun işlem yapmaz.</dd></div>
+<div><dt>Arayüz filtreleri (iflt)</dt><dd>Bir arayüzdeki tüm trafiği gözlemleyip değiştirebilen kancalar; paket yakalama (pcap/BPF) ve bazı güvenlik ürünleri buraya takılır.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">bsd/net/dlil.c · bsd/net/if_var.h</div><p>DLIL, protokol demux'u, arayüz filtrelerini ve giriş thread'lerini yönetir. <code>ifnet</code> yapısı arayüzün yeteneklerini (MTU, checksum/segmentation offload), istatistiklerini ve <code>if_output</code> işaretçisini taşır. <code>ifconfig</code> ve <code>netstat -i</code> bu yapının kullanıcıya görünen yüzüdür.</p></div>
+
+<h3>5. pf: paket filtresi ve Application Firewall</h3>
+<p>macOS, paket seviyesinde durum-bilgili (stateful) bir firewall olan <strong>pf</strong>'i (packet filter) OpenBSD'den devralır. pf, <code>ip_input</code>/<code>ip_output</code> yollarına kancalanır; kuralları ve durumu kullanıcı alanından <code>pfctl</code> aracıyla, çekirdekle de <code>/dev/pf</code> ioctl'leri üzerinden yönetilir. Kurallar, iç içe geçebilen <em>anchor</em>'larda düzenlenir — macOS'ta sistem kendi kurallarını <code>com.apple</code> anchor'larında tutar.</p>
+<div class="manpage src-posix"><div class="ref">8 pfctl · DESCRIPTION</div><p class="orig">The pfctl utility communicates with the packet filter device.</p><p><code>pfctl</code>, pf aygıtıyla konuşarak kuralları yükler, durumu ve sayaçları (state tablosu, blok sayısı) gösterir. <code>pfctl -s info</code> pf'in açık mı kapalı mı (Status: Enabled/Disabled) olduğunu söyler; macOS'ta pf hazırdır ama varsayılan kural seti genelde minimaldir.</p></div>
+<p>Bunun üstünde, kullanıcının System Settings'te gördüğü <strong>Application Firewall</strong> (uygulama güvenlik duvarı, <code>socketfilterfw</code>) ayrı bir mekanizmadır: paketleri değil, <em>hangi uygulamanın gelen bağlantı kabul edebileceğini</em> uygulama kimliğine göre denetler ve bir socket filtre üzerine kuruludur. Yani macOS'ta iki ayrı firewall vardır: pf (paket) ve Application Firewall (uygulama). İçerik tarafı ise pf'ten değil, bir sonraki iki bölümdeki socket filter / NetworkExtension yolundan geçer.</p>
+<div class="manpage src-code"><div class="ref">bsd/net/pf.c · bsd/net/pfvar.h</div><p>pf kodu neredeyse olduğu gibi OpenBSD'den alınmıştır; <code>pf_test()</code> paket başına kural değerlendirir ve state tablosunu günceller. IP/IPv6 yollarına <code>pf_af_hook</code> ile bağlanır. Kural dili (pf.conf) ve NAT/redirect yetenekleri de buradadır.</p></div>
+
+<h3>6. socket filter (SFLT / NKE) ve içerik filtresi (CFIL)</h3>
+<p>Ağ yığınına çekirdek <em>içinden</em> müdahale etmenin klasik yolu <strong>NKE</strong>'lerdir (Network Kernel Extension). Bu şemsiye üç kanca türünü kapsar: <strong>socket filter</strong> (socket seviyesinde veri in/out), <strong>IP filter</strong> (datagram seviyesinde) ve <strong>interface filter</strong> (arayüz seviyesinde). Bir socket filter, veri socket'e girip çıkarken (<code>sf_data_in</code>/<code>sf_data_out</code>, <code>sf_connect_out</code>) çağrılan geri aramalar (callback) kaydeder.</p>
+<div class="manpage src-code"><div class="ref">bsd/kern/kpi_socketfilter.c — sflt_register()</div><p>Bir KEXT, <code>sflt_register()</code> ile bir socket filtresini belirli bir domain/tür/protokol için kaydeder; çekirdek, eşleşen her socket'te filtrenin geri aramalarını çağırır. Modern macOS'ta üçüncü-taraf KEXT yüklemesi ağır biçimde kısıtlandığı için bu yol fiilen Apple'ın kendi bileşenlerine ve eski ürünlere kalmıştır.</p></div>
+<p>Apple, içerik denetimini çekirdekten kullanıcı alanına taşımak için bir köprü kurar: <strong>CFIL</strong> (content filter, <code>bsd/net/content_filter.c</code>). CFIL, socket katmanındaki veriyi yakalayıp bir kernel control socket üzerinden kullanıcı alanındaki bir NetworkExtension içerik filtresine iletir; filtre "izin ver / engelle" kararını verene kadar akışı tutar. Böylece ayrıştırma ve politika mantığı çekirdek belleğine dokunmayan, sandbox'lı bir süreçte çalışır.</p>
+<div class="manpage src-code"><div class="ref">bsd/net/content_filter.c — CFIL</div><p>CFIL, TCP/UDP socket'lerine takılıp veriyi (gerekirse yönüne göre) bir filtre ajanına yönlendirir, kararı bekler ve uygular. Bu, NetworkExtension <code>NEFilterDataProvider</code>'ının çekirdek tarafındaki dayanağıdır — saldırı yüzeyini çekirdekten kullanıcı alanına indiren mimari seçimin somut parçası.</p></div>
+
+<h3>7. NetworkExtension: kullanıcı alanı uzantıları</h3>
+<p>Modern macOS/iOS'ta ağ trafiğine müdahalenin yetkili (sanctioned) yolu <strong>NetworkExtension</strong> çatısıdır. Eski NKE'lerin yaptığı işler artık imzalı, sandbox'lı <em>system extension</em>'lar olarak kullanıcı alanında çalışır; çekirdek belleğine doğrudan erişmezler ve yetkilendirme (entitlement) gerektirirler.</p>
+<div class="manpage src-apple"><div class="ref">docs NetworkExtension · OVERVIEW</div><p class="orig">With the NetworkExtension framework, you can customize and extend the system's core networking features.</p><p>NetworkExtension, sistemin çekirdek ağ özelliklerini özelleştirmeyi sağlayan sağlayıcı (provider) sınıfları sunar. Her biri belirli bir müdahale noktasına karşılık gelir:</p></div>
+<div class="deflist">
+<div><dt>NEFilterDataProvider / NEFilterPacketProvider</dt><dd>İçerik filtresi: akış veya paket seviyesinde izin/engelle kararı. Çekirdek tarafında CFIL ile beslenir.</dd></div>
+<div><dt>NEDNSProxyProvider</dt><dd>DNS proxy: tüm DNS sorgularını yakalayıp yönlendirir (ör. şifreli DNS, kurumsal politika).</dd></div>
+<div><dt>NEPacketTunnelProvider / NEAppProxyProvider</dt><dd>VPN ve per-app proxy: trafiği bir tünele ya da uygulama bazında bir proxy'ye yönlendirir.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">docs Content filter · TOPIC</div><p class="orig">Create an on-device network content filter.</p><p>İçerik filtresi cihaz üstünde, imzalı bir system extension olarak çalışır; eski KEXT tabanlı NKE'lerin aksine çekirdek belleğine erişmez. Bu, saldırı yüzeyini çekirdekten kullanıcı alanına indiren bilinçli bir güvenlik kararıdır (karşılaştır: [[macos-endpointsecurity]]).</p></div>
+
+<h3>8. NECP ve flow divert: uygulama başına ağ politikası</h3>
+<p>Peki çekirdek, bir uygulamanın hangi arayüzü kullanacağına, trafiğin bir içerik filtresinden mi yoksa VPN'den mi geçeceğine nasıl karar verir? Bu kararların motoru <strong>NECP</strong>'tir (Network Extension Control Policy, <code>bsd/net/necp.c</code>). NECP, kullanıcı alanındaki ajanların (ör. <code>nesessionmanager</code>, configd) kurduğu politikaları, bir bağlantı kurulurken (connect/akış oluşturma anında) değerlendirir ve sonucu PCB'ye (<code>inp_policyresult</code>) işler.</p>
+<div class="deflist">
+<div><dt>Per-flow değerlendirme</dt><dd>NECP her akışı; uygulama kimliği (code signing / sandbox), hedef, arayüz uygunluğu gibi niteliklerle eşleştirir. Karar: izin/ret, hangi arayüz/route, hangi filtre uygulanacak.</dd></div>
+<div><dt>Uygulama kimliğine bağlanma</dt><dd>NECP, ağ kararlarını sürecin imzasına ve sandbox profiline bağlar — yani "bu uygulama bu ağa çıkabilir mi?" sorusu [[macos-sandbox]] ve kod imzalama ile iç içedir.</dd></div>
+<div><dt>flow divert</dt><dd><code>bsd/netinet/flow_divert.c</code>: bir socket'in trafiğini kullanıcı alanındaki bir proxy'ye yönlendirir (per-app VPN). Socket normal bağlanır görünür, ama veri NE sağlayıcısına tünellenir.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">bsd/net/necp.c — necp_application_action / inp_policyresult</div><p>NECP, bir kernel control (com.apple.net.necp) üzerinden politika alır ve akış kurulumunda değerlendirir; sonuç inpcb'de saklanır, böylece sonraki paketler politikayı yeniden hesaplamadan izler. Bu, modern Apple ağ yığınının "kullanıcı alanı politika + çekirdek uygulama" ikilisinin çekirdeğidir.</p></div>
+
+<h3>9. Neden ağ yığını kritik bir saldırı yüzeyidir?</h3>
 <p>Ağ yığınının her katmanı, <strong>dışarıdan gelen ve güvenilmeyen</strong> baytı ayrıştırır: TCP header'ları, IP opsiyonları, fragment'ler, protokol seçenekleri. Bir parser'daki tek bir sınır hatası (out-of-bounds read/write) uzaktan, kimlik doğrulaması olmadan tetiklenebilir — üstelik bu kod çekirdek ayrıcalığıyla çalışır. Tarihsel olarak TCP/IP yığınları, uzaktan çekirdek ele geçirme için en değerli hedefler arasında olmuştur.</p>
-<p>Savunma bu yüzden katmanlıdır: ayrıştırıcıları olabildiğince sadeleştirmek, kullanıcı alanına taşımak (NetworkExtension), bellek-güvenli sınır denetimleri eklemek ve çekirdek mitigasyonlarıyla (bkz. donanım destekli korumalar modülü) bir hatanın tam ele geçirmeye dönüşmesini zorlaştırmak. Ağ yığınını okurken "bu baytlar nereden geliyor ve kim doğruluyor?" sorusu, bir güvenlikçinin pusulasıdır (bkz. ofansif izlek: kernel saldırı yüzeyi).</p>`
+<div class="deflist">
+<div><dt>Parser riskleri</dt><dd>IP opsiyon ayrıştırma (<code>ip_dooptions</code>), <strong>fragment birleştirme</strong> (<code>ip_reass</code>/frag6 — örtüşen parça/teardrop sınıfı), TCP opsiyonları. Girdi saldırganın elindedir ve beklenmeyen biçimler üretebilir.</dd></div>
+<div><dt>mbuf yönetimi</dt><dd>Eksik <code>m_pullup</code> → sınır-dışı okuma; mbuf yaşam döngüsü hatası (double free / UAF) → çekirdek yığını bozulması. Sömürülebilirlik, hatalı nesnenin hangi zone'da yaşadığına bağlıdır — bkz. [[macos-kalloc]], [[offensive-heap-grooming]].</dd></div>
+<div><dt>Socket/kaynak DoS</dt><dd>sockbuf (sb_hiwat) ve mbuf havuzu sınırları aşıldığında hizmet reddi; durum tablolarının (PCB, pf state) şişirilmesi.</dd></div>
+</div>
+<p>Savunma bu yüzden katmanlıdır: ayrıştırıcıları olabildiğince sadeleştirmek, içerik/politika mantığını kullanıcı alanına taşımak (NetworkExtension, NECP), bellek-güvenli sınır denetimleri eklemek ve çekirdek mitigasyonlarıyla (bkz. [[macos-vm]], [[offensive-kernel]]) bir hatanın tam ele geçirmeye dönüşmesini zorlaştırmak. Ağ yığınını okurken "bu baytlar nereden geliyor ve kim doğruluyor?" sorusu, bir güvenlikçinin pusulasıdır. Aynı soru Linux tarafında paket işlemeyi eBPF'e taşıyan yaklaşımla karşılaştırılabilir: [[linux-ebpf]], [[ebpf-net]].</p>`
   },
   tryIt: {
     items: [
-      { h3: '1. Arayüzleri ve yığını gör (macOS)', p: 'ifconfig ağ arayüzlerini (ifnet) listeler; netstat protokol yığınının canlı durumunu (socket\'ler, route\'lar) gösterir.',
-        shells: [{ label: 'terminal (macOS)', copy: 'netstat -an -p tcp | head', pre: '<span class="c">$</span> ifconfig en0 | grep inet\n<span class="c"># en0: ifnet soyutlaması — bir ağ arayüzü</span>\n<span class="c">$</span> netstat -an -p tcp | head\n<span class="c"># aktif TCP socket\'leri ve durumları (tcpcb)</span>' }] },
-      { h3: '2. pf firewall durumu (macOS)', p: 'macOS, OpenBSD\'nin pf (packet filter) firewall\'ını taşır. Kuralları ve durumu pfctl ile incelenir (yetki gerekir).',
-        shells: [{ label: 'terminal (macOS · sudo)', copy: 'sudo pfctl -s info', pre: '<span class="c">$</span> sudo pfctl -s info\n<span class="c"># pf durumu: paket sayaçları, aktif state tablosu</span>' }] }
+      { h3: '1. Arayüzleri ve socket\'leri gör (macOS)', p: 'ifconfig ağ arayüzlerini (ifnet) listeler; netstat protokol yığınının canlı durumunu (socket\'ler, PCB\'ler) gösterir. -an sayısal ve tüm socket\'ler demektir.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'ifconfig en0 | grep inet; netstat -an -p tcp | head', pre: '<span class="c">$</span> ifconfig en0 | grep inet\n\tinet 192.168.1.42 netmask 0xffffff00 broadcast 192.168.1.255\n<span class="c"># en0: ifnet soyutlaması — bir ağ arayüzü</span>\n<span class="c">$</span> netstat -an -p tcp | head\nProto Recv-Q Send-Q  Local Address      Foreign Address    (state)\ntcp4       0      0  192.168.1.42.52344 17.253.144.10.443  ESTABLISHED\ntcp4       0      0  *.5000             *.*                LISTEN\n<span class="c"># her satır bir PCB (inpcb/tcpcb): 4\'lü anahtar + durum</span>' }] },
+      { h3: '2. mbuf havuzunu oku (macOS)', p: 'netstat -m mbuf ve cluster havuzlarının canlı istatistiğini verir — yığının taşıma biriminin gerçek sayıları. Havuz tükenirse paketler düşer (DoS sınırı).',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'netstat -m | head', pre: '<span class="c">$</span> netstat -m | head\n<span class="hi">4096</span> mbufs in use:\n\t<span class="c">… kullanımda olan mbuf sayısı</span>\n<span class="hi">512</span>/2048 mbuf 2KB clusters in use (current/cache)\n\t<span class="c">… 2KB cluster havuzu (MCLBYTES)</span>\n<span class="c"># mbuf + cluster havuzu: zincirlerin geldiği yer (mcache/zone)</span>' }] },
+      { h3: '3. pf firewall durumu (macOS)', p: 'macOS, OpenBSD\'nin pf firewall\'ını taşır. pfctl ile durumu, sayaçları ve kuralları incelersin (yetki gerekir). -s info açık/kapalı bilgisini, -s rules kuralları verir.',
+        shells: [{ label: 'terminal · macOS · sudo (temsilî çıktı)', copy: 'sudo pfctl -s info; sudo pfctl -s rules', pre: '<span class="c">$</span> sudo pfctl -s info\nStatus: <span class="hi">Enabled</span> for 3 days ...\t\tDebug: Urgent\nState Table                          Total     Rate\n  current entries                       42\n<span class="c">$</span> sudo pfctl -s rules\nscrub-anchor "com.apple/*" all\nanchor "com.apple/*" all\n<span class="c"># sistem kuralları com.apple anchor\'larında tutulur</span>' }] },
+      { h3: '4. Süreç bazında canlı trafik (macOS)', p: 'nettop, hangi sürecin hangi socket üzerinden ne kadar trafik gönderdiğini canlı gösterir (NECP/istatistik altyapısını kullanır). Çıkmak için q.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'nettop -P -L 1', pre: '<span class="c">$</span> nettop -P -L 1\nprocess            bytes_in   bytes_out\nmDNSResponder.123     12 KiB      8 KiB\nsafari.456           4.2 MiB    310 KiB\n<span class="c"># süreç → socket → PCB eşlemesi, canlı sayaçlarla</span>' }] },
+      { h3: '5. Protokol knob\'larını oku (macOS)', p: 'sysctl net.inet.* ile IP/TCP yığınının ayarlarını (forwarding, MSS, sockbuf varsayılanları) doğrudan okursun. Bunlar bsd/netinet içindeki değişkenlerin kullanıcıya açılan yüzüdür.',
+        shells: [{ label: 'terminal · macOS (temsilî çıktı)', copy: 'sysctl net.inet.ip.forwarding net.inet.tcp.sendspace net.inet.tcp.recvspace', pre: '<span class="c">$</span> sysctl net.inet.ip.forwarding net.inet.tcp.sendspace net.inet.tcp.recvspace\nnet.inet.ip.forwarding: 0          <span class="c"># router değil, paket yönlendirmez</span>\nnet.inet.tcp.sendspace: 131072     <span class="c"># send sockbuf varsayılanı (bayt)</span>\nnet.inet.tcp.recvspace: 131072     <span class="c"># recv sockbuf varsayılanı (bayt)</span>' }] }
     ]
   },
   quiz: {
@@ -185,18 +275,22 @@ var MODULE = {
       { q: 'XNU ağ yığınında veri katmanlar arasında nasıl taşınır?', opts: ['Her katmanda tam kopya alınarak', 'mbuf adı verilen zincirlenebilir tamponlarda', 'Doğrudan diske yazılarak'], answer: 'mbuf adı verilen zincirlenebilir tamponlarda',
         ok: 'Doğru. mbuf\'lar zincirlenir; her katman başa kendi header\'ını ekler, böylece büyük kopyalardan kaçınılır. Büyük veri için mbuf cluster kullanılır.', no: 'İpucu: header ekleme/soyma kopyalamadan yapılır. Veri neyin içinde zincirlenir?' },
       { q: 'protosw tablosunun işlevi nedir?', opts: ['Dosya izinlerini tutar', 'Protokol katmanlarının giriş/çıkış işlevlerini birbirine bağlar', 'Ekran çıktısını yönetir'], answer: 'Protokol katmanlarının giriş/çıkış işlevlerini birbirine bağlar',
-        ok: 'Doğru. protosw sayesinde tcp_output bir sonraki katmanı sabit kodlamadan ip_output\'a geçebilir; giden yol yukarıdan aşağı akar.', no: 'İpucu: tcp_output nasıl olup da ip_output\'u çağırır? Onları ne bağlar?' },
-      { q: 'Ağ yığını neden kritik bir saldırı yüzeyidir?', opts: ['Çok yavaş olduğu için', 'Her katman dışarıdan gelen güvenilmeyen baytı çekirdek ayrıcalığıyla ayrıştırdığı için', 'Yalnızca root erişebildiği için'], answer: 'Her katman dışarıdan gelen güvenilmeyen baytı çekirdek ayrıcalığıyla ayrıştırdığı için',
-        ok: 'Doğru. Parser hataları uzaktan, kimlik doğrulaması olmadan tetiklenebilir ve kod çekirdek ayrıcalığıyla çalışır. Bu yüzden ayrıştırıcılar sadeleştirilir ve kullanıcı alanına taşınır.', no: 'İpucu: baytlar nereden geliyor, kim doğruluyor ve hangi ayrıcalıkla çalışıyor?' }
+        ok: 'Doğru. protosw sayesinde tcp_output bir sonraki katmanı sabit kodlamadan ip_output\'a geçebilir; her protokol pr_input/pr_output işaretçilerini kaydeder.', no: 'İpucu: tcp_output nasıl olup da ip_output\'u çağırır? Onları ne bağlar?' },
+      { q: 'Gelen bir TCP segmentinin hangi socket\'e ait olduğunu çekirdek nasıl bulur?', opts: ['Sıradaki socket\'e verir', '4\'lü anahtarla (yerel/uzak IP+port) bir PCB hash tablosunda arayarak', 'Dosya adından'], answer: '4\'lü anahtarla (yerel/uzak IP+port) bir PCB hash tablosunda arayarak',
+        ok: 'Doğru. in_pcblookup_hash(), 4-tuple ile inpcb/tcpcb\'yi bulur; tam eşleşme yoksa dinleyen (wildcard) PCB aranır, o da yoksa RST/ICMP üretilir.', no: 'İpucu: bir bağlantıyı benzersiz kılan dört şey var — yerel ve uzak IP+port. Çekirdek bunu nerede arar?' },
+      { q: 'Modern macOS\'ta içerik filtresi / DNS proxy / VPN neden çoğunlukla kullanıcı alanında (NetworkExtension) çalışır?', opts: ['Daha hızlı olduğu için', 'Saldırı yüzeyini çekirdekten çıkarmak ve KEXT yüklemeden kaçınmak için', 'Çekirdek ağ yapamadığı için'], answer: 'Saldırı yüzeyini çekirdekten çıkarmak ve KEXT yüklemeden kaçınmak için',
+        ok: 'Doğru. Eski NKE/KEXT yolunun aksine NetworkExtension sağlayıcıları imzalı, sandbox\'lı system extension\'lardır; çekirdek belleğine dokunmazlar. Böylece bir ayrıştırma hatası çekirdeği değil yalıtılmış bir süreci etkiler.', no: 'İpucu: parser hatası çekirdekte mi yoksa yalıtılmış bir süreçte mi olsun ister? Apple KEXT yüklemeyi neden kısıtladı?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 25', title: 'Dosya sistemleri: VFS ve APFS', desc: 'vnode katmanı, APFS container/volume, copy-on-write ve snapshot.', href: 'macos-fs.html' },
   sources: [
-    { href: 'https://newosxbook.com/index.php', text: 'Levin — OS Internals Cilt II', note: 'Bölüm 17: The Networking Stack' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'bsd/net (dlil, pf), bsd/netinet (ip, tcp, udp)' },
+    { href: 'https://newosxbook.com/index.php', text: 'Levin — OS Internals Cilt II', note: 'Bölüm 17: The Networking Stack (paraphrase)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'bsd/net (dlil, pf, necp, content_filter), bsd/netinet (ip, tcp, in_pcb)' },
     { href: 'https://man.freebsd.org/cgi/man.cgi?query=mbuf&sektion=9', text: 'man 9 mbuf', note: 'BSD mbuf / cluster tanımı' },
     { href: 'https://man.freebsd.org/cgi/man.cgi?query=socket&sektion=2', text: 'man 2 socket' },
-    { href: 'https://developer.apple.com/documentation/networkextension', text: 'Apple — NetworkExtension', note: 'içerik filtresi, DNS proxy, VPN' }
+    { href: 'https://man.freebsd.org/cgi/man.cgi?query=pfctl&sektion=8', text: 'man 8 pfctl', note: 'pf kontrol aracı' },
+    { href: 'https://developer.apple.com/documentation/networkextension', text: 'Apple — NetworkExtension', note: 'içerik filtresi, DNS proxy, VPN' },
+    { href: 'https://www.informit.com/store/tcp-ip-illustrated-volume-2-the-implementation-9780201633542', text: 'Stevens & Wright — TCP/IP Illustrated Cilt II', note: 'BSD ağ uygulaması (mbuf, PCB, protosw) — paraphrase' }
   ],
   pageTitle: 'XNU Ağ Yığını'
 };

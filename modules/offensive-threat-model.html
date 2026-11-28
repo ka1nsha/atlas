@@ -28,8 +28,26 @@
 .ent span.def { border-color: var(--ok); color: var(--ok); }
 .detail p { margin: 0; font-size: 13.5px; }
 .detail p .en { color: var(--muted); }
+/* yaşam döngüsü / katman şeridi (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* saldırı ağacı (attack tree) — basit yuvalanmış liste */
+.atree { border: 1px solid var(--line); border-radius: var(--r); background: var(--sunk); padding: 12px 14px; margin: 14px 0; font-size: 13.5px; }
+.atree .goal { font-family: var(--f-mono); font-weight: 700; color: var(--bad); }
+.atree ul { list-style: none; margin: 6px 0 0; padding-left: 16px; display: grid; gap: 5px; border-left: 1.5px dashed var(--line); }
+.atree li { position: relative; }
+.atree .op { font-family: var(--f-mono); font-size: 10.5px; letter-spacing: .05em; color: var(--muted); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-right: 6px; }
+.atree .leaf { font-family: var(--f-mono); font-size: 12px; }
+.atree .cut { color: var(--ok); font-weight: 600; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 // ayrıcalık katmanları (en ayrıcalıklı → en az). Güven sınırı = iki katman arası geçiş.
@@ -54,8 +72,8 @@ var MODULE = {
   eyebrow: 'Ofansif izlek · Modül 1 · Tehdit modeli',
   titleHTML: 'Saldırgan nasıl düşünür: <code>tehdit modeli</code>',
   lede: 'Bir sistemi savunmadan önce nereden saldırılabileceğini bilmek gerekir. Bu modül bir sistemin saldırı yüzeyini (attack surface), güven sınırlarını (trust boundaries) ve giriş noktalarını haritalamayı; bir saldırganın nereden başladığını ve bir savunmacının nereyi sertleştirdiğini öğretir. Teknik sömürü yok; bu, serinin çerçeve modülü.',
-  meta: ['~15 dk', 'ön koşul: yok', 'çerçeve modülü'],
-  ethic: '<b>İlke.</b> Bu modül savunma için saldırgan bakışını öğretir; kavram ve yöntem düzeyindedir, hedef alınmış saldırı içermez. Saldırı yüzeyi analizini yalnızca <b>kendi sistemlerinde veya açık izinli (yetkili) hedeflerde</b> uygula.',
+  meta: ['~30 dk', 'ön koşul: yok', 'çerçeve: STRIDE · ATT&CK · CVSS', 'derinlik: çerçeve modülü (kavramsal)'],
+  ethic: '<b>İlke.</b> Bu modül savunma için saldırgan bakışını öğretir; kavram ve yöntem düzeyindedir, hedef alınmış saldırı, çalışır sömürü, adres/offset ya da silahlandırılmış kod içermez. Saldırı yüzeyi analizini yalnızca <b>kendi sistemlerinde veya açık izinli (yetkili) hedeflerde</b> uygula. Şüphede kaldığında daha kavramsal olanı seç.',
   intuition: {
     paras: [
       'Tehdit modeli (threat model), basit dört soruya yanıt arar: Neyi koruyoruz? Kime karşı? Nereden girilebilir? Ne yaparsak gireni durdururuz? Saldırgan da savunmacı da aynı haritaya bakar; fark, biri açık bir kapı ararken diğerinin tüm kapıları kapatmaya çalışmasıdır.',
@@ -130,7 +148,7 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: tehdit modelleme bir yöntemdir",
-    html: `<p class="lead">Tehdit modeli (threat model) sezgisel bir "bu sistem güvenli mi?" tahmini değil, tekrarlanabilir bir yöntemdir. Dört soruya sırayla yanıt arar ve çıktısı paylaşılabilir, denetlenebilir bir tablodur. Bu bölüm OWASP ve Microsoft'un kamuya açık güvenlik belgelerine dayanır; hedef alınmış saldırı değil, saldırganın ve savunmacının ortak haritasını kurma disiplinidir.</p>
+    html: `<p class="lead">Tehdit modeli (threat model) sezgisel bir "bu sistem güvenli mi?" tahmini değil, tekrarlanabilir bir yöntemdir. Dört soruya sırayla yanıt arar ve çıktısı paylaşılabilir, denetlenebilir bir tablodur. Bu bölüm OWASP, Microsoft ve MITRE'nin kamuya açık güvenlik belgelerine; ve iki kitabın — <i>The Art of Software Security Assessment</i> ile <i>A Guide to Kernel Exploitation</i> — Türkçe'ye özetlenmiş (paraphrase) fikirlerine dayanır. Hedef alınmış saldırı değil, saldırganın ve savunmacının ortak haritasını kurma disiplinidir; her saldırı kavramı hemen yanında savunmasıyla birlikte verilir.</p>
 
 <h3>1. Tehdit modeli nedir, ne işe yarar?</h3>
 <p>Bir tehdit modeli, bir sistemin güvenliğini etkileyen bilgilerin yapılandırılmış bir temsilidir. Amaç kusursuz bir sistem tasarlamak değil; hangi tehditlerin var olduğunu açıkça görmek ve her biri için bilinçli bir karar (azaltma, kabul, devretme) vermektir.</p>
@@ -139,61 +157,143 @@ var MODULE = {
 <div class="manpage src-docs"><div class="ref">OWASP · ne zaman</div><p class="orig">Threat modeling is best applied continuously throughout a software development project.</p><p>Tehdit modelleme en iyi, bir yazılım projesi boyunca sürekli uygulandığında işe yarar. Mimari değiştiğinde yeni bir giriş noktası (entry point) ya da yeni bir güven sınırı (trust boundary) doğar; model onunla birlikte güncellenmezse eskir.</p></div>
 
 <h3>2. Dört soru: yöntemin iskeleti</h3>
-<p>OWASP tehdit modellemeyi dört soruya indirger. Saldırgan da savunmacı da aynı dört soruya bakar; yalnızca niyetleri terstir.</p>
+<p>OWASP tehdit modellemeyi dört soruya indirger. Saldırgan da savunmacı da aynı dört soruya bakar; yalnızca niyetleri terstir. Pratik bir ipucu olarak çoğu ekip ilk soruyu bir <strong>veri akış şeması (data flow diagram, DFD)</strong> ile yanıtlar: süreçler, veri depoları, dış varlıklar ve aralarındaki oklar çizilir; güven sınırları da tam olarak bu okların ayrıcalık değiştirdiği yerlere konan kesik çizgilerdir.</p>
 <div class="deflist">
 <div><dt>What are we working on?</dt><dd>Kapsamı ve varlıkları (assets) belirle: neyi koruyoruz, sistem hangi bileşenlerden oluşuyor, veri nereden nereye akıyor. Güven sınırları bu adımda çizilir.</dd></div>
 <div><dt>What can go wrong?</dt><dd>Her giriş noktası için tehditleri çıkar. Beyin fırtınası ya da STRIDE, kill chain, attack tree gibi yapılandırılmış yöntemler kullanılır.</dd></div>
 <div><dt>What are we going to do about it?</dt><dd>Her tehdit için karar ver: azalt (mitigate), kabul et, devret ya da ortadan kaldır. Bu adımın çıktısı countermeasure listesidir.</dd></div>
 <div><dt>Did we do a good enough job?</dt><dd>Modeli gözden geçir: eldeki sisteme yetecek kadar iyi mi? Eksik kalan sınır veya doğrulanmamış giriş var mı?</dd></div>
 </div>
-<div class="manpage src-docs"><div class="ref">OWASP · dört soru</div><p class="orig">Did you do a good enough job for the system at hand?</p><p>Son soru kasıtlı olarak görelidir: "eldeki sisteme yetecek kadar iyi iş çıkardın mı?" Bir not uygulaması ile bir ödeme sistemi aynı eşiği gerektirmez. Tehdit modeli mükemmeliyet değil, <strong>yeterlilik</strong> arar.</p></div>
+<div class="manpage src-docs"><div class="ref">OWASP · dört soru</div><p class="orig">Did you do a good enough job for the system at hand?</p><p>Son soru kasıtlı olarak görelidir: "eldeki sisteme yetecek kadar iyi iş çıkardın mı?" Bir not uygulaması ile bir ödeme sistemi aynı eşiği gerektirmez. Tehdit modeli mükemmeliyet değil, <strong>yeterlilik</strong> arar — ve yeterliliğin ölçüsü, 8. bölümdeki tehdit aktörüdür.</p></div>
 
 <h3>3. STRIDE: "ne kötüye gidebilir?" sorusunu sınıflandırmak</h3>
-<p>İkinci sorunun ("what can go wrong?") en yaygın yanıt çerçevesi STRIDE'dır. Altı tehdit sınıfının her biri bir güvenlik özelliğini (security property) ihlal eder. Bir giriş noktasına bu altı mercekle tek tek bakmak, gözden kaçan tehdidi azaltır.</p>
+<p>İkinci sorunun ("what can go wrong?") en yaygın yanıt çerçevesi STRIDE'dır. Altı tehdit sınıfının her biri bir güvenlik özelliğini (security property) ihlal eder. Bir giriş noktasına bu altı mercekle tek tek bakmak, gözden kaçan tehdidi azaltır. STRIDE'ı DFD ile birleştirmenin pratik yolu, her diyagram elemanına yalnızca ilgili sınıfları uygulamaktır: akışlar çoğunlukla Tampering/Info disclosure/DoS, süreçler altısının hepsi, depolar ise Tampering/Repudiation/Info disclosure üretir.</p>
 <div class="deflist">
-<div><dt>Spoofing</dt><dd>Başkasının kimlik bilgilerini (username/password gibi authentication bilgisi) ele geçirip onun yerine geçmek. İhlal edilen özellik: <strong>authentication</strong> (kimlik doğrulama).</dd></div>
-<div><dt>Tampering</dt><dd>Verinin kötü niyetle değiştirilmesi — diskteki kalıcı veri ya da ağda akan veri üzerinde. İhlal edilen özellik: <strong>integrity</strong> (bütünlük).</dd></div>
-<div><dt>Repudiation</dt><dd>Bir kullanıcının yaptığı işlemi inkâr etmesi ve sistemin bunu kanıtlayamaması. İhlal edilen özellik: <strong>non-repudiation</strong> (inkâr edilemezlik).</dd></div>
-<div><dt>Information disclosure</dt><dd>Bilginin erişim yetkisi olmayan kişilere açılması — yetkisiz dosya okuma ya da transit veriyi dinleme. İhlal edilen özellik: <strong>confidentiality</strong> (gizlilik).</dd></div>
-<div><dt>Denial of service</dt><dd>Geçerli kullanıcılara hizmetin reddi — bir sunucuyu erişilmez kılmak. İhlal edilen özellik: <strong>availability</strong> (erişilebilirlik).</dd></div>
-<div><dt>Elevation of privilege</dt><dd>Yetkisiz bir kullanıcının ayrıcalıklı erişim kazanması. İhlal edilen özellik: <strong>authorization</strong> (yetkilendirme). İç içe sistemlerde en ağır sınıf budur.</dd></div>
+<div><dt>Spoofing</dt><dd>Başkasının kimlik bilgilerini (username/password gibi authentication bilgisi) ele geçirip onun yerine geçmek. İhlal edilen özellik: <strong>authentication</strong> (kimlik doğrulama). Önlem yönü: güçlü kimlik doğrulama, imzalı jetonlar.</dd></div>
+<div><dt>Tampering</dt><dd>Verinin kötü niyetle değiştirilmesi — diskteki kalıcı veri ya da ağda akan veri üzerinde. İhlal edilen özellik: <strong>integrity</strong> (bütünlük). Önlem yönü: imza/MAC, salt-okunur eşleme.</dd></div>
+<div><dt>Repudiation</dt><dd>Bir kullanıcının yaptığı işlemi inkâr etmesi ve sistemin bunu kanıtlayamaması. İhlal edilen özellik: <strong>non-repudiation</strong> (inkâr edilemezlik). Önlem yönü: güvenli, kurcalanamayan loglama.</dd></div>
+<div><dt>Information disclosure</dt><dd>Bilginin erişim yetkisi olmayan kişilere açılması — yetkisiz dosya okuma ya da transit veriyi dinleme. İhlal edilen özellik: <strong>confidentiality</strong> (gizlilik). Önlem yönü: şifreleme, en az ayrıcalık.</dd></div>
+<div><dt>Denial of service</dt><dd>Geçerli kullanıcılara hizmetin reddi — bir sunucuyu erişilmez kılmak. İhlal edilen özellik: <strong>availability</strong> (erişilebilirlik). Önlem yönü: kota, oran sınırı, kaynak yalıtımı.</dd></div>
+<div><dt>Elevation of privilege</dt><dd>Yetkisiz bir kullanıcının ayrıcalıklı erişim kazanması. İhlal edilen özellik: <strong>authorization</strong> (yetkilendirme). İç içe sistemlerde en ağır sınıf budur; bu modülün ayrıcalık merdiveni (6. bölüm) tümüyle bu sınıfa odaklanır.</dd></div>
 </div>
 <div class="manpage src-docs"><div class="ref">Microsoft · STRIDE · EoP</div><p class="orig">An unprivileged user gains privileged access and thereby has sufficient access to compromise or destroy the entire system … an attacker has effectively penetrated all system defenses and become part of the trusted system itself, a dangerous situation indeed.</p><p>Ayrıcalık yükseltmede (elevation of privilege) yetkisiz bir kullanıcı ayrıcalıklı erişim kazanır ve tüm sistemi tehlikeye atacak yetkiye ulaşır. Microsoft'un tanımıyla saldırgan "tüm savunmaları aşıp güvenilen sistemin bir parçası hâline gelmiştir". Bu yüzden lab'da app→kernel sınırını aşmak en kritik senaryo olarak işaretlendi: o sınırı aşmak ring 0 demektir.</p></div>
 
 <h3>4. Attack surface: neden daraltılır?</h3>
-<p>Saldırı yüzeyi (attack surface), güvenilmeyen tarafın güvenilen tarafa veri soktuğu tüm giriş noktalarının toplamıdır: her syscall, her <code>ioctl(/dev/*)</code>, her ağ portu, her dosya ayrıştırıcı (parser). İki değişmez kural vardır:</p>
+<p>Saldırı yüzeyi (attack surface), güvenilmeyen tarafın güvenilen tarafa veri soktuğu tüm giriş noktalarının toplamıdır: her syscall (bkz. [[linux-syscalls]]), her <code>ioctl(/dev/*)</code>, her IPC uç noktası (bkz. [[android-binder]]), her ağ portu, her dosya ayrıştırıcı (parser), her sürücü arayüzü (bkz. [[win-driver-anatomy]]). İki değişmez kural vardır:</p>
 <ul>
 <li><strong>Yüzey ne kadar genişse risk o kadar yüksektir</strong> — çünkü her giriş noktası ayrı ayrı doğru doğrulanmak zorundadır ve tek bir zayıf nokta yeter.</li>
 <li><strong>Saldırgan en zayıf halkayı seçer</strong> — en güçlü korunan yolu değil, en kötü doğrulanan ve en geniş yüzeyi. Bu yüzden savunmanın ilk adımı kullanılmayan girişleri kapatıp yüzeyi küçültmektir (attack surface reduction).</li>
 </ul>
-<p>Yüzey daraltma, <strong>least privilege</strong> (en az ayrıcalık) ilkesinin somut hâlidir: bir bileşene yalnızca işini yapacak kadar erişim verilir, fazlası kapatılır. seccomp-BPF ile syscall kümesini kısmak, bir servisin açık portlarını azaltmak, kullanılmayan sürücüleri derlemeden çıkarmak — hepsi aynı fikrin uygulamalarıdır.</p>
+<p>Yüzey daraltma, <strong>least privilege</strong> (en az ayrıcalık) ilkesinin somut hâlidir: bir bileşene yalnızca işini yapacak kadar erişim verilir, fazlası kapatılır. seccomp-BPF ile bir sürecin yapabileceği syscall kümesini bir avuca indirmek, bir servisin açık portlarını azaltmak, kullanılmayan sürücüleri derlemeden çıkarmak, bir uygulamayı sıkı bir sandbox'a koymak (bkz. [[android-sandbox]]) — hepsi aynı fikrin uygulamalarıdır. <i>The Art of Software Security Assessment</i> kitabının bir denetimciye verdiği ilk talimat da budur: koda dalmadan önce <strong>güvenilmeyen girdinin sisteme hangi noktalardan aktığını</strong> (entry points) çıkar; çünkü bir zafiyet neredeyse her zaman bu noktalardan birinde, yetersiz doğrulanmış bir girdinin peşinde saklıdır.</p>
+<div class="manpage src-book"><div class="ref">Dowd, McDonald, Schuh · The Art of Software Security Assessment</div><p>Kitabın saldırı yüzeyi yaklaşımı Türkçe'ye şöyle özetlenebilir: bir güvenlik değerlendirmesi, uygulamanın <em>güven sınırlarını</em> ve bu sınırları geçen <em>girdi noktalarını</em> haritalamakla başlar. Her sınırda "bu veri nereden geliyor, kim ona dokunabiliyor, geçmeden önce nasıl doğrulanıyor?" sorulur. Zafiyetler kodun rastgele yerlerinde değil, güvenilmeyen verinin güvenilen bağlama <em>doğrulanmadan</em> sızdığı yerlerde yoğunlaşır. Bu yüzden yüzeyi daraltmak yalnızca bir sertleştirme değil, aynı zamanda denetlenecek kod miktarını küçültmektir.</p></div>
 
 <h3>5. Trust boundary: doğrulamanın zorunlu olduğu çizgi</h3>
-<p>Güven sınırı (trust boundary), ayrıcalığın değiştiği her çizgidir: remote→app, app→servis, app/servis→kernel, kernel→secure world. Tanımın pratik sonucu nettir: <strong>bir sınırı aşan her veri, güvenilmeyen taraftan geldiği için doğrulanmalıdır.</strong> Sınırın güvenilen tarafında "nasılsa bizim bileşenimiz gönderdi" varsayımı, güven sınırı kavramının çöküşüdür.</p>
+<p>Güven sınırı (trust boundary), ayrıcalığın değiştiği her çizgidir. Bir sistemde bunları saymak, tehdit modelinin belkemiğidir; her biri yanında tipik giriş noktası ve bu atlasta onu derinleştiren modülle:</p>
+<div class="deflist">
+<div><dt>ağ ↔ ayrıştırıcı (remote → app)</dt><dd>Uzaktan gelen bayt dizisi bir parser'a girer: protokol, medya, belge. Burada kod yoktur, yalnızca veri; ama bozuk veri bir bellek hatasını tetikleyebilir. Tarayıcıda bu sınır renderer'ı korur: [[browser-arch]], [[browser-trust]].</dd></div>
+<div><dt>uygulama ↔ OS sandbox (app → servis)</dt><dd>Kısıtlı bir uygulama, daha ayrıcalıklı bir servise IPC ile konuşur (Binder, XPC, soket). Sandbox'ın tüm anlamı bu arayüzü dar ve doğrulanmış tutmaktır: [[android-sandbox]], [[android-binder]].</dd></div>
+<div><dt>kullanıcı ↔ çekirdek (app·servis → kernel)</dt><dd>Her syscall ve <code>ioctl</code>, kullanıcı alanının ring 0'a uzattığı bir kaldıraçtır: [[linux-syscalls]], çekirdek saldırı yüzeyi [[offensive-kernel]].</dd></div>
+<div><dt>normal dünya ↔ TEE (kernel → secure world)</dt><dd>Çekirdek bile en gizli varlıklara (anahtarlar, güven kökü) doğrudan dokunamaz; SMC/mailbox ile güvenli dünyadan rica eder: [[android-trustzone]].</dd></div>
+</div>
+<p>Tanımın pratik sonucu nettir: <strong>bir sınırı aşan her veri, güvenilmeyen taraftan geldiği için doğrulanmalıdır.</strong> Sınırın güvenilen tarafında "nasılsa bizim bileşenimiz gönderdi" varsayımı, güven sınırı kavramının çöküşüdür — kitapların "confused deputy" (şaşkın vekil) dediği hataların kaynağı tam budur.</p>
 <p>Modern savunma iki ilkeyi birleştirir. <strong>Defense in depth</strong> (derinlemesine savunma): tek bir kontrol değil, her sınırda üst üste kontroller — biri aşılsa diğeri tutar (seccomp + SELinux + KASLR + PAC birlikte). <strong>Assume breach</strong> (ihlali varsay): bir katmanın er geç aşılacağını kabul edip "aşılırsa saldırgan ne kadar ilerleyebilir?" diye tasarlamak. İkisi birlikte, tek bir açığın tüm sistemi düşürmesini engellemeyi hedefler.</p>
-<p>Bu harita serinin geri kalanının iskeletidir: sonraki modüller her sınırın giriş noktalarını — bellek hataları, sömürü primitifleri, korumalar, sandbox kaçışı, kernel saldırı yüzeyi — tek tek, yine yalnızca kavram ve kamuya açık vaka düzeyinde açar.</p>`
+
+<h3>6. Ayrıcalık merdiveni: her basamak bir güven sınırı</h3>
+<p>Gerçek bir saldırgan nadiren tek hamlede en değerli varlığa ulaşır; onun yerine bir <strong>merdiven</strong> (privilege-escalation ladder) tırmanır. Her basamak bir güven sınırıdır ve çoğu zaman ayrı bir zafiyet gerektirir:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">en altta</span><span class="nm">remote / sandboxed</span></div>
+  <div class="bitcell"><span class="r">→ app</span><span class="nm">kullanıcı (user)</span></div>
+  <div class="bitcell"><span class="r">→ servis</span><span class="nm">root / system</span></div>
+  <div class="bitcell k"><span class="r">→ kernel</span><span class="nm">ring 0</span></div>
+  <div class="bitcell k wide"><span class="r">en tepede</span><span class="nm">hypervisor / TEE (güven kökü)</span></div>
+  <span class="legend">kırmızı = saldırganın başladığı en az ayrıcalıklı yer · mavi = en değerli, ulaşması en pahalı katman. Her ok bir güven sınırı; çoğu ayrı bir açık ister.</span>
+</div>
+<p>Bu merdivenin savunma açısından değeri şudur: <strong>her basamak bağımsız bir kontrol çizgisidir</strong>. Saldırgan bir uygulamayı ele geçirse bile, app→servis sınırındaki yetkilendirme ve servis→çekirdek sınırındaki seccomp onu bir sonraki basamakta durdurabilir. "Assume breach" tam da bunu söyler: alt basamağın düşeceğini varsay, üst basamağı yine de koru. Bir saldırganın tek bir bellek hatasını nasıl bir ayrıcalık kazanımına çevirdiği — ve her basamakta hangi primitifi aradığı — kavramsal olarak [[offensive-primitives]] ve çekirdek bağlamında [[offensive-kernel]] modüllerinde işlenir; burada yalnızca şu çerçeve kalır: <strong>ne kadar çok bağımsız sınır, o kadar çok "ayrı açık" zorunluluğu</strong>, yani saldırganın maliyeti.</p>
+<div class="manpage src-book"><div class="ref">Perla, Oldani · A Guide to Kernel Exploitation</div><p>Kitabın çekirdek-merkezli bakışı Türkçe'ye şöyle özetlenebilir: çekirdek, tüm sistemin paylaşılan en ayrıcalıklı bileşenidir, bu yüzden oradaki bir hata kullanıcı-alanı bir hatadan niteliksel olarak daha ağırdır — başarılı bir çekirdek ihlali, süreç yalıtımı dâhil her soyutlamanın altını oyar. Yazarların vurgusu kavramsaldır ve savunmayı besler: çekirdek saldırı yüzeyini (syscall, <code>ioctl</code>, sürücüler) dar tutmak ve çekirdek-içi korumaları (bu atlasta [[offensive-mitigations]]) katmak, en üst basamağın maliyetini en çok yükselten yatırımlardır. Bu modül hiçbir sömürü adımını vermez; yalnızca savunmacının <em>neyi</em> öngörmesi gerektiğini çerçeveler.</p></div>
+
+<h3>7. Attack tree: bir tehdidi parçalara ayırmak</h3>
+<p>STRIDE "hangi tehdit sınıfı?" sorusunu yanıtlar; <strong>saldırı ağacı (attack tree)</strong> ise tek bir hedefin <em>nasıl</em> gerçekleştirilebileceğini sistematik olarak parçalara ayırır. Bruce Schneier'in popülerleştirdiği bu yöntemde kök düğüm saldırganın amacıdır; alt düğümler o amaca ulaşmanın yollarıdır. Düğümler <strong>OR</strong> (alternatif yollardan herhangi biri yeter) ya da <strong>AND</strong> (hepsi birden gereklidir) ile birleşir; yapraklar somut yöntemlerdir ve her birine maliyet/fizibilite etiketi konabilir.</p>
+<div class="atree">
+  <span class="goal">HEDEF: kullanıcı verisine yetkisiz eriş</span>
+  <ul>
+    <li><span class="op">OR</span> <span class="leaf">uygulama sınırını aş</span>
+      <ul>
+        <li><span class="op">AND</span> <span class="leaf">zayıf IPC arayüzü bul</span> + <span class="leaf">doğrulanmamış girdi gönder</span> → <span class="cut">kesen kontrol: arayüz yetkilendirme + SELinux</span></li>
+      </ul>
+    </li>
+    <li><span class="op">OR</span> <span class="leaf">çekirdek sınırını aş (EoP)</span>
+      <ul>
+        <li><span class="op">AND</span> <span class="leaf">sürücü ioctl'inde hata</span> + <span class="leaf">çekirdek korumalarını aş</span> → <span class="cut">kesen kontrol: seccomp + KASLR/PAC</span></li>
+      </ul>
+    </li>
+    <li><span class="op">OR</span> <span class="leaf">kullanıcıyı kandır (phishing)</span> → <span class="cut">kesen kontrol: izin modeli + kullanıcı eğitimi</span></li>
+  </ul>
+</div>
+<p>Ağacın savunmacıya kazandırdığı iki şey var. Birincisi <strong>en ucuz dalı görmek</strong>: saldırgan kökü değil, en düşük maliyetli yaprağı seçer — "en zayıf halka" ilkesinin görselleştirilmiş hâli. İkincisi <strong>tek bir kontrolle koca bir alt ağacı kesmek</strong>: bir AND düğümünün tek bir koşulunu imkânsız kılmak o dalın tamamını çökertir. Böylece asset→threat→mitigation eşlemesi somutlaşır: her yaprağın altına bir karşı önlem yazılır ve hangi önlemin en çok dalı kapattığı görülür. Bu, 10. bölümdeki önceliklendirmenin de temelidir.</p>
+
+<h3>8. Tehdit aktörleri: kime karşı savunuyorsun?</h3>
+<p>Dördüncü soru ("did we do a <em>good enough</em> job?") görelidir çünkü yeterliliğin ölçüsü, karşındaki aktörün yeteneğidir. Aynı sistem, bir fırsatçıya karşı fazlasıyla güvenli, bir devlet aktörüne karşı kâğıttan olabilir. Kabaca üç yetenek seviyesi:</p>
+<div class="deflist">
+<div><dt>Fırsatçı / script-kiddie</dt><dd>Kendi açığını geliştirmez; hazır araçları ve kamuya düşmüş (public) exploit'leri kör tarama ile dener. Zayıflığı: <strong>bilinen</strong> açıkları ve yaygın yanlış yapılandırmaları kullanır. Savunma karşılığı: güncel yama, varsayılan sertleştirme, temel hijyen zaten çoğunu durdurur.</dd></div>
+<div><dt>Organize suç</dt><dd>Finansal güdülü ve ölçeklenebilir: fidye yazılımı, bankacılık truva atı, infostealer. Satın alınmış exploit kitleri, bazen bir-günlük (n-day) açıklar kullanır; nadiren sıfır-gün yakar çünkü iş modeli hacimdir. Savunma karşılığı: EDR/davranış tespiti, yedek, en az ayrıcalık, hızlı yama.</dd></div>
+<div><dt>APT / devlet aktörü</dt><dd>Hedefli, sabırlı, iyi kaynaklı. Sıfır-gün (0-day) zincirleri, tedarik zinciri saldırıları, özel implant'lar. En üst basamakları (çekirdek, TEE) gerçekten hedefleyebilen sınıf. Savunma karşılığı: derinlemesine savunma, segmentasyon, assume-breach mimarisi, tespit + olay müdahalesi — çünkü önleme tek başına yetmeyeceği varsayılır.</dd></div>
+</div>
+<p>Bu sınıflandırmanın pratik sonucu: tehdit modelinde "kime karşı?" sorusunu açıkça yanıtlamak, hangi güven sınırlarına ne kadar yatırım yapılacağını belirler. Bir sıfır-gün zincirine karşı tek bir sınır koruması anlamsızdır; çok sayıda bağımsız sınır gerekir. Saldırgan yeteneği, Pyramid of Pain ve ATT&CK gibi savunma çerçevelerinin de arka planıdır (bkz. [[malware-taxonomy]]).</p>
+
+<h3>9. Exploit geliştirme yaşam döngüsü — savunmacının öngördüğü zincir</h3>
+<p>Bir savunmacının "ne kötüye gidebilir?" sorusunu ciddiye alması için, bir bellek hatasının nasıl bir ihlale dönüştüğünü <strong>yüksek seviyede</strong> bilmesi gerekir — adım adım bir reçete olarak değil, hangi aşamada hangi korumanın araya girdiğini anlamak için. Yaşam döngüsü kabaca beş aşamadır ve her aşama bağımsız olarak savunulabilir:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">1 · kök neden</span><span class="nm">hata sınıfını bul</span></div>
+  <div class="bitcell"><span class="r">2 · anla</span><span class="nm">üçgenle / modelle</span></div>
+  <div class="bitcell"><span class="r">3 · primitif</span><span class="nm">oku / yaz / kontrol</span></div>
+  <div class="bitcell k"><span class="r">4 · aş</span><span class="nm">mitigasyonlar</span></div>
+  <div class="bitcell k wide"><span class="r">5 · hedef</span><span class="nm">yetki / varlık</span></div>
+  <span class="legend">her aşamayı kesen bir savunma var: 1→güvenli dil &amp; denetim, 3→MTE/sandbox, 4→ASLR &amp; CFI/PAC. Hiçbiri tek başına mutlak değil; asıl çözüm 1. aşamayı (hatayı) baştan engellemek.</span>
+</div>
+<div class="deflist">
+<div><dt>1 · Hata sınıfını bul</dt><dd>Bir bellek güvenliği hatası (use-after-free, taşma, OOB) kodda var mı? Saldırgan bunu fuzzing ya da denetimle arar. Savunmacı karşılığı: hata sınıflarını tanımak ve baştan önlemek — bu atlasta [[offensive-bugclasses]]. CWE (Common Weakness Enumeration) tam da bu hata sınıflarının ortak kataloğudur.</dd></div>
+<div><dt>2 · Anla ve modelle</dt><dd>Bir çökme (crash) bir açık demek değildir; saldırgan bozulmanın ne zaman, nasıl kontrol edilebilir olduğunu modeller. Çoğu hata "sömürülemez" kalır — ve savunmanın bir amacı tam olarak budur: hatayı sömürülemez tutmak.</dd></div>
+<div><dt>3 · Primitif kazan</dt><dd>Kavramsal olarak hata bir <em>yeteneğe</em> dönüştürülür: kontrollü okuma, kontrollü yazma ya da kontrol akışını yönlendirme. Savunmacı karşılığı: MTE gibi bellek etiketleme ve sıkı sandbox, bu dönüşümü aşamadan yakalamayı hedefler. Kavramsal ayrıntı: [[offensive-primitives]].</dd></div>
+<div><dt>4 · Mitigasyonları aş</dt><dd>Modern sistemde bir primitif tek başına yetmez; ASLR bir adres sızıntısı ister, DEP/NX veriyi çalıştırmayı engeller, CFI/PAC kontrol akışını doğrular. Her koruma bir aşamayı keser ama hiçbiri mutlak değildir — bu yüzden katmanlı kullanılır: [[offensive-mitigations]].</dd></div>
+<div><dt>5 · Hedefe ulaş</dt><dd>Zincirin sonunda bir güven sınırı aşılmış, bir ayrıcalık ya da varlık ele geçmiştir. Savunmacının assume-breach sorusu burada devreye girer: aşıldıysa <em>bir sonraki</em> sınır ne kadar tutuyor?</dd></div>
+</div>
+<p>Bu döngünün tek bir ahlaki vardır: <strong>zinciri herhangi bir halkadan kesmek onu kırar</strong>, ama en ucuz ve en kalıcı savunma 1. aşamadadır — hata hiç var olmazsa geri kalan hiç başlamaz. Serinin geri kalanı bu beş aşamayı, yalnızca kavram ve kamuya açık vaka düzeyinde, sırayla açar.</p>
+
+<h3>10. Önceliklendirme: CVSS, ATT&CK ve savunmacının haritası</h3>
+<p>Bir tehdit modeli onlarca tehdit üretir; hepsi aynı anda çözülemez. İki açık çerçeve önceliklendirmeye yardım eder. <strong>CVSS (Common Vulnerability Scoring System)</strong>, FIRST tarafından sürdürülen açık bir puanlama sistemidir: bir zafiyete temel metriklerden (saldırı vektörü — ağ mı yerel mi, saldırı karmaşıklığı, gereken ayrıcalık, kullanıcı etkileşimi, kapsam/scope ve gizlilik-bütünlük-erişilebilirlik etkisi) 0–10 arası bir ağırlık (severity) verir. Faydası ortak bir ölçek sunmasıdır; ama tek başına <em>risk</em> değildir — çünkü senin varlığının değerini ve karşı aktörü bilmez. 9.8 bir zafiyet, internete kapalı bir iç serviste 4.0 bir zafiyetten daha az acil olabilir. Bu yüzden CVSS, tehdit modelinin bağlamıyla (hangi varlık, hangi sınır, hangi aktör) çarpılır.</p>
+<p><strong>MITRE ATT&CK</strong> ise farklı bir soruyu yanıtlar: saldırgan davranışını <em>taktik</em> (amaç — "neden") ve <em>teknik</em> (yöntem — "nasıl") olarak kataloglar ve her birine ortak bir kimlik verir (ör. T1055 Process Injection). Değeri, farklı kurumların aynı davranışı aynı dille konuşabilmesi ve bir tehdit modelindeki soyut tehditleri gözlenebilir, tespit edilebilir tekniklere bağlayabilmesidir. Bu TTP-tabanlı bakış, bu atlasta [[malware-taxonomy]] ile kurulur ve [[malware-edr]] ile tespite dönüşür.</p>
+<div class="manpage src-docs"><div class="ref">FIRST · CVSS v3.1/v4.0 ve MITRE · ATT&CK</div><p>İki açık çerçevenin özeti: CVSS bir zafiyetin <em>içsel ağırlığını</em> standart metriklerle puanlar; aynı açık için aynı skoru üreterek kurumlar arası karşılaştırmayı mümkün kılar, ama ortam ve varlık bağlamını (çevresel metrikler dışında) içermez. ATT&CK ise bir <em>bilgi tabanıdır</em>: gerçek dünyada gözlenmiş taktik ve teknikleri kimliklendirir, her tekniğe tespit ve azaltma önerileri ekler. İkisi birbirini tamamlar: CVSS "ne kadar ciddi?", ATT&CK "nasıl görünür ve nasıl durdururum?" sorusunu yanıtlar. Savunmacı, tehdit modelinin ürettiği listeyi bu iki eksende sıralayıp sınırlı kaynağını en çok acıtan yere koyar.</p></div>
+<p>Çerçeve modülü böyle kapanır: <strong>aynı harita, iki okuma.</strong> Saldırgan onu en zayıf sınırı bulmak için okur; savunmacı aynı haritayı mitigasyon, tespit ve derinlemesine savunmayı nereye yoğunlaştıracağına karar vermek için — tersten — okur. Bu atlasın baştan beri tekrarladığı ilke burada çerçeveye oturur: <em>saldırıyı anlamadan savunma olmaz</em>. Sonraki modüller her sınırın giriş noktalarını — bellek hataları, sömürü primitifleri, korumalar, sandbox kaçışı, çekirdek saldırı yüzeyi — tek tek, yine yalnızca kavram ve kamuya açık vaka düzeyinde açar.</p>`
   },
   underHood: {
-    heading: 'Sınır · giriş · tehdit haritası',
-    html: '<p class="prose">Bir tehdit modelini tabloya dökmek, onu paylaşılabilir ve denetlenebilir kılar. Aşağıda dört güven sınırının her biri için tipik giriş noktaları ve en kritik tehdit sınıfı var. Gerçek bir değerlendirmede her satır birden çok giriş ve tehditle genişler.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Güven sınırı</th><th>Giriş noktaları</th><th>En kritik tehdit</th></tr></thead><tbody>' +
-      '<tr><td><b>remote → app</b></td><td>ağ servisleri, tarayıcı, mesaj/medya ayrıştırma (parsing)</td><td>uzaktan kod çalıştırma (RCE)</td></tr>' +
-      '<tr><td><b>app → servis</b></td><td>Binder / XPC / D-Bus, soket, paylaşılan dosya</td><td>ayrıcalık yükseltme (EoP)</td></tr>' +
-      '<tr><td><b>app·servis → çekirdek</b></td><td><code>syscall</code>, <code>ioctl(/dev/*)</code>, <code>/proc</code>, setuid ikili</td><td>ayrıcalık yükseltme → ring 0</td></tr>' +
-      '<tr><td><b>çekirdek → güvenli dünya</b></td><td>SMC çağrısı, paylaşılan bellek, mailbox</td><td>güven kökü (root of trust) ihlali</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Bu harita serinin geri kalanının iskeletidir: sonraki modüller her bir sınırın giriş noktalarını (bellek hataları, sömürü primitifleri, korumalar, sandbox kaçışı, çekirdek geçişi) tek tek açar.</p>'
+    heading: 'Kavramsal zincir: bir güven sınırı dizisini "dışarıdan içeriye" aşmak',
+    html: '<p class="prose">Aşağıdaki zincir <strong>gerçek bir sömürü değildir</strong>; bir savunmacının <em>öngördüğü</em> genel şekildir: bir saldırgan en dıştaki, en az ayrıcalıklı yerden başlayıp güven sınırlarını sırayla aşmaya çalışır. Her basamak bağımsız bir kontrol çizgisidir — biri aşılsa bile bir sonraki tutabilir (assume breach). Amaç, "saldırı adımı" değil, her sınırda savunmacının neyi beklemesi ve neyi sertleştirmesi gerektiğidir.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Dış temas: güvenilmeyen veri bir ayrıştırıcıya girer</span><span class="where">remote → app · [[browser-arch]]</span><p>Ağdan ya da bir dosyadan gelen bayt dizisi bir parser\'a ulaşır. Burada kod yok, yalnızca veri. Savunmacının beklentisi: bozuk/uç-durum girdi. Sertleştirme: girdi doğrulama, bellek-güvenli ayrıştırma, parser\'ı ayrı bir sandbox\'a koymak. İlgili güven modeli: [[browser-trust]].</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · ağ → uygulama (sandbox)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">İçeriden dışarıya rica: IPC ile daha ayrıcalıklı servise</span><span class="where">app → sistem servisi · [[android-binder]]</span><p>Kısıtlı uygulama, bir sistem servisine IPC (Binder/XPC/soket) üzerinden istek yollar. Savunmacının beklentisi: arayüzün kötüye kullanımı, eksik yetkilendirme. Sertleştirme: en az ayrıcalık, arayüz başına yetki kontrolü, SELinux/sandbox politikası ([[android-sandbox]]).</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · uygulama → root/system servisi</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Çekirdeğe dokunuş: syscall / ioctl / sürücü</span><span class="where">app·servis → kernel (ring 0) · [[linux-syscalls]]</span><p>En kritik sınır: her syscall ve <code>ioctl</code> ring 0\'a bir kaldıraçtır. Savunmacının beklentisi: az denetlenmiş sürücü yüzeyinde bellek hatası. Sertleştirme: seccomp ile syscall yüzeyini daraltmak, sürücü yüzeyini küçültmek ([[win-driver-anatomy]]), çekirdek-içi korumalar ([[offensive-kernel]]).</p></div></li>' +
+      '<li class="boundary"><div>güven sınırı · çekirdek → güvenli dünya (TEE)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">En tepe: güven köküne erişim talebi</span><span class="where">kernel → secure world · [[android-trustzone]]</span><p>Çekirdek bile anahtarlara doğrudan dokunamaz; SMC/mailbox ile güvenli dünyadan rica eder. Savunmacının beklentisi: bu dar arayüzün zorlanması. Sertleştirme: TEE yüzeyini minimumda tutmak, güçlü doğrulama, güven kökünü donanımda demirlemek.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose">Dikkat: her ok ayrı bir açık ister. Zincirin savunma değeri bu bağımsızlıktan gelir — bir sınırı aşmak, bir sonrakini kendiliğinden açmaz. Bu yüzden tehdit modeli "tek bir duvar" değil, <strong>üst üste bağımsız sınırlar</strong> tasarlamayı öğütler.</p>'
   },
   tryIt: {
+    heading: 'Kendin dene (kavramsal / analiz — gerçek saldırı yok)',
     items: [
-      { h3: '1. Kendi saldırı yüzeyini listele: setuid ikililer', p: 'setuid ikililer (setuid binaries) kök yetkiyle çalışır; her biri app→kök arasında bir giriş noktasıdır. Sisteminde kaç tane olduğuna bak.',
+      { h3: '1. Kendi saldırı yüzeyini listele: setuid ikililer', p: 'setuid ikililer (setuid binaries) kök yetkiyle çalışır; her biri app→kök arasında bir giriş noktasıdır. Sisteminde kaç tane olduğuna bak (salt-okunur).',
         shells: [{ label: 'terminal (gerçek çıktı)', copy: 'find /usr/bin /bin -perm -4000 -type f 2>/dev/null', pre: '<span class="c">$</span> find /usr/bin /bin -perm -4000 -type f\n/usr/bin/sudo\n/usr/bin/mount\n/usr/bin/passwd\n/usr/bin/chfn\n/usr/bin/chsh\n/usr/bin/gpasswd\n/usr/bin/newgrp\n/usr/bin/fusermount3' }] },
       { h3: '2. Çekirdeğe açılan aygıtlar', p: 'Her <code>/dev</code> aygıtı, <code>ioctl</code> ile çekirdeğe açılan bir kapıdır. Karakter aygıtları (character devices) özellikle sürücü saldırı yüzeyidir.',
         shells: [{ label: 'terminal (gerçek çıktı)', copy: 'ls -l /dev | grep ^c | head', pre: '<span class="c">$</span> ls -l /dev | grep ^c\ncrw-rw-rw- 1 root root 1, 3 null\ncrw-rw-rw- 1 root root 1, 8 random\ncrw-rw-rw- 1 root root 5, 0 tty' }] },
       { h3: '3. Dinleyen ağ servisleri', p: 'Dinleyen her port, remote→sistem sınırında bir giriş noktasıdır. (Bu konteynerde açık port yok; kendi makinende dene.)',
         shells: [{ label: 'terminal', copy: 'ss -tlnp', pre: '<span class="c">$</span> ss -tlnp\n<span class="c"># State  Recv-Q  Local Address:Port  Process</span>\n<span class="c"># LISTEN 0       127.0.0.1:631       cupsd  ...</span>' }] },
-      { h3: '4. Bir tehdit modeli şablonu', p: 'Kendi projen için doldur: her sınır için giriş + en kötü senaryo + kontrol.',
-        shells: [{ label: 'sablon.md', copy: 'Varlik: \nGuven siniri: \n  Giris noktalari: \n  Tehdit (STRIDE): \n  Mevcut kontrol: \n  Eksik kontrol: ', pre: 'Varlik:            kullanıcı verisi\nGuven siniri:      app → kernel\n  Giris noktalari: ioctl(/dev/x), syscall\n  Tehdit (STRIDE): EoP (çekirdek bozulması)\n  Mevcut kontrol:  seccomp, SELinux\n  Eksik kontrol:   ?  ← buraya odaklan' }] }
+      { h3: '4. Bir tehdit modeli şablonu doldur (analiz)', p: 'Kendi projen için doldur: her sınır için giriş + en kötü senaryo (STRIDE) + mevcut/eksik kontrol. Çıktı paylaşılabilir bir tablodur.',
+        shells: [{ label: 'sablon.md · kağıt üstünde', copy: 'Varlik: \nTehdit aktoru: \nGuven siniri: \n  Giris noktalari: \n  Tehdit (STRIDE): \n  Mevcut kontrol: \n  Eksik kontrol: ', pre: 'Varlik:            kullanıcı verisi\nTehdit aktoru:     organize suç (fidye)\nGuven siniri:      app → kernel\n  Giris noktalari: ioctl(/dev/x), syscall\n  Tehdit (STRIDE): EoP (çekirdek bozulması)\n  Mevcut kontrol:  seccomp, SELinux, KASLR\n  Eksik kontrol:   ?  ← buraya odaklan' }] },
+      { h3: '5. Bir saldırı ağacı (attack tree) çiz (analiz)', p: 'Bir varlık seç, hedefi kök yap, OR/AND dallarıyla parçala, yaprakları maliyete göre etiketle ve her yaprağın altına bir karşı önlem yaz. En ucuz dal saldırganın ilk tercihidir; onu kesen kontrole öncelik ver.',
+        shells: [{ label: 'agac.txt · kağıt üstünde', copy: 'HEDEF: <varlik>a yetkisiz eris\n OR yol A: ...  [maliyet: dusuk]  -> kontrol: ...\n OR yol B: ...  [maliyet: yuksek] -> kontrol: ...\n  AND kosul1 + kosul2 (ikisi de gerekli)', pre: 'HEDEF: anahtarlara eriş\n OR  app sınırını aş     [dusuk]  -> IPC yetki + sandbox\n OR  kernel EoP          [orta]   -> seccomp + KASLR/PAC\n OR  TEE sınırını aş     [cok yuksek] -> dar SMC yuzeyi\n# en ucuz dal = ilk savunma onceligi' }] },
+      { h3: '6. Bir senaryoyu MITRE ATT&CK\'e eşle (tarayıcı · analiz)', p: 'Düşsel bir senaryo kur (ör. phishing → script → kalıcılık → C2) ve her adımı bir ATT&CK taktiği/tekniğiyle eşle. Her teknik için "hangi sınırda ve hangi sensörle görünür?" diye sor. Reçete değil, haritalama alıştırması.',
+        shells: [{ label: 'tarayıcı', copy: 'https://attack.mitre.org/', pre: '<span class="c">#</span> kullanıcı dosyayı açtı   → T1204 (User Execution)\n<span class="c">#</span> zamanlanmış görev        → T1053 (Scheduled Task/Job)\n<span class="c">#</span> savunmayı köreltme        → T1562 (Impair Defenses)\n<span class="c">#</span> her teknik: hangi güven sınırında, hangi kontrol durdurur?' }] }
     ]
   },
   quiz: {
@@ -203,16 +303,25 @@ var MODULE = {
       { q: 'Bir saldırgan tipik olarak hangi giriş noktasını seçer?', opts: ['En güçlü korunan', 'En geniş yüzey + en zayıf doğrulama', 'Rastgele'], answer: 'En geniş yüzey + en zayıf doğrulama',
         ok: 'Doğru. Saldırgan en zayıf halkayı arar: çok sayıda giriş sunan ve kötü doğrulanan yüzey ilk hedeftir.', no: 'İpucu: saldırgan en kolay yolu arar, en zoru değil.' },
       { q: 'Bir uygulamadan çekirdeğe geçişte en kritik tehdit sınıfı hangisidir?', opts: ['Spoofing', 'Denial of service', 'Ayrıcalık yükseltme (EoP)'], answer: 'Ayrıcalık yükseltme (EoP)',
-        ok: 'Doğru. Çekirdek sınırını aşmak ring 0 yetkisi demektir; ayrıcalık yükseltme (elevation of privilege) en ağır sonuçtur.', no: 'İpucu: çekirdeğe ulaşmak saldırgana ne kazandırır?' }
+        ok: 'Doğru. Çekirdek sınırını aşmak ring 0 yetkisi demektir; ayrıcalık yükseltme (elevation of privilege) en ağır sonuçtur.', no: 'İpucu: çekirdeğe ulaşmak saldırgana ne kazandırır?' },
+      { q: 'CVSS skoru tek başına neden "risk" değildir?', opts: ['Çünkü her zaman yanlıştır', 'Çünkü zafiyetin içsel ağırlığını ölçer ama senin varlığının değerini ve karşı tehdit aktörünü bilmez', 'Çünkü yalnızca ağ saldırılarını puanlar'], answer: 'Çünkü zafiyetin içsel ağırlığını ölçer ama senin varlığının değerini ve karşı tehdit aktörünü bilmez',
+        ok: 'Doğru. CVSS ortak bir ağırlık ölçeğidir; risk için onu tehdit modelinin bağlamıyla (hangi varlık, hangi sınır, hangi aktör) çarpman gerekir.', no: 'İpucu: aynı 9.8 skoru, internete kapalı bir iç serviste neden daha az acil olabilir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Ofansif Modül 2', title: 'Bellek güvenliği ihlalleri', desc: 'İlk somut giriş: bir use-after-free bir yetki kontrolünü nasıl deler?', href: 'offensive-uaf.html' },
   sources: [
-    { href: 'https://owasp.org/www-community/Threat_Modeling', text: 'OWASP — Threat Modeling' },
-    { href: 'https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats', text: 'Microsoft — STRIDE' },
+    { href: 'https://owasp.org/www-community/Threat_Modeling', text: 'OWASP — Threat Modeling', note: 'dört soru, süreç' },
+    { href: 'https://learn.microsoft.com/en-us/azure/security/develop/threat-modeling-tool-threats', text: 'Microsoft — STRIDE', note: 'tehdit sınıfları' },
+    { href: 'https://attack.mitre.org/', text: 'MITRE ATT&CK', note: 'taktik/teknik taksonomisi' },
+    { href: 'https://cwe.mitre.org/', text: 'MITRE CWE', note: 'yazılım zayıflık sınıfları kataloğu' },
+    { href: 'https://www.first.org/cvss/', text: 'FIRST — CVSS', note: 'zafiyet ağırlık (severity) puanlaması' },
+    { href: 'https://www.schneier.com/academic/archives/1999/12/attack_trees.html', text: 'Schneier — Attack Trees', note: 'saldırı ağacı yöntemi' },
+    { href: 'https://www.lockheedmartin.com/en-us/capabilities/cyber/cyber-kill-chain.html', text: 'Lockheed Martin — Cyber Kill Chain', note: 'saldırı evreleri' },
+    { href: 'https://www.informit.com/store/art-of-software-security-assessment-identifying-and-9780321444424', text: 'The Art of Software Security Assessment', note: 'paraphrase — saldırı yüzeyi/giriş noktaları' },
+    { href: 'https://www.elsevier.com/books/a-guide-to-kernel-exploitation/perla/978-1-59749-486-1', text: 'A Guide to Kernel Exploitation', note: 'paraphrase — çekirdek güven sınırı (kavramsal)' },
     { href: 'https://source.android.com/docs/security/overview', text: 'Android Güvenlik Modeli' },
     { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security' },
-    { href: 'https://github.com/xairy/linux-kernel-exploitation', text: 'xairy/linux-kernel-exploitation', note: 'çekirdek saldırı yüzeyi' }
+    { href: 'https://github.com/xairy/linux-kernel-exploitation', text: 'xairy/linux-kernel-exploitation', note: 'çekirdek saldırı yüzeyi (kavramsal referans)' }
   ],
   pageTitle: 'Tehdit Modeli'
 };

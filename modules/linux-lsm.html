@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>LSM, capabilities ve seccomp-bpf</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+.gates { display: grid; gap: 7px; margin-top: 4px; }
+.gates .g { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.gates .g.hot { border-color: var(--track); background: var(--track-soft); }
+.gates .g.deny { border-color: #c2410c; }
+.gates .g b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.gates .g.deny b { color: #c2410c; }
+.gates .g span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.verdict3 { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.verdict3.ok { color: var(--track); } .verdict3.no { color: #c2410c; }
+/* bit/etiket şeritleri (capability bitleri, seccomp dönüş eylemleri) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'linux',
+  crumbs: 'linux › erişim kontrolü › modül 19',
+  eyebrow: 'Modül 19 · Linux · Erişim kontrolü',
+  titleHTML: 'LSM, capabilities ve seccomp-bpf: üç katmanlı yetki',
+  lede: 'Geleneksel Unix izinleri (kullanıcı/grup/diğer) çoğu zaman yetersizdir: ya hep ya hiç "root" verir. Modern Linux, yetkiyi DAC\'ın üstüne üç ek katmanla inceltir — root\'u parçalayan capabilities, zorunlu erişim kontrolü koyan LSM çerçevesi (SELinux/AppArmor/Landlock) ve syscall yüzeyini daraltan seccomp-bpf. Bu modül üçünün bir erişim kararında nasıl birlikte çalıştığını lab, çekirdek kaynağı ve kendi makinende çalıştıracağın gerçek komutlara kadar açar.',
+  meta: ['~30 dk', 'ön koşul: süreç, izinler, syscall', 'kapsam: LSM · capabilities · seccomp', 'derinlik: man + çekirdek kaynağı + deney'],
+  intuition: {
+    paras: [
+      'Klasik Unix modelinde bir süreç ya sıradan bir kullanıcıdır ya da <b>root</b> — ve root her şeyi yapabilir. Bu "ya hep ya hiç" yaklaşımı tehlikelidir: bir web sunucusunun 80 portunu açmak için root olması gerekiyorsa, ele geçirildiğinde tüm sistemi kaybedersiniz. Modern Linux bu kaba gücü üç bağımsız katmanla böler ve kısar. Üçü de DAC\'ın (geleneksel sahiplik/izin) <i>üstüne</i> eklenir; hiçbiri DAC\'ın reddettiğini geri açmaz — yalnızca daha da kısıtlar.',
+      'Üç katman üç farklı soruyu yanıtlar. <b>Capabilities</b>: "root\'un hangi <i>parçasına</i> ihtiyacın var?" — root\'u 40\'ı aşan ayrı yetkiye böler (örn. yalnızca <code>CAP_NET_BIND_SERVICE</code>). <b>LSM</b> (SELinux/AppArmor): "DAC izni geçse bile, <i>politika</i> buna izin veriyor mu?" — zorunlu (mandatory), yöneticinin koyduğu kurallar. <b>seccomp</b>: "Bu süreç hangi <i>sistem çağrılarını</i> hiç yapabilsin?" — syscall yüzeyini kernel sınırında daraltır. Bir eylem, bu kapıların <i>hepsinden</i> geçmek zorundadır: güvenlik kapıların çarpımıdır, toplamı değil.'
+    ],
+    ideas: [
+      { b: 'Capabilities = parçalanmış root', span: 'Tek "root" yetkisi yerine ince taneli bitler. Bir süreç yalnızca ihtiyacı olanı taşır; gerisini kalıcı olarak düşürür (bounding set).' },
+      { b: 'LSM = zorunlu erişim kontrolü (MAC)', span: 'DAC (sahiplik/izin) sahibin kararı; MAC yöneticinin koyduğu, kullanıcının gevşetemeyeceği politikadır. Çekirdekteki kancalarla (hooks) uygulanır.' },
+      { b: 'seccomp = syscall filtresi', span: 'Süreç, izin verdiği syscall kümesini kendi daraltır; izin dışı çağrı öldürülür ya da EPERM alır. Konteyner ve tarayıcı sandbox\'larının temel taşı.' }
+    ]
+  },
+  lab: {
+    heading: 'Bir eylemin geçtiği kapılar',
+    intro: 'Sandbox\'lanmış bir süreç 80 portuna bağlanmak (<code>bind</code>) istiyor. Adımla: DAC, capability, LSM ve seccomp kapılarının her birinin kararını ve nedenini izle.',
+    codeLabel: 'erişim kararı',
+    cmd: 'bind(sockfd, :80)',
+    foot: 'Basitleştirilmiş sıra. ← → tuşlarıyla ilerle.',
+    code: [
+      { t: '<span class="c">// süreç: non-root, kısıtlı</span>' },
+      { t: 'bind(sockfd, 0.0.0.0:80)' },
+      { t: '<span class="c">// kapı 1: DAC (geleneksel izin)</span>' },
+      { t: '<span class="c">// kapı 2: capability (CAP_NET_BIND_SERVICE)</span>' },
+      { t: '<span class="c">// kapı 3: LSM politikası (SELinux)</span>' },
+      { t: '<span class="c">// kapı 4: seccomp (syscall izinli mi?)</span>' },
+      { t: '→ tüm kapılar geçildi mi?' }
+    ],
+    steps: [
+      { pc: [1,2,3], title: 'Kapı 1 · DAC', hot: ['dac'], ok: true, final: null,
+        text: 'İlk kontrol geleneksel <b>DAC</b> (Discretionary Access Control): dosya/soket sahipliği ve izin bitleri. Soket çağrısı kendi başına DAC\'ı geçer, ama &lt;1024 portuna bağlanmak ayrıcalıklı bir işlemdir — bu yüzden bir sonraki kapı devreye girer.',
+        term: ['DAC: temel izin kontrolü', '&lt;1024 port → ayrıcalık gerek'] },
+      { pc: [4], title: 'Kapı 2 · Capability', hot: ['cap'], ok: true, final: null,
+        text: 'Root olmak yerine süreç yalnızca <code>CAP_NET_BIND_SERVICE</code> capability\'sini taşıyorsa, çekirdek ayrıcalıklı porta bağlanmaya izin verir — ama başka hiçbir root yetkisi vermez. Bu, "parçalanmış root" fikridir: en az ayrıcalık ilkesi.',
+        term: ['CAP_NET_BIND_SERVICE: var', '→ ayrıcalıklı port serbest, gerisi değil'] },
+      { pc: [5], title: 'Kapı 3 · LSM (MAC)', hot: ['lsm'], ok: true, final: null,
+        text: 'DAC ve capability geçse bile <b>LSM</b> son sözü söyler. SELinux, sürecin <i>domain</i>\'ine ve soketin <i>tipine</i> bakar: politika "bu domain http_port_t\'ye bind edebilir" diyorsa izin verilir. Yönetici politikası, kullanıcının gevşetemeyeceği <b>zorunlu</b> bir kattır.',
+        term: ['LSM: domain → tip politikası', 'MAC: yönetici kuralı, zorunlu'] },
+      { pc: [6,7], title: 'Kapı 4 · seccomp', hot: ['seccomp'], ok: true, final: 'ok',
+        text: 'Son olarak <b>seccomp-bpf</b> filtresi: süreç başlarken kendi izin verdiği syscall kümesini beyan etmiştir. <code>bind</code> bu kümede ise çağrı geçer; değilse süreç anında öldürülür (ya da EPERM alır). Bir kapı bile reddederse eylem başarısız olur — güvenlik kapıların <b>çarpımıdır</b>, toplamı değil.',
+        term: ['seccomp: bind izinli', '→ dört kapı da geçildi: bind başarılı'] }
+    ],
+    render: function (s, el, u) {
+      var gates = [
+        { id: 'dac', b: 'DAC', s: 'geleneksel sahiplik/izin bitleri' },
+        { id: 'cap', b: 'Capability', s: 'CAP_NET_BIND_SERVICE — parçalanmış root' },
+        { id: 'lsm', b: 'LSM (SELinux)', s: 'domain→tip zorunlu politika (MAC)' },
+        { id: 'seccomp', b: 'seccomp-bpf', s: 'bind syscall izinli mi?' }
+      ];
+      var hot = s.hot || [];
+      var html = gates.map(function (g) {
+        var on = hot.indexOf(g.id) >= 0;
+        return '<div class="g' + (on ? ' hot' : '') + '"><b>' + g.b + (on ? ' ✓' : '') + '</b><span>' + u.esc(g.s) + '</span></div>';
+      }).join('');
+      var v = s.final === 'ok'
+        ? '<div class="verdict3 ok">tüm kapılar geçildi → bind(:80) başarılı</div>'
+        : '<div class="verdict3">karar sürüyor: her kapı ayrı ayrı izin vermeli</div>';
+      el.innerHTML = '<div class="gates">' + html + '</div>' + v;
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: üç katmanın anatomisi',
+    html: `<p class="lead">Lab\'daki dört kapı hikâyenin iskeleti; asıl ayrıntı, LSM kancalarının çekirdeğe nasıl serpiştirildiğinde, capability bitlerinin beş küme arasında exec\'te nasıl dönüştüğünde ve seccomp filtresinin bir syscall\'ı tam olarak neye bakıp kestiğinde saklı. Bu bölüm o katmanı man sayfaları ve çekirdek kaynağı seviyesinde açar.</p>
+
+<h3>1. LSM çerçevesi: güvenlik kancaları (security hooks)</h3>
+<p><b>Linux Security Modules (LSM)</b> bir güvenlik modülü değil, bir <i>çerçevedir</i>: çekirdeğin güvenlik-kritik noktalarına yerleştirilmiş yüzlerce <strong>kanca</strong> (hook). Bir özne (süreç) bir nesneye (dosya, soket, süreç, anahtar) eriştiğinde, DAC kontrolünden <i>sonra</i> ilgili <code>security_*()</code> kancası çağrılır: ör. bir dosya açılırken <code>security_file_open()</code>, bir sokete bind edilirken <code>security_socket_bind()</code>. Çağrı, kayıtlı güvenlik modüllerine (SELinux, AppArmor, Smack...) iletilir; modül "izin" (0) ya da "ret" (negatif errno) döndürür.</p>
+<p>Kritik ilke: LSM yalnızca <b>kısıtlayabilir</b>, asla DAC\'ın verdiğini geri açamaz. Çekirdek sorar, politika yanıtlar — ama politikanın "evet"i yetmez, DAC da "evet" demiş olmalı. Her modül, nesnelere iliştirdiği durumu bir <strong>security blob</strong>\'ta tutar: <code>struct inode</code>, <code>struct task_struct</code> gibi yapılardaki bir <code>-&gt;security</code> işaretçisi. SELinux etiketleri, AppArmor profil işaretçileri işte bu blob\'larda yaşar.</p>
+<div class="manpage src-docs"><div class="ref">docs.kernel.org · LSM framework</div><p>LSM çerçevesi, güvenlik politikasını çekirdek mantığından ayırır: çekirdek "bu erişime izin verilir mi?" diye sorar, politika modülü yanıtlar. Bu ayrım sayesinde farklı MAC modelleri (type enforcement, path-based, bütünlük) aynı kanca kümesi üzerine kurulur. MAC\'in DAC\'tan farkı zorunlu oluşudur: dosya sahibi bile politikayı gevşetemez; yalnızca yetkili bir güvenlik yöneticisi değiştirebilir.</p></div>
+
+<h3>2. Modül kaydı ve LSM istifleme (stacking)</h3>
+<p>Bir güvenlik modülü kendini <code>DEFINE_LSM()</code> makrosuyla tanıtır: adı, başlatma fonksiyonu ve istif içindeki sırası. Boot anında hangi modüllerin etkin olacağı <code>CONFIG_LSM</code> derleme seçeneği ve <code>lsm=</code> çekirdek komut satırı parametresiyle belirlenir. Modüller iki karaktere ayrılır:</p>
+<div class="deflist">
+<div><dt>İstiflenebilir (minör) modüller</dt><dd><code>capability</code> (her zaman en altta, capability mantığını sağlar), <code>yama</code> (ptrace kısıtlama), <code>lockdown</code>, <code>landlock</code>, <code>safesetid</code>, <code>bpf</code> — bunlar birlikte, aynı anda etkin olabilir. Her biri kendi kancasında bağımsızca "ret" diyebilir.</dd></div>
+<div><dt>Dışlayıcı (major) modüller</dt><dd>Tarihsel olarak <code>selinux</code>, <code>apparmor</code>, <code>smack</code>, <code>tomoyo</code>\'dan yalnızca biri etkin olabilirdi (exclusive) — çünkü her biri aynı "birincil etiket" blob\'unu sahiplenir. Yeni çekirdeklerde blob\'ların paylaştırılmasıyla istifleme genişledi, ancak dağıtımlar genelde tek bir büyük modülle gelir (Fedora/RHEL → SELinux, Ubuntu/SUSE → AppArmor).</dd></div>
+</div>
+<p>İstif sırası önemlidir: bir erişimde modüllerin kancaları sırayla çağrılır ve <i>ilk</i> "ret" diyen kazanır (mantıksal VE). Böylece bir eylem, etkin tüm modülleri ayrı ayrı memnun etmek zorundadır.</p>
+<div class="manpage src-code"><div class="ref">security/security.c — call_int_hook / lsm_hook_calls</div><p>Çekirdek her <code>security_*()</code> sarmalayıcısının içinde <code>call_int_hook</code> ile o kancaya kayıtlı modül fonksiyonlarını bir bağlı liste (hook list) üzerinde dolaşır; biri negatif dönerse (ret) döngü durur ve hata yukarı taşınır. Modüller bu listelere başlatmada <code>security_add_hooks()</code> ile eklenir.</p></div>
+
+<h3>3. Büyük LSM\'ler: SELinux, AppArmor ve ötekiler</h3>
+<p>Aynı kanca kümesi üzerine çok farklı politika modelleri kurulabilir. Başlıcalar:</p>
+<div class="deflist">
+<div><dt>SELinux — etiket / tip zorlama (type enforcement)</dt><dd>Her özneye ve nesneye bir <b>bağlam</b> (context: user:role:type) etiketi verilir. Politika, hangi <i>domain</i>\'in (sürecin tipi) hangi <i>tip</i>\'e hangi işlemi yapabileceğini milyonlarca kuralla tanımlar. Çok güçlü ve ayrıntılı; kararlar AVC (access vector cache) üzerinden hızlandırılır. Android\'de her süreç bir domain\'dedir: [[android-selinux]].</dd></div>
+<div><dt>AppArmor — yol tabanlı profiller (path-based)</dt><dd>Etiket yerine <b>dosya yolu</b> temel alınır: belirli bir programa (ör. <code>/usr/sbin/nginx</code>) bir profil bağlanır ve o profil hangi yollara, hangi capability\'lere, hangi ağ işlemlerine izin verildiğini söyler. Yazması ve okuması SELinux\'tan sezgiseldir; bedeli, yol temelli olmasının getirdiği kenar durumlardır (sembolik bağ, yeniden adlandırma).</dd></div>
+<div><dt>Smack / TOMOYO</dt><dd>Smack basitleştirilmiş etiket tabanlı MAC (gömülü sistemler); TOMOYO yol tabanlı, öğrenme kipli bir modeldir.</dd></div>
+<div><dt>Yama</dt><dd>Dar kapsamlı: esas olarak <code>ptrace</code>\'i kısıtlar (<code>ptrace_scope</code>), böylece bir süreç gelişigüzel başka süreçlerin belleğini okuyamaz.</dd></div>
+<div><dt>Landlock</dt><dd><b>Ayrıcalıksız</b> sandbox: root olmayan bir süreç bile kendi kendine dosya sistemi ve ağ erişim kurallarını <code>landlock_create_ruleset()</code> syscall\'larıyla koyabilir. seccomp\'un nesne (dosya) dünyasındaki karşılığı gibidir.</dd></div>
+<div><dt>BPF-LSM</dt><dd><code>CONFIG_BPF_LSM</code>: LSM kancalarına çekirdeği yeniden derlemeden eBPF programları bağlamayı sağlar — esnek, çalışma anında yüklenen güvenlik politikaları. eBPF güvenlik tarafı: [[ebpf-security]].</dd></div>
+</div>
+
+<h3>4. Capabilities: root\'un 40\'ı aşan bite bölünmesi</h3>
+<p>Geleneksel modelde UID 0 (root) tüm ayrıcalık kontrollerini atlar. Capabilities bu tek gücü 40\'ı aşan ayrı bite böler; bir süreç yalnızca ihtiyacı olanları taşıyabilir. Bazı dikkat çekici bitler:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">≈ neredeyse tam root</span><span class="nm">CAP_SYS_ADMIN</span></div>
+  <div class="bitcell sec"><span class="r">tüm dosya izinlerini atla</span><span class="nm">CAP_DAC_OVERRIDE</span></div>
+  <div class="bitcell sec"><span class="r">herhangi bir UID\'e geç</span><span class="nm">CAP_SETUID</span></div>
+  <div class="bitcell sec"><span class="r">capability dağıt</span><span class="nm">CAP_SETPCAP</span></div>
+  <div class="bitcell"><span class="r">ağ yapılandırması</span><span class="nm">CAP_NET_ADMIN</span></div>
+  <div class="bitcell"><span class="r">ham/raw soket</span><span class="nm">CAP_NET_RAW</span></div>
+  <div class="bitcell k"><span class="r">&lt;1024 porta bind</span><span class="nm">CAP_NET_BIND_SERVICE</span></div>
+  <div class="bitcell"><span class="r">başka süreci izle</span><span class="nm">CAP_SYS_PTRACE</span></div>
+  <div class="bitcell"><span class="r">modül yükle</span><span class="nm">CAP_SYS_MODULE</span></div>
+  <div class="bitcell"><span class="r">BPF program yükle</span><span class="nm">CAP_BPF</span></div>
+  <span class="legend">Kırmızı = tek başına tam ele geçirmeye yol açabilen "tehlikeli" bitler. <code>CAP_SYS_ADMIN</code> o kadar çok işi kapsar ki pratikte "yeni root" denir — least-privilege için kaçınılması gereken bit budur.</span>
+</div>
+<p>Önemli bir uyarı: parçalama ancak bitler <i>dar</i> kalırsa anlam taşır. <code>CAP_SYS_ADMIN</code>, <code>CAP_DAC_OVERRIDE</code>, <code>CAP_SETUID</code>, <code>CAP_SYS_MODULE</code> gibi bitler o kadar geniştir ki birini vermek pratik olarak root vermeye eşdeğerdir (örn. <code>CAP_SYS_MODULE</code> ile keyfi çekirdek kodu yüklenebilir). Gerçek sertleştirme, bir süreci bu geniş bitlerden arındırıp yalnızca dar olanları (ör. <code>CAP_NET_BIND_SERVICE</code>) bırakmaktır: [[linux-hardening]].</p>
+<div class="manpage src-posix"><div class="ref">man7 · capabilities(7)</div><p>Capabilities\'in amacı en az ayrıcalık ilkesini (principle of least privilege) uygulanabilir kılmaktır: "root gerekiyor" ifadesini "şu tek yetki gerekiyor" ifadesine indirger. Doğru kullanıldığında, geleneksel olarak setuid-root olması gereken programların çoğu yalnızca birkaç capability ile çalıştırılabilir; bu, bir güvenlik açığının etki alanını ciddi biçimde daraltır.</p></div>
+
+<h3>5. Beş küme: permitted, effective, inheritable, bounding, ambient</h3>
+<p>Her thread birden çok capability <i>kümesi</i> taşır; bunlar birlikte "şu an neyi yapabilirim" ve "exec\'ten sonra neyi taşıyacağım" sorularını yönetir:</p>
+<div class="deflist">
+<div><dt>Permitted (izinli)</dt><dd>Sürecin edinebileceği capability\'lerin üst sınırı. Effective\'e yalnızca burada olanlar alınabilir. Buradan düşürülen bir bit geri alınamaz.</dd></div>
+<div><dt>Effective (etkin)</dt><dd>Çekirdeğin erişim kontrolünde <i>şu an</i> fiilen baktığı küme. Bir capability gereken bir işlem denendiğinde kontrol bu kümeye yapılır.</dd></div>
+<div><dt>Inheritable (kalıtsal)</dt><dd><code>execve()</code> boyunca korunup yeni programın permitted\'ına taşınabilecek bitler — ama yalnızca dosyanın da izin verdiği bitlerle kesişimde.</dd></div>
+<div><dt>Bounding (sınırlayıcı)</dt><dd>Sürecin ömrü boyunca <i>asla</i> edinemeyeceği bitleri belirleyen tavan. Bir bit bounding set\'ten çıkarılırsa, o süreç ve tüm çocukları onu bir daha hiç alamaz — kalıcı yetki düşürmenin yolu budur.</dd></div>
+<div><dt>Ambient (ortam)</dt><dd>4.3 ile eklendi: file capability olmayan sıradan (setuid olmayan) programların bazı capability\'leri exec boyunca taşıyabilmesini sağlar. Bir bit ambient\'te olmak için hem permitted hem inheritable\'da bulunmalıdır.</dd></div>
+</div>
+<p><code>execve()</code> anında bu kümeler bir formülle yeniden hesaplanır: yeni permitted = (eski inheritable ∩ dosya inheritable) ∪ (dosya permitted ∩ bounding) ∪ yeni ambient. Yani capability\'lerin bir programdan diğerine geçişi, hem sürecin kümelerine hem de çalıştırılan dosyanın öznitelikerine bağlıdır. <code>/proc/PID/status</code>\'taki <code>CapInh/CapPrm/CapEff/CapBnd/CapAmb</code> satırları bu beş kümenin o anki altıgen (hex) maskeleridir — "Kendin dene"de bunları okuyacağız.</p>
+
+<h3>6. Dosya capability\'leri ve user namespace\'te capability</h3>
+<p>Bir yürütülebilir dosyaya capability iliştirmek setuid-root alternatifidir: bitler <code>security.capability</code> adlı bir genişletilmiş öznitelikte (xattr) saklanır ve üç alan taşır — permitted, inheritable ve bir "effective" bayrağı. <code>setcap cap_net_raw=ep /bin/ping</code> dendiğinde <code>ping</code> artık setuid-root olmadan yalnızca <code>CAP_NET_RAW</code> ile çalışır: ele geçirilse bile saldırganın eline tüm root değil, yalnızca o dar yetki geçer.</p>
+<p>Capability\'ler <strong>user namespace</strong> ile birleşince incelik ortaya çıkar: bir ayrıcalıksız kullanıcı yeni bir user namespace oluşturup orada <i>sahte</i> root olabilir ve o namespace içinde tam bir capability kümesi taşır. Ama bu bitler yalnızca o namespace\'in sahip olduğu nesnelere (o namespace içinde oluşturulan mount\'lar, UID eşlemeleri) uygulanır. Namespace içindeki <code>CAP_SYS_ADMIN</code>, host\'un gerçek kaynaklarına dokunamaz — ana namespace\'teki çekirdek kontrolleri bunu reddeder. Ayrıcalıksız konteynerlerin (rootless containers) güvenlik temeli budur: [[linux-namespaces]].</p>
+<div class="manpage src-code"><div class="ref">security/commoncap.c — cap_capable()</div><p>Capability kontrolünün kalbi: <code>cap_capable()</code>, istenen bitin sürecin <i>effective</i> kümesinde olup olmadığına bakar; ayrıca kontrolün yapıldığı user namespace ile sürecin namespace\'i arasındaki ilişkiyi inceleyerek bir namespace içindeki capability\'nin dışarıya sızmamasını sağlar. <code>ns_capable()</code> ve <code>capable()</code> sarmalayıcıları her yerde bu fonksiyona iner.</p></div>
+
+<h3>7. seccomp: STRICT ve FILTER kipleri</h3>
+<p><b>seccomp</b> (secure computing) bir sürecin yapabileceği sistem çağrılarını kısıtlar. İki kip vardır:</p>
+<div class="deflist">
+<div><dt>SECCOMP_MODE_STRICT (kip 1)</dt><dd>En katı, en eski: süreç yalnızca dört syscall\'a dokunabilir — <code>read</code>, <code>write</code>, <code>_exit</code>, <code>sigreturn</code>. Başka herhangi bir çağrı süreci anında <code>SIGKILL</code> ile öldürür. Pratikte yalnızca çok dar hesaplama görevleri için kullanılır.</dd></div>
+<div><dt>SECCOMP_MODE_FILTER (kip 2)</dt><dd>Esnek modern kip: süreç bir <b>BPF filtresi</b> yükler. Her syscall\'da filtre çalışır ve çağrıya göre bir eylem döndürür. Konteyner ve sandbox\'ların kullandığı budur.</dd></div>
+</div>
+<p>Filtre bir <strong>classic BPF (cBPF)</strong> programıdır — eBPF değil. Çekirdek her syscall için filtreye bir <code>struct seccomp_data</code> verir: <code>nr</code> (syscall numarası), <code>arch</code> (mimari), <code>instruction_pointer</code> ve <code>args[6]</code> (altı kayıt argümanı). Filtre bunlara bakıp karar verir. Kritik bir sınır: filtre argümanları yalnızca <i>skaler</i> olarak görür; bir işaretçi argümanının <i>işaret ettiği belleği</i> (ör. bir dosya yolu dizgesi, bir struct) güvenle inceleyemez — çünkü başka bir thread, kontrol ile syscall\'ın gerçekleşmesi arasında o belleği değiştirebilir (TOCTOU). Bu yüzden seccomp "şu yola açma" değil, "<code>open</code> syscall\'ının kendisine izin ver/verme" düzeyinde çalışır.</p>
+<p>Ayrı ama şart olan bir mekanizma: ayrıcalıksız bir süreç seccomp filtresi yükleyebilmek için önce <code>no_new_privs</code> bayrağını set etmelidir. Bu bayrak, sonraki <code>execve()</code>\'lerin setuid veya file-capability yoluyla <i>yeni</i> ayrıcalık kazanmasını engeller — aksi halde filtreli bir süreç setuid bir programı çalıştırıp kısıtlamadan kaçabilirdi.</p>
+<div class="manpage src-posix"><div class="ref">man7 · seccomp(2)</div><p>seccomp(2), bir filtre yüklendiğinde her sistem çağrısının filtreden geçmesini sağlar; filtre, çağrının numarasına ve (işaretçi olmayan) argümanlarına bakarak izin verebilir, bir hata döndürebilir, süreci sonlandırabilir veya denetleyiciye (tracer) devredebilir. Filtreler yalnızca sıkılaştırabilir: bir kez yüklendi mi kaldırılamaz ve çocuklara miras kalır.</p></div>
+
+<h3>8. seccomp dönüş eylemleri: KILL\'den ALLOW\'a</h3>
+<p>Filtrenin döndürdüğü 32-bit değerin üst bitleri bir <b>eylem</b> seçer. Birden çok kural eşleşirse en <i>sert</i> eylem kazanır. Sertlikten gevşekliğe doğru:</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">tüm süreci öldür</span><span class="nm">RET_KILL_PROCESS</span></div>
+  <div class="bitcell sec"><span class="r">thread\'i öldür</span><span class="nm">RET_KILL_THREAD</span></div>
+  <div class="bitcell"><span class="r">SIGSYS sinyali gönder</span><span class="nm">RET_TRAP</span></div>
+  <div class="bitcell"><span class="r">sahte errno döndür</span><span class="nm">RET_ERRNO</span></div>
+  <div class="bitcell"><span class="r">kullanıcı alanına sor</span><span class="nm">RET_USER_NOTIF</span></div>
+  <div class="bitcell"><span class="r">ptrace tracer\'a devret</span><span class="nm">RET_TRACE</span></div>
+  <div class="bitcell"><span class="r">izin ver + denetim kaydı</span><span class="nm">RET_LOG</span></div>
+  <div class="bitcell k"><span class="r">izin ver</span><span class="nm">RET_ALLOW</span></div>
+  <span class="legend">Çekirdek maskelenmiş eylem değerini karşılaştırır ve en düşük (en sert) olanı uygular. <code>RET_ERRNO</code> genellikle "sessizce engelle" için (çağrı EPERM döner, süreç ölmez); <code>RET_USER_NOTIF</code> ise filtrenin kararı bir denetleyici sürece devretmesini sağlar (ör. syscall\'ı dışarıdan taklit etmek).</span>
+</div>
+<p>Gerçek kullanıcılar: <b>Docker/containerd</b> varsayılan bir seccomp profiliyle onlarca tehlikeli syscall\'ı (<code>keyctl</code>, <code>ptrace</code>, <code>mount</code>...) kapatır; <b>Chrome</b> ve <b>Firefox</b> render süreçlerini çok dar filtrelerle kuşatır; <b>systemd</b> servisleri <code>SystemCallFilter=</code> ile sertleştirir; <b>OpenSSH</b> privilege-separation çocuğunu seccomp\'a alır. Android\'de zygote, uygulama süreçlerine bir seccomp-bpf filtresi takar — SELinux domain\'iyle birlikte uygulama sandbox\'ının iki yarısını oluştururlar: [[android-sandbox]]. seccomp tam olarak user↔kernel sınırında, syscall giriş yolunda çalışır: [[linux-syscalls]].</p>
+
+<h3>9. Üç katman bir arada: gerçek sistemlerde</h3>
+<p>Capabilities "hangi root yetkisi", LSM "politika ne diyor", seccomp "hangi syscall" sorularını yanıtlar — ama üçü de aynı ilkeye hizmet eder: bir süreç yalnızca işini yapmak için gerekeni yapabilmeli, fazlasını değil. Gerçek sistemlerde bu üç katman <i>birlikte</i> kurulur ve her biri farklı bir kaçış yolunu kapatır:</p>
+<ul>
+<li><b>systemd servis sertleştirme:</b> <code>CapabilityBoundingSet=</code> ile capability\'leri kırpar, <code>SystemCallFilter=</code> ile seccomp filtresi koyar, çoğu zaman bir namespace/mount yalıtımı ekler. <code>systemd-analyze security</code> bir servisin bu katmanlarını puanlar.</li>
+<li><b>Konteynerler:</b> ayrıcalıksız user namespace (parçalanmış/namespaced capability) + seccomp profili + çoğu dağıtımda bir LSM profili (Docker için varsayılan AppArmor profili, ya da SELinux).</li>
+<li><b>Android:</b> her uygulama ayrı UID (DAC yalıtımı) + SELinux domain (MAC) + zygote\'un seccomp filtresi. Üçü birlikte uygulama sandbox\'ını kurar: [[android-selinux]].</li>
+<li><b>macOS\'ta koşutluk:</b> Apple\'ın Sandbox\'ı (Seatbelt) benzer bir "izin verilenler dışında reddet" felsefesini farklı bir mimariyle uygular: [[macos-sandbox]].</li>
+</ul>
+<p>Hiçbir katman tek başına mutlak değildir — bir LSM politika boşluğu, geniş bir capability, ya da filtreden kaçan bir syscall savunmayı deler. Güç, katmanların çarpımında ve her birinin ayrı bir hata sınıfını kapatmasındadır.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Lab\'daki dört kapı aslında bir syscall\'ın çekirdeğe girerken geçtiği gerçek fonksiyon zinciridir. Bir <code>bind()</code> çağrısının izlediği yol (sadeleştirilmiş, x86-64):</p>' +
+      '<ol class="chain">' +
+      '<li class="boundary"><div>syscall sınırı · kullanıcı → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__secure_computing" target="_blank" rel="noopener">__secure_computing()</a><span class="where">kernel/seccomp.c</span><p>Süreçte seccomp etkinse, syscall gövdesine girmeden önce burada durulur. Filtre kapısı (kapı 4) en başta çalışır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/seccomp_run_filters" target="_blank" rel="noopener">seccomp_run_filters()</a><span class="where">kernel/seccomp.c</span><p>Yüklü cBPF filtre(ler)ini <code>seccomp_data</code> (nr, arch, args[6]) üzerinde çalıştırır ve en sert <code>SECCOMP_RET_*</code> eylemini seçer. <code>bind</code> izinli değilse çağrı burada kesilir (KILL/ERRNO/TRAP); izinliyse yola devam.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/__sys_bind" target="_blank" rel="noopener">__sys_bind()</a><span class="where">net/socket.c</span><p>bind syscall\'ının gövdesi: adresi kullanıcıdan kopyalar ve soket işlemini yapmadan <i>önce</i> LSM kancasını çağırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/security_socket_bind" target="_blank" rel="noopener">security_socket_bind()</a><span class="where">security/security.c</span><p>LSM dağıtımı (kapı 3): bu kancaya kayıtlı tüm modüllerin <code>socket_bind</code> fonksiyonlarını hook listesinde sırayla çağırır. Biri ret derse bind reddedilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/selinux_socket_bind" target="_blank" rel="noopener">selinux_socket_bind()</a><span class="where">security/selinux/hooks.c</span><p>SELinux kancası: sürecin domain\'i ile soketin tipi arasındaki politikayı <code>avc_has_perm()</code> ile sorar; &lt;1024 port için ayrıca <code>name_bind</code> iznini kontrol eder. (AppArmor etkinse yerine <code>apparmor_socket_bind()</code> çalışır.)</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/ns_capable" target="_blank" rel="noopener">ns_capable() → cap_capable()</a><span class="where">kernel/capability.c · security/commoncap.c</span><p>Soket katmanı (<code>inet_bind</code>) ayrıcalıklı port için capability ister (kapı 2): <code>ns_capable(net-&gt;user_ns, CAP_NET_BIND_SERVICE)</code>. Bu da effective kümeyi sınayan <code>cap_capable()</code>\'a iner. Tüm kapılar geçerse bind tamamlanır.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene',
+    items: [
+      { h3: '1. Hangi LSM\'ler etkin?', p: 'Çekirdekte o an yüklü güvenlik modüllerini listeler. İlk sırada hemen her zaman <code>capability</code> vardır (capability mantığını o sağlar); ardından dağıtımın büyük modülü (apparmor veya selinux) ve minör modüller (yama, landlock, lockdown) gelir.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'cat /sys/kernel/security/lsm', pre: '<span class="c">$</span> cat /sys/kernel/security/lsm\n<span class="y">capability,landlock,yama,apparmor,tomoyo,bpf</span>\n<span class="c"># Kali/Debian: apparmor etkin (selinux değil). Fedora/RHEL\'de: capability,...,selinux</span>' }] },
+      { h3: '2. Kabuğunun capability\'leri', p: 'Beş kümenin (Inh/Prm/Eff/Bnd/Amb) o anki hex maskesini oku, sonra <code>capsh</code> ile insan-okunur çöz. Sıradan kullanıcıda Eff boştur (0); bounding set ise çekirdeğin bildiği tüm bitleri içerir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'grep Cap /proc/self/status; capsh --decode=$(grep CapBnd /proc/self/status | cut -f2)', pre: '<span class="c">$</span> grep Cap /proc/self/status\nCapInh: <span class="y">0000000000000000</span>\nCapPrm: <span class="y">0000000000000000</span>\nCapEff: <span class="y">0000000000000000</span>   <span class="c"># sıradan kullanıcı → etkin yetki yok</span>\nCapBnd: <span class="y">000001ffffffffff</span>   <span class="c"># tavan: bilinen tüm bitler (sayı sürüme göre değişir)</span>\nCapAmb: <span class="y">0000000000000000</span>\n<span class="c">$</span> capsh --decode=000001ffffffffff\n0x000001ffffffffff=cap_chown,cap_dac_override,...,cap_checkpoint_restore' }] },
+      { h3: '3. Dosya capability\'si taşıyan ikili dosyalar', p: 'setuid-root yerine dar capability ile çalışan programları bulur. Dağıtıma göre <code>ping</code> burada görünebilir (file cap) ya da hiç çıkmayabilir (setuid-root ya da izin gerektiren tarama). <code>ep</code> = effective+permitted.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'getcap -r /usr/bin /usr/sbin 2>/dev/null | head', pre: '<span class="c">$</span> getcap -r /usr/bin /usr/sbin 2>/dev/null | head\n/usr/bin/ping <span class="g">cap_net_raw=ep</span>\n/usr/bin/newuidmap <span class="g">cap_setuid=ep</span>\n/usr/bin/newgidmap <span class="g">cap_setgid=ep</span>\n<span class="c"># boş çıkabilir: bazı dağıtımlar ping\'i hâlâ setuid-root yapar</span>' }] },
+      { h3: '4. seccomp durumu', p: 'Bir sürecin seccomp kipini gösterir. 0 = filtre yok, 1 = STRICT, 2 = FILTER. Sıradan kabuğun 0\'dır; aynı komutu bir Docker konteynerinde veya kuşatılmış bir systemd servisinde çalıştırırsan 2 görürsün.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'grep Seccomp /proc/self/status', pre: '<span class="c">$</span> grep Seccomp /proc/self/status\nSeccomp:\t0                 <span class="c"># 0=yok 1=strict 2=filter</span>\nSeccomp_filters:\t0\n<span class="c"># karşılaştır (konteyner içinde):</span>\n<span class="c">$</span> docker run --rm alpine grep Seccomp /proc/self/status\nSeccomp:\t<span class="hi">2</span>                 <span class="c"># Docker varsayılan profili aktif</span>' }] },
+      { h3: '5. Büyük LSM\'in durumu (dağıtıma bağlı)', p: 'SELinux ve AppArmor\'ın durum araçları farklıdır; makinende hangisi varsa o çalışır, diğeri "komut yok" der. Bu yüzden ikisini de deniyoruz.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sestatus 2>/dev/null; aa-status 2>/dev/null | head -n 4', pre: '<span class="c"># Fedora/RHEL (SELinux):</span>\n<span class="c">$</span> sestatus\nSELinux status:                 <span class="g">enabled</span>\nCurrent mode:                   <span class="g">enforcing</span>\nLoaded policy name:             targeted\n\n<span class="c"># Ubuntu/Debian (AppArmor):</span>\n<span class="c">$</span> aa-status | head -n 4\napparmor module is loaded.\n42 profiles are loaded.\n37 profiles are in <span class="g">enforce</span> mode.' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Capabilities\'in temel fikri nedir?', opts: ['Parolaları şifrelemek', 'Tek "root" gücünü ince taneli yetkilere bölmek (en az ayrıcalık)', 'Diski bölümlemek'], answer: 'Tek "root" gücünü ince taneli yetkilere bölmek (en az ayrıcalık)',
+        ok: 'Doğru. Bir süreç yalnızca ihtiyacı olan capability\'yi taşır; gerisini bounding set\'ten düşürür.', no: 'İpucu: "parçalanmış root".' },
+      { q: 'LSM (MAC) ile DAC arasındaki temel fark nedir?', opts: ['LSM daha hızlıdır', 'MAC yöneticinin koyduğu, kullanıcının gevşetemeyeceği zorunlu politikadır; LSM yalnızca kısıtlar, DAC\'ı geri açamaz', 'Fark yoktur'], answer: 'MAC yöneticinin koyduğu, kullanıcının gevşetemeyeceği zorunlu politikadır; LSM yalnızca kısıtlar, DAC\'ı geri açamaz',
+        ok: 'Doğru. LSM kancası DAC\'tan sonra çağrılır ve yalnızca "ret" diyebilir; dosya sahibi bile politikayı gevşetemez.', no: 'İpucu: zorunlu (mandatory) vs isteğe bağlı (discretionary).' },
+      { q: 'Bir seccomp cBPF filtresi neden bir dosya yolunu ("şu dosyayı açma") süzmek için güvenilmez?', opts: ['Filtreler çok yavaştır', 'Filtre yalnızca skaler syscall argümanlarını görür; işaretçinin gösterdiği belleği inceleyemez (TOCTOU)', 'cBPF dizgeleri desteklemez diye'], answer: 'Filtre yalnızca skaler syscall argümanlarını görür; işaretçinin gösterdiği belleği inceleyemez (TOCTOU)',
+        ok: 'Doğru. Başka bir thread kontrol ile syscall arasında belleği değiştirebilir; bu yüzden seccomp syscall\'ın kendisi düzeyinde çalışır, argümanın işaret ettiği içerik düzeyinde değil.', no: 'İpucu: filtre çalışırken argümanın gösterdiği bellek değişebilir.' },
+      { q: 'Bir süreç ayrıcalıksız bir user namespace içinde CAP_SYS_ADMIN taşıyorsa host\'ta ne yapabilir?', opts: ['Her şeyi; gerçek root olur', 'Yalnızca o namespace\'in sahip olduğu nesnelere etki eder; host kaynaklarına dokunamaz', 'Hiçbir şey; capability namespace\'te tamamen yok sayılır'], answer: 'Yalnızca o namespace\'in sahip olduğu nesnelere etki eder; host kaynaklarına dokunamaz',
+        ok: 'Doğru. cap_capable() namespace ilişkisini kontrol eder; namespace içindeki capability dışarı sızmaz. Rootless konteynerlerin temeli budur.', no: 'İpucu: namespace içindeki "sahte root" yalnızca o namespace\'in nesnelerine geçer.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Android izleği', title: 'İzin ve uygulama sandbox modeli', desc: 'Android\'in UID izolasyonu, izinler ve SELinux domain geçişi — bu üç katman gerçek dünyada nasıl birleşiyor?' },
+  sources: [
+    { href: 'https://man7.org/linux/man-pages/man7/capabilities.7.html', text: 'man7 — capabilities(7)', note: 'yetki bitleri + beş küme (birincil)' },
+    { href: 'https://man7.org/linux/man-pages/man2/seccomp.2.html', text: 'man7 — seccomp(2)', note: 'kipler + dönüş eylemleri' },
+    { href: 'https://docs.kernel.org/admin-guide/LSM/index.html', text: 'docs.kernel.org — LSM framework', note: 'kancalar + MAC' },
+    { href: 'https://docs.kernel.org/userspace-api/seccomp_filter.html', text: 'docs.kernel.org — seccomp_filter', note: 'cBPF filtre biçimi + RET_*' },
+    { href: 'https://docs.kernel.org/userspace-api/landlock.html', text: 'docs.kernel.org — Landlock', note: 'ayrıcalıksız sandbox' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/security/security.c', text: 'security/security.c', note: 'LSM dağıtımı (call_int_hook)' },
+    { href: 'https://man7.org/linux/man-pages/man7/user_namespaces.7.html', text: 'man7 — user_namespaces(7)', note: 'namespace\'te capability' }
+  ],
+  pageTitle: 'LSM, capabilities ve seccomp-bpf'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

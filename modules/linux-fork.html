@@ -8,7 +8,18 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: CLONE_ bayrak haritası */
+.flagmap { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; }
+.flagcell { border: 1.5px solid var(--line); border-radius: 8px; padding: 7px 10px; min-width: 0; background: var(--surface); display: grid; gap: 2px; flex: 1 1 150px; }
+.flagcell .fn { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.flagcell .fd { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.flagcell.share { border-color: var(--track); background: var(--track-soft); } .flagcell.share .fn { color: var(--track); }
+.flagcell.ns { border-color: var(--ok); background: var(--ok-soft); } .flagcell.ns .fn { color: var(--ok); }
+.flagmap .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var ADDR_CODE = '0x5555…5000', VA_STACK = '0x7fff…e000';
@@ -21,7 +32,7 @@ var MODULE = {
   eyebrow: 'Modül 1 · Linux · Süreç yönetimi',
   titleHTML: '<code>fork()</code> bir süreci nasıl ikiye böler?',
   lede: 'Unix\'te neredeyse her program başka bir sürecin kopyası olarak doğar. Bu modülde bir fork() çağrısını satır satır izleyecek, çekirdeğin içinde ne olduğunu görecek ve kendi makinende doğrulayacaksın.',
-  meta: ['~15 dk', 'ön koşul: temel C', 'çekirdek: Linux 6.x'],
+  meta: ['~25 dk', 'ön koşul: temel C', 'çekirdek: Linux 6.x', 'derinlik: spec + kaynak + deney'],
   intuition: {
     paras: [
       'Bir süreç (process), çalışmakta olan bir programdır: kendi belleği, açık dosyaları, kimliği (PID) ve CPU durumu vardır. Unix\'te yeni süreç yaratmanın yolu tuhaftır: sıfırdan kurmak yerine var olanı kopyalarsın. <code>ls</code> yazdığında kabuk önce kendini <code>fork()</code> ile kopyalar, sonra kopya <code>exec()</code> ile kendini <code>ls</code>\'ye dönüştürür.'
@@ -114,88 +125,138 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: fork() ne yapar, ne yapmaz?",
-    html: `<p class="lead">fork() çağrısı yüzeyde basit görünür — "süreci kopyala" — ama ayrıntılar bir güvenlik araştırmacısı veya sistem programcısı için kritiktir. Neyin gerçekten kopyalandığı, neyin paylaşıldığı ve neyin sıfırlandığı, bir sürü ince hatanın ve tasarım kararının kaynağıdır. Bu bölüm man sayfalarına dayanır.</p>
+    heading: "Derinlemesine: fork(), clone() ve bir sürecin anatomisi",
+    html: `<p class="lead">fork() yüzeyde basit görünür — "süreci kopyala" — ama altında tek bir çekirdek mekanizması var: <code>clone</code>. Neyin kopyalandığı, neyin paylaşıldığı ve neyin sıfırlandığı yalnızca bir avuç <strong>CLONE_*</strong> bayrağıyla belirlenir; thread ile process arasındaki fark da tam olarak bu bayraklardır. Bu bölüm man sayfaları, POSIX ve çekirdek kaynağı seviyesinde o katmanı açar. Belleğin nasıl paylaşılıp kopyalandığını [[linux-vm]] modülüyle, namespace'leri [[linux-namespaces]] ile birlikte okumak faydalı olur.</p>
 
-<h3>1. Tam olarak ne kopyalanır, ne kopyalanmaz?</h3>
-<p>Child process, parent'ın neredeyse birebir bir kopyasıdır; POSIX buna "duplicate" der. Ama bazı şeyler kasıtlı olarak kopyalanmaz veya sıfırlanır. Bunu bilmek, "neden child'da bu değer farklı?" sorusunu önceden yanıtlar.</p>
-<h4>Child'a geçenler (kopyalanır)</h4>
+<h3>1. Tek syscall, üç arayüz: fork() vs clone() vs clone3()</h3>
+<p>Kullanıcı alanında üç farklı çağrı görünür ama hepsi çekirdekte aynı yola, <code>kernel_clone()</code>'a iner. Aradaki fark, çocuğun ebeveynden neyi <em>kopyalayıp</em> neyi <em>paylaşacağını</em> söyleyen bayrak kümesidir:</p>
 <div class="deflist">
-<div><dt>address space</dt><dd>Text, data, heap ve stack — hepsi copy-on-write ile. Mantıksal olarak kopya, fiziksel olarak paylaşımlı.</dd></div>
-<div><dt>file descriptors</dt><dd>fd table kopyalanır. <strong>Ama</strong> altındaki open file description paylaşılır — yani file offset ortaktır (aşağıda).</dd></div>
-<div><dt>signal handlers</dt><dd>Kurulu handler ayarları (dispositions) ve signal mask (blocked mask) devralınır.</dd></div>
-<div><dt>environment & kimlik</dt><dd>Environment variables, working directory, root directory, umask, nice değeri, resource limits (rlimit).</dd></div>
+<div><dt>fork()</dt><dd>Hiçbir paylaşım yok: yeni bir adres uzayı (CoW ile), yeni fd tablosu, yeni her şey. Çocuk bittiğinde ebeveyne <code>SIGCHLD</code> gönderilir. Bayrak kümesi efektif olarak boştur.</dd></div>
+<div><dt>clone()</dt><dd>İnce ayarlı araç: bir bayrak maskesiyle "belleği paylaş ama fd tablosunu kopyala" gibi her kombinasyonu kurabilirsin. Thread kütüphaneleri, konteyner çalışma zamanları ve <code>unshare</code> bunu kullanır.</dd></div>
+<div><dt>clone3()</dt><dd>Modern, genişletilebilir biçim: tek tek argümanlar yerine bir <code>struct clone_args</code> yapısı alır (<code>flags</code>, <code>pidfd</code>, <code>exit_signal</code>, <code>stack</code>, <code>stack_size</code>, <code>tls</code>, <code>set_tid</code>, <code>cgroup</code>…). Böylece eski clone()'da bayraklara sıkışan 32-bitlik sınır aşılır ve yeni alanlar (ör. <code>cgroup</code>, <code>set_tid</code>) eklenebilir. Güncel glibc'de <code>fork()</code> ve <code>pthread_create()</code> arka planda clone3'ü çağırır.</dd></div>
 </div>
-<h4>Child'da farklı veya sıfırlanan</h4>
-<div class="deflist">
-<div><dt>PID / PPID</dt><dd>Child yeni bir PID alır; PPID'si parent'ın PID'sidir. <code>getpid()</code> ve <code>getppid()</code> farklı döner.</dd></div>
-<div><dt>pending signals</dt><dd>Parent'ta pending olan signal set child'da <strong>boşaltılır</strong> — child temiz bir signal state ile başlar.</dd></div>
-<div><dt>timers</dt><dd><code>alarm()</code>, <code>setitimer()</code> ile kurulan timer'lar miras alınmaz; CPU time counter'ları sıfırlanır.</dd></div>
-<div><dt>record locks</dt><dd>Record locks (<code>fcntl</code>) child'a geçmez.</dd></div>
-<div><dt>threads</dt><dd>Multi-threaded bir süreçte <strong>yalnızca fork()'u çağıran thread</strong> child'da var olur. Diğer thread'ler child'da yoktur — bu, bir lock tutan thread varken fork etmenin neden tehlikeli olduğunu açıklar.</dd></div>
-</div>
-<div class="manpage"><div class="ref">2 fork · NOTES</div><p class="orig">The child process is created with a single thread — the one that called fork().</p><p>Child, yalnızca fork()'u çağıran tek bir thread ile yaratılır. Bu yüzden multi-threaded programlarda fork sonrası genellikle hemen <code>exec()</code> çağrılır: başka bir thread bir mutex tutarken fork edilirse, o lock child'da sonsuza dek kilitli kalabilir, çünkü onu açacak thread child'da hiç yoktur.</p></div>
+<div class="manpage src-posix"><div class="ref">man 2 clone · DESCRIPTION</div><p>clone(), yeni bir "execution context" oluşturan daha genel bir çağrıdır; fork() ve pthread'ler onun özel halleridir. Davranışı tamamen bir <code>flags</code> maskesiyle belirlenir: her CLONE_ biti bir kaynağın (bellek, fd tablosu, dosya sistemi bilgisi, sinyal işleyicileri…) kopyalanacağını mı yoksa ebeveynle paylaşılacağını mı söyler.</p></div>
 
-<h3>2. Dönüş değeri ve hatalar</h3>
-<p>fork()'un en tuhaf yanı, bir çağrının iki değer döndürmesidir. man sayfası bunu net anlatır:</p>
-<div class="manpage"><div class="ref">2 fork · RETURN VALUE</div><p class="orig">On success, the PID of the child process is returned in the parent, and 0 is returned in the child. On failure, -1 is returned in the parent, no child process is created, and errno is set to indicate the error.</p><p>Başarıda: parent'a child'ın PID'si, child'a 0 döner. Başarısızlıkta: parent'a -1 döner, <strong>hiç child yaratılmaz</strong> ve <code>errno</code> ayarlanır. Child 0 aldığı için kendi PID'sini bilmez; onu <code>getpid()</code> ile öğrenir.</p></div>
-<p>İki error code'u bilmek gerekir:</p>
+<h3>2. CLONE_* bayrakları: paylaşım anahtarları</h3>
+<p>Bir bitin açık olması ilgili kaynağın <strong>paylaşıldığı</strong> (kopyalanmadığı) anlamına gelir. Thread yapan bayraklar (mavi) belleği ve tabloları paylaştırır; namespace bayrakları (yeşil) çocuğu yeni bir izole görünüme sokar:</p>
+<div class="flagmap">
+  <div class="flagcell share"><span class="fn">CLONE_VM</span><span class="fd">aynı adres uzayı (<code>mm_struct</code>) paylaşılır — thread'in temeli</span></div>
+  <div class="flagcell share"><span class="fn">CLONE_FILES</span><span class="fd">aynı fd tablosu (<code>files_struct</code>)</span></div>
+  <div class="flagcell share"><span class="fn">CLONE_FS</span><span class="fd">aynı cwd, root, umask (<code>fs_struct</code>)</span></div>
+  <div class="flagcell share"><span class="fn">CLONE_SIGHAND</span><span class="fd">aynı sinyal işleyici tablosu; CLONE_VM ister</span></div>
+  <div class="flagcell share"><span class="fn">CLONE_THREAD</span><span class="fd">aynı thread group → aynı TGID; CLONE_SIGHAND ister</span></div>
+  <div class="flagcell"><span class="fn">CLONE_VFORK</span><span class="fd">ebeveyn, çocuk exec/_exit edene dek askıya alınır</span></div>
+  <div class="flagcell"><span class="fn">CLONE_PARENT</span><span class="fd">çocuğun ebeveyni, çağıranın ebeveyni olur</span></div>
+  <div class="flagcell"><span class="fn">CLONE_PIDFD</span><span class="fd">çocuk için bir pidfd döner (yarış-güvenli bekleme/öldürme)</span></div>
+  <div class="flagcell ns"><span class="fn">CLONE_NEWNS</span><span class="fd">yeni mount namespace (CLONE_FS ile birleşemez)</span></div>
+  <div class="flagcell ns"><span class="fn">CLONE_NEWPID</span><span class="fd">yeni PID namespace</span></div>
+  <div class="flagcell ns"><span class="fn">CLONE_NEWNET</span><span class="fd">yeni network namespace</span></div>
+  <div class="flagcell ns"><span class="fn">CLONE_NEWUSER</span><span class="fd">yeni user namespace (3.8+ ayrıcalık gerektirmez)</span></div>
+  <span class="legend">mavi = thread için paylaşılanlar · yeşil = namespace yalıtımı · nötr = davranış bayrakları</span>
+</div>
+<p>Bayraklar arasında bağımlılık zinciri vardır: <code>CLONE_THREAD</code> → <code>CLONE_SIGHAND</code> → <code>CLONE_VM</code>. Yani "aynı thread group'ta ol" demek, zorunlu olarak "belleği ve sinyal tablosunu paylaş" demektir. Namespace bayraklarının çoğu <code>CAP_SYS_ADMIN</code> ister; istisna, 3.8'den beri ayrıcalıksız açılabilen <code>CLONE_NEWUSER</code>'dır — bu yüzden ayrıcalıksız (rootless) konteynerlerin giriş kapısıdır.</p>
+<div class="manpage src-code"><div class="ref">include/uapi/linux/sched.h — CLONE_*</div><p>Bu bayraklar çekirdekte <code>CLONE_VM</code>, <code>CLONE_FILES</code>, <code>CLONE_FS</code>, <code>CLONE_SIGHAND</code>, <code>CLONE_THREAD</code> gibi makrolar olarak tanımlıdır. <code>copy_process()</code> içindeki <code>copy_*</code> yardımcıları her birini okuyup "kopyala mı, paylaş mı?" kararını verir; aynı bitler kullanıcıya <code>man 2 clone</code>'da görünür.</p></div>
+
+<h3>3. copy_process(): ne kopyalanır, ne paylaşılır, ne sıfırlanır</h3>
+<p>Çekirdekte asıl işi <code>copy_process()</code> yapar: önce ebeveynin <code>task_struct</code>'ını çoğaltır (<code>dup_task_struct</code>), sonra her kaynak için ilgili bayrağa bakıp ya yeni bir kopya kurar ya da sayaç artırıp paylaştırır. Bayrak kapalıysa kopyalanan başlıca kaynaklar:</p>
+<div class="deflist">
+<div><dt>bellek — copy_mm()</dt><dd>CLONE_VM yoksa yeni bir <code>mm_struct</code> ve copy-on-write ile çoğaltılmış sayfa tabloları. Varsa ebeveynin mm'i paylaşılır (thread).</dd></div>
+<div><dt>fd tablosu — copy_files()</dt><dd>CLONE_FILES yoksa <code>dup_fd()</code> ile fd tablosu çoğaltılır. <strong>Ama</strong> altındaki open file description paylaşılır (bölüm 7).</dd></div>
+<div><dt>dosya sistemi — copy_fs()</dt><dd>cwd, root, umask bilgisi (<code>fs_struct</code>).</dd></div>
+<div><dt>sinyaller — copy_sighand() / copy_signal()</dt><dd>İşleyici tablosu ve süreç geneli sinyal durumu. İşleyici <em>ayarları</em> devralınır ama pending (bekleyen) sinyaller çocukta boşaltılır.</dd></div>
+<div><dt>namespace'ler — copy_namespaces()</dt><dd>CLONE_NEW* bayraklarına göre yeni namespace'ler; yoksa paylaşılır.</dd></div>
+<div><dt>yeni kimlik — alloc_pid()</dt><dd>Yeni bir PID ayrılır; <code>real_parent</code>/<code>parent</code> bağları kurulur.</dd></div>
+</div>
+<p>Buna karşılık çocukta kasıtlı olarak <strong>sıfırlanan</strong> şeyler vardır: bekleyen sinyaller boşaltılır, <code>alarm()</code>/<code>setitimer()</code> timer'ları ve CPU zaman sayaçları sıfırlanır, <code>fcntl</code> record lock'ları devralınmaz. En kritiği: çok thread'li bir süreçte yalnızca fork()'u çağıran thread çocukta var olur.</p>
+<div class="manpage src-posix"><div class="ref">man 2 fork · NOTES</div><p class="orig">The child process is created with a single thread — the one that called fork().</p><p>Child, yalnızca fork()'u çağıran tek bir thread ile yaratılır. Bu yüzden çok thread'li programlarda fork sonrası genellikle hemen <code>exec()</code> çağrılır: başka bir thread bir mutex tutarken fork edilirse, o kilit çocukta sonsuza dek kilitli kalabilir — çünkü onu açacak thread çocukta hiç yoktur (klasik "fork-in-threaded-program" tuzağı).</p></div>
+
+<h3>4. task_struct: bir sürecin çekirdekteki kimliği</h3>
+<p>Çekirdek her çalışma bağlamını tek bir dev yapıda, <code>task_struct</code>'ta tutar. fork'un ne kopyalayıp ne paylaştığını anlamak, aslında bu yapının hangi alanlarının yeni, hangilerinin ortak işaretçi olduğunu bilmektir. Anahtar alanlar:</p>
+<div class="deflist">
+<div><dt>pid · tgid</dt><dd><code>pid</code> bu görevin (task) çekirdek içi kimliği; <code>tgid</code> (thread group id) ait olduğu süreç. Tek thread'li süreçte ikisi eşittir.</dd></div>
+<div><dt>real_parent · parent</dt><dd><code>real_parent</code> seni gerçekten fork eden süreç; <code>parent</code> ise <code>SIGCHLD</code>'ı alıp seni toplayacak olan (debugger <code>ptrace</code> ile araya girerse ikisi ayrışır).</dd></div>
+<div><dt>group_leader</dt><dd>Thread group'un lideri — <code>tgid</code>, liderin <code>pid</code>'sidir. <code>getpid()</code> işte bu değeri döndürür.</dd></div>
+<div><dt>mm · active_mm</dt><dd>Adres uzayına (<code>mm_struct</code>) işaretçi. Thread'ler aynı <code>mm</code>'i paylaşır; bu yüzden aynı belleği görürler. Çekirdek thread'lerinde <code>mm</code> NULL'dır.</dd></div>
+<div><dt>files · fs</dt><dd>fd tablosu (<code>files_struct</code>) ve dosya sistemi bağlamı (<code>fs_struct</code>). CLONE_FILES / CLONE_FS bunları paylaştırır.</dd></div>
+<div><dt>signal · sighand · cred</dt><dd>Süreç geneli sinyal durumu, sinyal işleyici tablosu ve kimlik bilgileri (uid/gid, capabilities).</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">include/linux/sched.h — struct task_struct</div><p>Her çalışabilir birim bir <code>task_struct</code>'tır. <code>pid</code>/<code>tgid</code>, <code>real_parent</code>/<code>parent</code>, <code>mm</code>, <code>files</code>, <code>fs</code>, <code>signal</code>/<code>sighand</code> alanları burada tanımlıdır. fork, bu yapıyı <code>dup_task_struct()</code> ile çoğaltıp alanları tek tek ya kopyalar ya da paylaştırır.</p></div>
+
+<h3>5. PID vs TGID: thread neden "kaynak paylaşan süreç"tir</h3>
+<p>Linux'ta thread diye ayrı bir çekirdek nesnesi <em>yoktur</em>. Her thread tam teşekküllü bir <code>task_struct</code>'tır; onu "aynı sürecin thread'i" yapan tek şey, <code>CLONE_VM | CLONE_FILES | CLONE_FS | CLONE_SIGHAND | CLONE_THREAD</code> bayraklarıyla yaratılmış olup ebeveynle aynı <code>tgid</code>'yi, <code>mm</code>'i ve tabloları paylaşmasıdır. Bu yüzden:</p>
 <ul>
-<li><code>EAGAIN</code>: Process sayısı sınırına (<code>RLIMIT_NPROC</code>) veya sistem genelinde PID/bellek sınırına ulaşıldı. Bir "fork bombası" sistemi tam da bu limite dayayarak çökertir; bu yüzden <code>RLIMIT_NPROC</code> ve cgroup <code>pids.max</code> bir savunma hattıdır.</li>
-<li><code>ENOMEM</code>: Çekirdek yeni <code>task_struct</code> veya page table'lar için bellek ayıramadı.</li>
+<li><code>getpid()</code> aslında <strong>TGID</strong>'yi döndürür — aynı sürecin tüm thread'leri için aynıdır.</li>
+<li><code>gettid()</code> ise görevin kendi <strong>PID</strong>'sini (çekirdek içi task id) döndürür — her thread için farklıdır. <code>/proc/&lt;tgid&gt;/task/&lt;tid&gt;</code> altında görünür.</li>
+<li>Bir sinyal TGID'ye (<code>kill</code>) gönderilirse süreçteki uygun bir thread'e teslim edilir; belirli bir thread'e göndermek için <code>tgkill</code> gerekir (bkz. [[linux-signals]]).</li>
 </ul>
+<p>glibc'nin <code>pthread_create()</code>'i tam olarak bu bayrak kümesiyle clone çağırır: <code>CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SYSVSEM | CLONE_SETTLS | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID</code>. Buradaki <code>CLONE_SETTLS</code> her thread'e ayrı bir thread-local storage bloğu verir; <code>CLONE_CHILD_CLEARTID</code> ise thread çıkınca bir futex adresini sıfırlayıp <code>pthread_join()</code>'u uyandırır. Thread'lerin zamanlayıcıyla ilişkisi için: [[linux-threads]].</p>
 
-<h3>3. Paylaşılan offset: fork'un en çok şaşırtan yanı</h3>
-<p>fd table kopyalanır ama altındaki <strong>open file description paylaşılır</strong>. Yani parent ve child aynı file offset'i paylaşır: biri yazarsa offset ikisi için birden ilerler. Bu bir kaza değil, tasarımdır — shell'in output redirection'ı (<code>&gt;&gt;</code> append kipi) ve bir dosyaya birlikte yazan süreçler bu sayede düzgün çalışır.</p>
-<div class="manpage"><div class="ref">2 open · open file description</div><p>Her <code>open()</code> çağrısı çekirdekte bir open file description yaratır; file offset ve status flag'leri burada tutulur. fork() ile fd table çoğaltılır ama her iki taraftaki fd'ler <strong>aynı</strong> open file description'ı gösterir. <code>dup()</code> ve <code>dup2()</code> da aynı description'ı paylaştırır — stdout'u bir dosyaya yönlendirmek tam olarak budur.</p></div>
+<h3>6. Copy-on-write: fork'un sayfa tablosu hilesi</h3>
+<p>Modern fork() belleği kopyalamaz; yalnızca sayfa tablolarını çoğaltır ve yazılabilir sayfaları <strong>iki tarafta da salt okunur</strong> işaretler. Böylece 4 GB belleği olan bir süreç bile milisaniyenin altında çatallanır. Maliyet ilk yazmaya ertelenir: çocuk (veya ebeveyn) salt-okunur bir sayfaya yazmaya kalkınca donanım bir page fault üretir, çekirdek <code>do_wp_page()</code> ile o tek sayfayı yeni bir çerçeveye kopyalar ve yazana özel yapar. Bu mekanizmanın sayfa-tablosu tarafı için [[linux-vm]] modülündeki PTE R/W biti ve #PF hata kodu anlatımına bak.</p>
+<p>Sonuç: <strong>fork ucuz, ama fork sonrası yoğun yazan bir çocuk pahalıdır</strong> — her dokunduğu sayfa ayrı ayrı kopyalanır. Yalnızca başka bir program çalıştıracaksan fork'un hemen ardından <code>exec()</code> gelir ([[linux-exec]]); exec zaten tüm adres uzayını atacağı için bu CoW kopyaları bile gereksizdir. İşte <code>vfork()</code>'un ve <code>posix_spawn()</code>'un var oluş sebebi budur.</p>
+<div class="manpage src-code"><div class="ref">mm/memory.c — copy_page_range()</div><p>fork sırasında <code>dup_mm()</code> → <code>dup_mmap()</code> her VMA için <code>copy_page_range()</code>'i çağırır. Bu fonksiyon, yazılabilir özel (private) sayfaların PTE'lerini iki tarafta da write-protect eder (<code>ptep_set_wrprotect</code>) ve çerçevenin referans sayacını artırır. İlk yazma <code>do_wp_page()</code>'i tetikler: paylaşımdaki sayfa kopyalanır, yazan tarafın PTE'si yeni çerçeveye yönlendirilir.</p></div>
 
-<h3>4. Copy-on-write: ucuz çatallanma, gizli maliyet</h3>
-<p>Modern Linux'ta fork() belleği kopyalamaz; yalnızca page table'ı kopyalar ve yazılabilir sayfaları iki tarafta read-only işaretler. Böylece 4 GB belleği olan bir süreç bile milisaniyenin altında çatallanır. Maliyet yazmaya kadar ertelenir: ilk yazmada CPU bir page fault üretir, çekirdek o sayfayı kopyalar (<code>do_wp_page</code>). Yani <strong>fork ucuz, ama fork sonrası yoğun yazan bir child pahalıdır</strong> — her dokunduğu sayfa kopyalanır.</p>
-<p>Bu yüzden yalnızca başka bir program çalıştırmak için fork edeceksen, <code>posix_spawn()</code> veya fork hemen ardından <code>exec()</code> tercih edilir: exec zaten tüm address space'i atacağı için CoW kopyalamaları bile gereksizdir. Büyük süreçlerde <code>vfork()</code> bu yüzden vardı (child, exec'e kadar parent'ın address space'ini ödünç alır).</p>
+<h3>7. fd tablosu, open file description ve O_CLOEXEC</h3>
+<p>fork'un en çok şaşırtan yanı: fd tablosu kopyalanır ama altındaki <strong>open file description paylaşılır</strong>. Yani ebeveyn ve çocuk aynı file offset'i paylaşır — biri yazarsa offset ikisi için birden ilerler. Bu bir kaza değil tasarımdır: shell'in <code>&gt;&gt;</code> ekleme kipi ve bir dosyaya birlikte yazan süreçler bu sayede düzgün çalışır.</p>
+<div class="manpage src-posix"><div class="ref">man 2 open · open file description</div><p>Her <code>open()</code> çekirdekte bir <em>open file description</em> yaratır; file offset ve status bayrakları orada tutulur. fork() ile fd tablosu çoğaltılır ama her iki taraftaki fd'ler <strong>aynı</strong> description'ı gösterir. <code>dup()</code>/<code>dup2()</code> de aynı description'ı paylaştırır — stdout'u bir dosyaya yönlendirmek tam olarak budur. Dosya katmanının bütünü için: [[linux-vfs]].</p></div>
+<p>fork tüm fd'leri olduğu gibi devrederken, <strong>exec</strong> bir ayrım yapar: <code>FD_CLOEXEC</code> (close-on-exec) bayrağı işaretli fd'ler exec sırasında kapatılır. Bir fd'yi açarken <code>O_CLOEXEC</code> vererek bu bayrağı atomik olarak kurmak önemli bir güvenlik alışkanlığıdır: aksi halde fork+exec ile başlattığın bir alt programa, farkında olmadan açık bir soket veya gizli dosya tanıtıcısı sızdırabilirsin (fd leak). "Önce <code>open()</code> sonra <code>fcntl(FD_CLOEXEC)</code>" ise çok-thread'li programda yarış penceresi bırakır; <code>O_CLOEXEC</code> bu pencereyi kapatır.</p>
 
-<h3>5. Child'ı toplamak: zombie, wait() ve yeniden evlat edinme</h3>
-<p>Child bittiğinde çekirdek belleğini bırakır ama exit status'ü tutar; bu durumu parent <code>wait()</code>/<code>waitpid()</code> ile okuyana kadar child "zombie" (Z) olarak process table'da kalır. Zombie bellek tüketmez ama bir PID işgal eder — binlerce zombie PID tükenmesine yol açabilir.</p>
-<div class="manpage"><div class="ref">2 wait · DESCRIPTION</div><p>wait() ve waitpid(), state'i değişen bir child'ı bekler ve exit status'ü geri verir; bu, zombie'yi process table'dan siler (reap). Dönen status, <code>WIFEXITED()</code>, <code>WEXITSTATUS()</code>, <code>WIFSIGNALED()</code> makroları ile çözülür: child normal mi çıktı, hangi kodla, yoksa bir signal ile mi öldürüldü.</p></div>
-<p>Parent, child'dan önce ölürse child orphan kalır ve <code>init</code> (PID 1) ya da kayıtlı bir "subreaper" tarafından evlat edinilir; onu o toplar. Child bittiğinde çekirdek parent'a <code>SIGCHLD</code> gönderir — event-driven sunucular child'ları bu signal'in handler'ında toplar, böylece ana döngü bloklanmaz.</p>`
+<h3>8. vfork(): paylaşılan VM, askıdaki ebeveyn</h3>
+<p><code>vfork()</code>, fork'un tehlikeli ama hızlı atasıdır: çocuk <strong>ebeveynin adres uzayını ödünç alır</strong> (<code>CLONE_VM | CLONE_VFORK</code>) ve ebeveyn, çocuk <code>execve()</code> veya <code>_exit()</code> çağırana kadar <strong>askıya alınır</strong>. CoW bile yapılmaz; sayfa tabloları hiç çoğaltılmaz. Amaç: hemen exec yapılacaksa, kopyalama maliyetini tamamen atlamak.</p>
+<p>Bedeli, çocuğun ebeveynle aynı belleği paylaşmasıdır: çocuk exec'ten önce yerel değişken dışında bir şeye yazar, <code>return</code> ederse veya <code>_exit</code> yerine normal <code>exit</code> çağırırsa ebeveynin durumu bozulur — davranış tanımsızdır. Bu yüzden vfork, bugün neredeyse yalnızca libc'nin <code>posix_spawn()</code> uygulamasının içinde, çok dar ve kontrollü bir pencerede kullanılır.</p>
+<div class="manpage src-posix"><div class="ref">man 2 vfork · DESCRIPTION</div><p>vfork(), fork()'tan iki noktada ayrılır: (1) çocuk ayrı bir kopya değil, ebeveynin adres uzayını paylaşır; (2) ebeveyn, çocuk <code>execve()</code> ya da <code>_exit()</code> çağırana dek bloklanır. Çocuk, bu iki çağrıdan biri dışında neredeyse hiçbir şey yapmamalıdır.</p></div>
+
+<h3>9. Zombie, wait() ve SIGCHLD ile toplama</h3>
+<p>Çocuk bittiğinde çekirdek belleğini bırakır ama <code>task_struct</code>'ını ve çıkış kodunu tutar; ebeveyn <code>wait()</code>/<code>waitpid()</code> ile okuyana kadar çocuk <strong>zombie (Z)</strong> olarak süreç tablosunda kalır. Zombie bellek tüketmez ama bir PID işgal eder — binlerce birikirse PID tükenmesine yol açar.</p>
+<div class="manpage src-posix"><div class="ref">man 2 wait · DESCRIPTION</div><p>wait()/waitpid(), durumu değişen bir çocuğu bekler ve çıkış durumunu geri verir; bu, zombie'yi tablodan siler (reap). Dönen durum <code>WIFEXITED()</code>, <code>WEXITSTATUS()</code>, <code>WIFSIGNALED()</code> makrolarıyla çözülür: çocuk normal mi çıktı, hangi kodla, yoksa bir sinyalle mi öldürüldü.</p></div>
+<p>Ebeveyn, çocuktan önce ölürse çocuk <strong>orphan</strong> kalır ve <code>init</code> (PID 1) ya da kayıtlı bir "subreaper" tarafından evlat edinilip toplanır. Çocuk bittiğinde çekirdek ebeveyne <code>SIGCHLD</code> gönderir; olay güdümlü sunucular çocukları bu sinyalin işleyicisinde toplar, böylece ana döngü bloklanmaz. <code>SIGCHLD</code>'ı <code>SIG_IGN</code>'e ayarlamak ise çekirdeğe "zombie bırakma, otomatik topla" demenin bir yoludur. Sinyal teslimatının ayrıntısı: [[linux-signals]].</p>
+
+<h3>10. Namespace'ler birer clone bayrağıdır</h3>
+<p>Konteynerlerin sihri aslında fork'un içinde saklıdır: bir süreci yeni bir izole görünümle başlatmak, yalnızca doğru <code>CLONE_NEW*</code> bayrağını eklemektir. <code>CLONE_NEWPID</code> çocuğa kendi PID 1'ini verir, <code>CLONE_NEWNET</code> ayrı bir ağ yığını, <code>CLONE_NEWNS</code> ayrı bir mount tablosu, <code>CLONE_NEWUSER</code> ise ayrı bir uid/gid eşlemesi. Var olan bir süreç için aynı izolasyon <code>unshare()</code> (kendi namespace'ini ayır) ve <code>setns()</code> (başka bir namespace'e katıl) ile kurulur.</p>
+<p>Kritik nokta: <code>CLONE_NEWUSER</code> 3.8'den beri ayrıcalıksız açılabilir; bu, root olmayan kullanıcıların konteyner kurabilmesinin — ve aynı zamanda birçok local privilege-escalation araştırmasının — başladığı yerdir. Namespace türlerinin her biri ve güvenlik sınırları için ayrı modül: [[linux-namespaces]].</p>`
   },
   underHood: {
-    html: '<p class="prose">Senin yazdığın <code>fork()</code> bir C kütüphanesi fonksiyonu; asıl iş çekirdekte, <code>kernel/fork.c</code>\'de. Fonksiyon adları Elixir\'deki kaynak tanımına gider.</p>' +
+    html: '<p class="prose">Senin yazdığın <code>fork()</code> (ya da <code>pthread_create()</code>) bir C kütüphanesi fonksiyonu; asıl iş çekirdekte, <code>kernel/fork.c</code>\'de ve hepsi <code>kernel_clone()</code>\'da birleşir. Fonksiyon adları Elixir\'deki sürümden bağımsız kaynak tanımına gider.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/fork.2.html" target="_blank" rel="noopener">fork()</a><span class="where">glibc</span><p>Kütüphane sarmalayıcısı; <code>clone</code> syscall\'ını çocuk bitince SIGCHLD gelecek şekilde yapar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://man7.org/linux/man-pages/man2/fork.2.html" target="_blank" rel="noopener">fork() / clone3()</a><span class="where">glibc</span><p>Kütüphane sarmalayıcısı; fork için <code>exit_signal = SIGCHLD</code>, pthread için CLONE_VM|CLONE_THREAD|… bayraklarıyla syscall yapar. Güncel glibc clone3 kullanır.</p></div></li>' +
       '<li class="boundary"><div>sistem çağrısı sınırı · kullanıcı → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/kernel_clone" target="_blank" rel="noopener">kernel_clone()</a><span class="where">kernel/fork.c</span><p>fork, vfork ve clone\'un ortak giriş noktası.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/copy_process" target="_blank" rel="noopener">copy_process()</a><span class="where">kernel/fork.c</span><p>Yeni task_struct, kimlik, dosya tablosu, sinyaller, namespace kopyalanır; yeni PID ayrılır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/copy_page_range" target="_blank" rel="noopener">copy_page_range()</a><span class="where">mm/memory.c</span><p>Sayfa tablosu girişlerini kopyalar; yazılabilir sayfaları iki tarafta salt okunur yapar. CoW burada kurulur.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/wake_up_new_task" target="_blank" rel="noopener">wake_up_new_task()</a><span class="where">kernel/sched/core.c</span><p>Çocuğu zamanlayıcının kuyruğuna koyar. Bundan sonra hangisinin önce çalışacağı garanti değildir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/kernel_clone" target="_blank" rel="noopener">kernel_clone()</a><span class="where">kernel/fork.c</span><p>fork, vfork, clone ve clone3\'ün ortak giriş noktası. Bayrak maskesini alıp copy_process\'i çağırır, sonra çocuğu uyandırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/copy_process" target="_blank" rel="noopener">copy_process()</a><span class="where">kernel/fork.c</span><p><code>dup_task_struct()</code> ile yeni task_struct; sonra her kaynak için bayrağa göre copy_* çağrıları. Son olarak <code>alloc_pid()</code> yeni PID\'yi ayırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/dup_mm" target="_blank" rel="noopener">dup_mm() · copy_files() · copy_fs()</a><span class="where">kernel/fork.c</span><p>CLONE_VM yoksa yeni <code>mm_struct</code> (dup_mm); CLONE_FILES yoksa <code>dup_fd()</code> ile fd tablosu; CLONE_FS yoksa fs_struct kopyalanır. Bayrak açıksa yalnızca referans sayacı artar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/copy_page_range" target="_blank" rel="noopener">copy_page_range()</a><span class="where">mm/memory.c</span><p>dup_mmap içinden her VMA için çağrılır: sayfa tablosu girişlerini kopyalar, yazılabilir özel sayfaları iki tarafta salt okunur yapar. CoW burada kurulur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://elixir.bootlin.com/linux/latest/C/ident/wake_up_new_task" target="_blank" rel="noopener">wake_up_new_task()</a><span class="where">kernel/sched/core.c</span><p>Çocuğu zamanlayıcının kuyruğuna koyar. Bundan sonra ebeveyn mi çocuk mu önce çalışır, garanti değildir (bkz. [[linux-scheduler]]).</p></div></li>' +
       '</ol>'
   },
   tryIt: {
     items: [
-      { h3: '1. Derle ve çalıştır', p: 'Çocuğun x=10, ebeveynin x=5 yazdırdığını gör.',
-        shells: [{ label: 'terminal', copy: 'gcc -Wall -o fork fork.c && ./fork', pre: '<span class="c">$</span> gcc -Wall -o fork fork.c &amp;&amp; ./fork\nçocuk:  pid=281 x=10\nebeveyn: pid=280 x=5' }] },
-      { h3: '2. Bir zombi yarat', p: 'Ebeveyn wait() çağırmazsa çocuk zombi kalır. ps çıktısında durum sütununda Z ve &lt;defunct&gt; göreceksin.',
-        shells: [{ label: 'terminal', copy: 'gcc -o zombie zombie.c && ./zombie & sleep 1; ps -o pid,ppid,stat,cmd', pre: '<span class="c">$</span> ./zombie &amp; sleep 1; ps -o pid,ppid,stat,cmd\n   PID   PPID STAT CMD\n  4471   4410 S    ./zombie\n  4472   4471 <span class="hi">Z    [zombie] &lt;defunct&gt;</span>' }] },
-      { h3: '3. Süreç ağacına bak', p: 'Her süreç bir ebeveynden doğar; kökte PID 1 (genelde systemd) var.',
-        shells: [{ label: 'terminal', copy: 'ps -ef --forest | head -n 25', pre: '<span class="c">$</span> ps -ef --forest | head -n 25' }] }
+      { h3: '1. İki dönüş değerini gör', p: 'Tek fork() çağrısı iki süreçte birden döner: ebeveyne çocuğun PID\'si, çocuğa 0. if(pid==0) dalı ikisini ayırır. Çocuğun x=10, ebeveynin x=5 yazdırdığına dikkat et — CoW yüzünden ayrı çerçeveler.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'gcc -Wall -o fork fork.c && ./fork', pre: '<span class="c">$</span> gcc -Wall -o fork fork.c &amp;&amp; ./fork\nebeveyn: pid=2145 x=5\nçocuk:  pid=2146 x=10' }] },
+      { h3: '2. strace ile gerçek syscall\'ı yakala', p: 'fork() aslında bir clone/clone3 syscall\'ıdır. -f çocuğu da izler. SIGCHLD\'ın exit_signal olarak geçtiğini ve dönüşün çocuğun PID\'si olduğunu gör. Güncel glibc\'de satır clone() yerine clone3({...}) biçiminde görünebilir.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'strace -f -e trace=clone,clone3 ./fork', pre: '<span class="c">$</span> strace -f -e trace=clone,clone3 ./fork\nclone(child_stack=NULL, flags=<span class="y">CLONE_CHILD_CLEARTID|CLONE_CHILD_SETTID|SIGCHLD</span>, child_tidptr=0x7f…) = <span class="hi">4926</span>\n<span class="c">strace: Process 4926 attached</span>\nebeveyn: pid=4924 x=5\nçocuk:  pid=4926 x=10' }] },
+      { h3: '3. /proc/self/status: PID, TGID ve Threads', p: 'Bir sürecin kimliğini çekirdeğin gözünden oku. Tek thread\'li süreçte Tgid == Pid ve Threads: 1. Bir pthread programında Threads artar ama Tgid sabit kalır — thread\'lerin "aynı süreç" oluşu buradan görünür. PPid, seni fork eden ebeveyni verir.',
+        shells: [{ label: 'terminal · Kali 6.5 gerçek çıktı', copy: 'grep -E "^(Name|Pid|PPid|Tgid|Threads):" /proc/self/status', pre: '<span class="c">$</span> grep -E <span class="g">"^(Name|Pid|PPid|Tgid|Threads):"</span> /proc/self/status\nName:    grep\nTgid:    2103\nPid:     2103\nPPid:    2097\nThreads: 1' }] }
     ]
   },
   quiz: {
     questions: [
       { q: 'Bu program kaç satır "merhaba" yazdırır?', pre: 'fork();\nfork();\nprintf("merhaba\\n");', opts: ['2', '3', '4', '8'], answer: '4',
         ok: 'Doğru. İlk fork 2 süreç yapar, ikinci fork ikisinde de çalışır: 2×2=4. n fork → 2ⁿ süreç.', no: 'Tekrar dene. İkinci fork() kaç süreçte çalışıyor?' },
-      { q: 'Adım 4\'te çocuk x=10 yazdıktan sonra ebeveynin x değeri nedir?', opts: ['5', '10', 'tanımsız'], answer: '5',
-        ok: 'Doğru. Sanal adres aynı ama yazma anında çekirdek sayfayı kopyaladı; çocuk başka bir çerçeveye yazıyor.', no: 'İpucu: sanal adres aynı, fiziksel çerçeve aynı mı?' },
-      { q: 'Başarılı bir fork() çocuk süreçte ne döndürür?', opts: ['-1', '0', 'ebeveynin PID\'si'], answer: '0',
-        ok: 'Doğru. Çocuk 0 alır; kendi PID\'sini getpid(), ebeveyninkini getppid() ile öğrenir. -1 hata değeridir.', no: 'Tekrar dene. -1 hata değeridir; ebeveynin PID\'si getppid() ile öğrenilir.' }
+      { q: 'İki task\'ı aynı adres uzayını (belleği) paylaşan "thread" yapan clone bayrağı hangisidir?', opts: ['CLONE_FILES', 'CLONE_VM', 'CLONE_FS'], answer: 'CLONE_VM',
+        ok: 'Doğru. CLONE_VM aynı mm_struct\'ı paylaştırır; thread\'liğin temeli budur. CLONE_FILES fd tablosunu, CLONE_FS cwd/root/umask bilgisini paylaştırır.', no: 'İpucu: "VM" = virtual memory, yani adres uzayı.' },
+      { q: 'Aynı sürecin iki thread\'inde getpid() ne döndürür?', opts: ['Her thread\'te farklı değer', 'İkisinde de aynı değer (TGID)', 'Çocukta 0'], answer: 'İkisinde de aynı değer (TGID)',
+        ok: 'Doğru. getpid() TGID\'yi döndürür ve süreç geneli aynıdır. Her thread\'in kendi çekirdek-içi id\'si (PID/TID) gettid() ile alınır.', no: 'İpucu: thread\'ler aynı süreçtir; getpid() süreç kimliğini (TGID) verir.' },
+      { q: 'vfork() sonrası ebeveyn ne zaman çalışmaya devam eder?', opts: ['Hemen, çocukla paralel', 'Çocuk execve() veya _exit() çağırınca', 'Çocuk ilk sayfaya yazınca'], answer: 'Çocuk execve() veya _exit() çağırınca',
+        ok: 'Doğru. CLONE_VFORK ebeveyni askıya alır; çocuk adres uzayını ödünç aldığı için ancak exec/_exit ile onu bırakınca ebeveyn devam eder.', no: 'İpucu: çocuk ebeveynin belleğini ödünç alır; onu ne zaman geri verir?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Linux Modül 2', title: 'exec() ve ELF yükleme', desc: 'Çocuk süreç kendini nasıl başka bir programa dönüştürür? Çekirdek bir ELF dosyasını belleğe nasıl yerleştirir?' },
   sources: [
-    { href: 'https://man7.org/linux/man-pages/man2/fork.2.html', text: 'man 2 fork', note: 'neyin kopyalanıp neyin kopyalanmadığı' },
-    { href: 'https://man7.org/linux/man-pages/man2/clone.2.html', text: 'man 2 clone', note: 'bayraklar, thread ilişkisi' },
-    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-api.pdf', text: 'OSTEP Bölüm 5: Process API', note: 'ücretsiz' },
-    { href: 'https://0xax.gitbooks.io/linux-insides/content/', text: 'linux-insides', note: 'çekirdek kaynak gezintisi' },
-    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/fork.c', text: 'kernel/fork.c', note: 'Elixir' }
+    { href: 'https://man7.org/linux/man-pages/man2/fork.2.html', text: 'man 2 fork', note: 'neyin kopyalanıp neyin sıfırlandığı' },
+    { href: 'https://man7.org/linux/man-pages/man2/clone.2.html', text: 'man 2 clone', note: 'CLONE_* bayrakları, clone3, struct clone_args' },
+    { href: 'https://man7.org/linux/man-pages/man2/vfork.2.html', text: 'man 2 vfork', note: 'paylaşılan VM, askıdaki ebeveyn' },
+    { href: 'https://man7.org/linux/man-pages/man2/wait.2.html', text: 'man 2 wait', note: 'zombie toplama, WIFEXITED makroları' },
+    { href: 'https://elixir.bootlin.com/linux/latest/source/kernel/fork.c', text: 'kernel/fork.c', note: 'kernel_clone, copy_process, dup_mm' },
+    { href: 'https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-api.pdf', text: 'OSTEP Bölüm 5: Process API', note: 'ücretsiz ders kitabı' }
   ],
   pageTitle: 'Süreçler ve fork()'
 };

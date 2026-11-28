@@ -29,59 +29,133 @@
 .modebar { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; font-size: 13px; }
 .modebar .pill { font-family: var(--f-mono); font-size: 11.5px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .modebar .pill.on { background: var(--track-soft); border-color: var(--track); color: var(--track); font-weight: 700; }
+/* nesne/sürüm şeritleri (linux-vm / binder deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.acc { border-color: var(--accent); background: var(--accent-soft); } .bitcell.acc .nm { color: var(--accent); }
+.bitcell.sec { border-color: var(--warn); background: var(--warn-soft); } .bitcell.sec .nm { color: var(--warn); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
   track: 'android',
   crumbs: 'android › hal ve treble › modül 20',
-  eyebrow: 'Modül 20 · Android · Uygulayıcı görünümü',
-  titleHTML: '<code>HAL</code> ve Treble: sistemi vendor\'dan ayırmak',
-  lede: 'Android neden diğer telefonlardan daha hızlı güncellenebilir hale geldi? Cevap Treble: sistem yazılımı (AOSP) ile satıcı (vendor) yazılımını, aralarına standart bir donanım soyutlama katmanı (HAL) koyarak ayırmak. Bu modül bir sensör çağrısının bu sınırdan geçişini izler.',
-  meta: ['~18 dk', 'ön koşul: Binder, bölümler', 'bağlam: AOSP'],
+  eyebrow: 'Modül 20 · Android · Donanım soyutlama',
+  titleHTML: '<code>HAL</code>: donanım soyutlama katmanı ve Treble',
+  lede: 'Android neden diğer telefonlardan daha hızlı güncellenebilir hale geldi? Cevap, framework ile vendor donanım kodu arasındaki sözleşmede: donanım soyutlama katmanı (HAL). Bu modül önce HAL\'in çözdüğü problemi (framework, kamera/ses/sensör/gralloc/parmak izi gibi çılgınca farklı donanımlarla vendor kodunu kendine gömmeden konuşmalı), sonra bu katmanın neden yeniden mimarlandığını — eski .so HAL\'lerinden Treble\'a, HIDL\'den kararlı AIDL\'ye, HwBinder\'dan VINTF\'e — spec seviyesinde açar; bir sensör çağrısının Treble sınırından geçişini de izlersin.',
+  meta: ['~30 dk', 'ön koşul: Binder, bölümler, SELinux', 'bağlam: AOSP / Android 14+', 'derinlik: AOSP + docs + deney (adb)'],
   intuition: {
     paras: [
-      'Bir telefonun donanımı (kamera, sensör, modem) satıcıya (vendor — SoC üreticisi, telefon markası) özeldir; Android framework\'ü ise AOSP\'tan gelir ve tüm cihazlarda ortaktır. Bu ikisinin konuşabilmesi için araya standart bir arayüz konur: <strong>donanım soyutlama katmanı (HAL — hardware abstraction layer)</strong>. Framework "sensör oku" der; hangi çipin nasıl okunduğunu HAL bilir.',
-      'Android 8\'den önce HAL\'ler framework ile aynı süreçte, derlenmiş kütüphaneler olarak yüklenirdi; bu yüzden sistem güncellemesi vendor kodunu da yeniden derlemeyi gerektirirdi — güncellemeler yıllarca gecikirdi. <strong>Treble</strong> bu bağı kopardı: HAL\'ler artık <em>ayrı süreçlerde</em> çalışır ve framework\'le <strong>Binder</strong> (HIDL, sonra AIDL) üzerinden konuşur. Böylece <code>/system</code> ve <code>/vendor</code> ayrı güncellenebilir.'
+      'Bir telefonun donanımı (kamera, sensör, modem, parmak izi okuyucu) satıcıya (vendor — SoC üreticisi, telefon markası) özeldir; Android framework\'ü ise AOSP\'tan gelir ve tüm cihazlarda ortaktır. Framework\'ün her çip için ayrı kod taşıması mümkün değildir. Bu ikisinin konuşabilmesi için araya standart, sürüm kontrollü bir arayüz konur: <strong>donanım soyutlama katmanı (HAL — hardware abstraction layer)</strong>. Framework "sensörü etkinleştir, oku" der; hangi çipin nasıl okunduğunu yalnızca HAL bilir.',
+      'Android 8\'den önce HAL\'ler framework ile <em>aynı süreçte</em>, <code>dlopen</code> edilen derlenmiş <code>.so</code> kütüphaneleri olarak yüklenirdi; bu yüzden sistem güncellemesi vendor kodunu da yeniden derlemeyi gerektirir, güncellemeler yıllarca gecikirdi. <strong>Project Treble</strong> bu bağı kopardı: HAL\'ler artık <em>ayrı süreçlerde</em> çalışır ve framework\'le <strong>Binder</strong> (önce HwBinder/HIDL, sonra kararlı AIDL) üzerinden konuşur. Böylece <code>/system</code> ve <code>/vendor</code> ayrı ayrı güncellenebilir; aradaki uyumu <strong>VINTF</strong> açılışta doğrular.'
     ],
     ideas: [
-      { b: 'HAL bir sözleşmedir', span: 'Framework ile donanım arasında sürüm kontrollü standart arayüz (HIDL/AIDL). İki taraf ayrı ayrı gelişebilir.' },
-      { b: 'Treble = ayrım', span: 'Sistem (/system, AOSP) ile vendor (/vendor, SoC) ayrılır; HAL\'ler ayrı süreçte Binder\'laşır. Güncelleme vendor\'ı değiştirmeden gelir.' },
-      { b: 'VINTF uyumu', span: 'Sürüm arayüzü (VINTF) sistem ile vendor\'ın birbiriyle uyumlu olduğunu açılışta doğrular; uyumsuzsa başlamaz.' }
+      { b: 'HAL bir sözleşmedir', span: 'Framework ile donanım arasında sürüm kontrollü standart arayüz (HIDL/AIDL). İki taraf ayrı ayrı gelişebilir; framework donanımın ne olduğunu değil, hangi arayüzü konuştuğunu bilir.' },
+      { b: 'Treble = process sınırı', span: 'Eski .so HAL framework sürecinin içindeydi; Treble onu ayrı bir vendor sürecine taşıyıp araya Binder koydu. Güncelleme vendor\'ı değiştirmeden gelir.' },
+      { b: 'Yalıtım + VINTF', span: 'Her HAL kendi süreci ve SELinux domain\'inde: bir kamera HAL hatası system_server\'ı ele geçiremez. VINTF ise sistem ile vendor\'ın arayüz sürümlerinin uyumlu olduğunu açılışta doğrular.' }
     ]
   },
   deepDive: {
-    heading: "Derinlemesine: HAL ve Treble nasıl çalışır?",
-    html: `<p class="lead">HAL, Android framework'ü ile donanım sürücüleri arasına standart bir arayüz koyar; Treble bu arayüzü bir process sınırına taşıyarak system ve vendor kodunu birbirinden ayırır. Bu ayrım, Android güncellemelerinin neden vendor kodunu değiştirmeden gelebildiğinin anahtarıdır.</p>
+    heading: "Derinlemesine: HAL neden var ve neden yeniden mimarlandı?",
+    html: `<p class="lead">HAL yüzeyde "framework ile sürücü arasında bir arayüz"dür; altında ise bir mimari karar yatar: donanıma özel kodu framework sürecinden çıkarıp ayrı bir sürece, ayrı bir güvenlik domain\'ine ve ayrı bir güncelleme yoluna koymak. Bu bölüm o kararı — çözdüğü problemden eski <code>.so</code> dünyasına, Treble ayrımından HwBinder\'a, HIDL\'den kararlı AIDL\'ye, VINTF uyumundan süreç yalıtımına — AOSP belgeleri ve kaynağı seviyesinde açar. HAL\'lerin <em>üstünde</em> bindiği Binder mekanizmasının kendisi ayrı bir modüldedir: [[android-binder]]; burada onu tekrarlamak yerine ona bağlanıyoruz.</p>
 
-<h3>1. HAL nedir?</h3>
-<p>Her SoC ve telefon üreticisinin donanımı farklıdır. Framework'ün her kamera veya sensör için ayrı kod taşıması mümkün değil; bunun yerine framework standart bir arayüz tanımlar, vendor o arayüzü kendi donanımına göre doldurur. İşte bu arayüz katmanı HAL'dir.</p>
-<div class="manpage src-aosp"><div class="ref">hal · definition</div><p class="orig">A hardware abstraction layer (HAL) is type of abstraction layer with a standard interface for hardware vendors to implement.</p><p>Framework HAL arayüzünü sabit tutar; vendor arkasındaki gerçek sürücüyü istediği gibi yazar. Framework donanımın ne olduğunu değil, hangi arayüzü konuştuğunu bilir.</p></div>
+<h3>1. HAL hangi problemi çözer?</h3>
+<p>Android onlarca SoC ailesi, yüzlerce kamera sensörü, türlü modem ve parmak izi okuyucu üstünde çalışır. Framework "fotoğraf çek" veya "ivmeölçeri oku" demek ister ama her donanımın kaydı (register), komut protokolü, kalibrasyonu farklıdır. İki kötü seçenek vardır: ya framework her çip için ayrı kod taşır (imkânsız, bakımı yapılamaz), ya da her vendor framework\'ü kendi donanımına göre forklar (güncelleme kâbusu). HAL üçüncü yolu kurar: <strong>framework sabit bir arayüz tanımlar, vendor o arayüzü kendi donanımına göre doldurur.</strong> Framework arayüzün <em>ne</em> olduğunu bilir, arkasındaki sürücünün <em>kim</em> olduğunu bilmez.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · HAL overview</div><p class="orig">A HAL is an abstraction layer with a standard interface for hardware vendors to implement.</p><p>HAL, donanım satıcılarının uygulaması için standart bir arayüze sahip bir soyutlama katmanıdır. Framework bu arayüzü sabit tutar; vendor arkasındaki gerçek sürücüyü istediği gibi yazar. Kritik olan: donanım çeşitliliği tek bir sözleşmenin arkasında soğurulur.</p></div>
 
-<h3>2. Pre-Treble vs Treble (binderized HAL)</h3>
-<p>Treble öncesinde (Android 7 ve öncesi) HAL'ler framework process'inin içinde yüklenen <code>.so</code> paylaşımlı kütüphanelerdi: framework ile vendor kodu aynı process'te, aynı bellekte çalışırdı. Bu, her OS güncellemesinde vendor kodunun da yeniden derlenmesini gerektiriyordu — güncellemelerin yıllarca gecikmesinin baş nedeni. Treble (Android 8) ile HAL'ler ayrı bir vendor process'ine taşındı ve framework onlarla Binder üzerinden konuşur hale geldi.</p>
-<div class="manpage src-aosp"><div class="ref">hal · binderized</div><p class="orig">A HAL that communicates with other processes using binder inter-process communication (IPC) calls.</p><p>Binderized HAL ayrı bir process'te çalışır; framework ona Binder ile mesaj yollar. Böylece framework (system) ve HAL (vendor) birbirinden bağımsız derlenip güncellenebilir — Project Treble'ın özü budur.</p></div>
+<h3>2. Eski dünya: framework sürecine dlopen edilen .so HAL\'leri</h3>
+<p>Treble öncesinde (Android 7 ve öncesi) HAL "geleneksel/legacy HAL"di: <code>hardware/libhardware</code> başlıklarıyla tanımlı bir <code>.so</code> paylaşımlı kütüphane. Framework bir servis (ör. <code>system_server</code> ya da <code>mediaserver</code>) içinden <code>hw_get_module()</code> çağırır, bu da ilgili <code>.so</code>\'yu <code>dlopen</code> ile <em>kendi adres uzayına</em> yüklerdi. Yani vendor kodu framework süreciyle <strong>aynı process, aynı bellek, aynı UID, aynı SELinux domain</strong> içinde koşardı.</p>
+<p>Bunun iki ağır bedeli vardı. Birincisi <strong>sıkı bağ (tight coupling)</strong>: framework ile HAL aynı ikili arayüze (ABI) ve C++ tiplerine bağımlı olduğundan, Android\'in yeni bir sürümü çıktığında vendor\'ın HAL\'ini de yeniden derlemesi gerekiyordu — güncellemelerin aylarca, bazen hiç gelmemesinin baş nedeni buydu. İkincisi <strong>güvenlik</strong>: vendor\'ın (çoğu zaman kapalı kaynak) kodundaki bir hata, doğrudan framework sürecinin — yani sistemin en ayrıcalıklı bileşenlerinden birinin — belleğinde çalışıyordu.</p>
 <div class="deflist">
-<div><dt>pre-Treble</dt><dd>HAL = framework process'i içinde yüklenen <code>.so</code>; system ve vendor aynı process, aynı derleme. OS güncellemesi vendor kodunu da bağlar.</dd></div>
-<div><dt>Treble (binderized)</dt><dd>HAL = ayrı vendor process; framework Binder ile konuşur. system ve vendor ayrı derlenir, ayrı güncellenir.</dd></div>
+<div><dt>legacy HAL</dt><dd><code>hw_get_module()</code> → <code>dlopen</code>; HAL = framework process\'i içine yüklenen <code>.so</code>. system ve vendor aynı process, aynı derleme, aynı domain. OS güncellemesi vendor kodunu da bağlar.</dd></div>
+<div><dt>sorun</dt><dd>Her framework güncellemesi vendor recompile ister (fragmentation); bir HAL hatası framework sürecini düşürür (yalıtım yok).</dd></div>
 </div>
 
-<h3>3. HIDL'den AIDL'ye: arayüz tanım dilleri</h3>
-<p>Treble HAL arayüzlerini tarif etmek için önce HIDL (HAL Interface Definition Language) kullanıldı. Android 13'ten itibaren HIDL deprecate edildi; yeni HAL'ler framework'ün zaten kullandığı AIDL ile yazılıyor. Böylece framework ve HAL tek bir interface dili (AIDL) altında birleşti; ayrı bir HAL dili taşıma yükü kalktı.</p>
-<div class="manpage src-aosp"><div class="ref">hal · aidl</div><p class="orig">Instead of HIDL, you should use Android Interface Definition Language (AIDL) for HALs.</p><p>AIDL hem uygulama-içi IPC hem HAL arayüzleri için ortak dildir; stub (server) ve proxy (client) kodunu otomatik üretir, versiyonlamayı yönetir.</p></div>
+<h3>3. Project Treble: vendor arayüzü ve process sınırı</h3>
+<p>Android 8.0 ile gelen <strong>Project Treble</strong>, framework ile vendor uygulaması arasına resmi, kararlı bir <em>vendor arayüzü (vendor interface)</em> koyarak bu bağı kopardı. HAL\'ler artık framework sürecine yüklenen kütüphaneler değil, <strong>ayrı vendor süreçleridir</strong>; framework onlara doğrudan fonksiyon çağrısıyla değil, bir <strong>Binder</strong> transaksiyonuyla ulaşır. Fiziksel karşılığı bölüm düzeninde görünür: framework <code>/system</code>\'de, HAL\'ler ve sürücüler <code>/vendor</code>\'dadır; ikisi ayrı imzalanıp ayrı güncellenebilir (bkz. [[android-partitions]], genel yığın için [[android-arch]]).</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · Treble</div><p class="orig">Treble separates the vendor implementation from the Android OS framework via a new vendor interface.</p><p>Treble, vendor uygulamasını (aygıta özel alt seviye yazılım) Android OS framework\'ünden yeni bir vendor arayüzüyle ayırır. Bu arayüz kararlı ve sürümlü olduğundan framework güncellense bile vendor tarafı dokunulmadan çalışmaya devam eder — güncellenebilirliğin mimari temeli budur.</p></div>
+<div class="manpage src-aosp"><div class="ref">hal · binderized</div><p class="orig">A HAL that communicates with other processes using binder inter-process communication (IPC) calls.</p><p>Binderized HAL ayrı bir process\'te çalışır; framework ona Binder ile mesaj yollar. Böylece framework (system) ve HAL (vendor) birbirinden bağımsız derlenip güncellenir — Treble\'ın özü budur.</p></div>
+
+<h3>4. HwBinder: HAL\'lerin bindiği ayrı Binder domain\'i</h3>
+<p>HAL çağrıları Binder üzerinden gider ama <em>hangi</em> Binder? Çekirdek sürücüsü üç ayrı domain sunar; her biri kendi aygıt düğümü ve kendi ad servisiyle bir güvenlik sınırıdır (ayrıntı: [[android-binder]]):</p>
 <div class="deflist">
-<div><dt>HIDL</dt><dd>Treble'ın ilk HAL dili (Android 8–12). Kendi <code>.hal</code> dosyaları, hwservicemanager ile servis kaydı. Android 13'te deprecate.</dd></div>
-<div><dt>AIDL for HALs</dt><dd>Yeni standart. Framework ile aynı dil; stable AIDL ile versiyonlanır, servismanager üzerinden yayınlanır.</dd></div>
+<div><dt><code>/dev/binder</code></dt><dd>Framework ↔ uygulama dünyası; ad servisi <code>servicemanager</code>. Normal sistem servisleri ve uygulamalar buradan konuşur.</dd></div>
+<div><dt><code>/dev/hwbinder</code></dt><dd><strong>HIDL HAL\'leri için ayrılmış domain.</strong> Framework ↔ donanım soyutlama katmanı bu düğüm üzerinden konuşur; ad servisi <code>hwservicemanager</code>. HAL\'lerin "üstünde durduğu" taşıma budur.</dd></div>
+<div><dt><code>/dev/vndbinder</code></dt><dd>Vendor ↔ vendor iletişimi; ad servisi <code>vndservicemanager</code>. Vendor süreçlerinin birbiriyle konuşması framework servis adlarından yalıtılır.</dd></div>
+</div>
+<p>HAL\'ler için ayrı bir domain tutmanın nedeni yalıtımdır: bir vendor HAL\'i, framework servislerinin isim alanını ve Binder nesnelerini doğrudan göremez; yalnızca <code>hwservicemanager</code>\'ın yayınladığı HAL arayüzlerine erişir. HIDL\'de bir HAL iki modda sunulabilir: <strong>binderized</strong> (ayrı süreç, HwBinder üzerinden — Treble\'ın istediği) ve <strong>passthrough</strong> (HIDL sarmalayıcı içine alınmış eski <code>.so</code>\'nun hâlâ çağıranın sürecinde çalıştığı geçiş modu; yalnızca aynı-süreç C/C++ istemcileri için, göçü kolaylaştırmak amacıyla). Hedef daima binderized moddur.</p>
+
+<h3>5. HIDL: Treble\'ın ilk HAL dili</h3>
+<p>Treble, HAL arayüzlerini tarif etmek için önce <strong>HIDL</strong> (HAL Interface Definition Language) kullandı. HIDL, bir arayüzü dilden bağımsız olarak tanımlayan bir <em>IDL</em>\'dir: vendor arayüzü <code>.hal</code> dosyalarında yazar, derleyici istemci (proxy) ve sunucu (stub) kodunu üretir. Arayüzler bir paket adı ve <strong>major.minor</strong> sürümüyle damgalanır — ör. <code>android.hardware.sensors@2.1::ISensors</code>. Bir HAL süreci kendini <code>hwservicemanager</code>\'a kaydeder; framework de aradığı arayüzü oradan ister. hwservicemanager, HAL\'lerin "telefon rehberi"dir.</p>
+<div class="deflist">
+<div><dt><code>.hal</code> dosyaları</dt><dd>Arayüz tanımı: metotlar, tipler, sürüm. <code>hidl-gen</code> bundan C++/Java proxy+stub üretir.</dd></div>
+<div><dt><code>@major.minor</code></dt><dd>Katı sürümleme: yayınlanmış bir arayüz dondurulur; uyumlu eklemeler minor sürümü artırır, kırıcı değişiklik yeni major ister.</dd></div>
+<div><dt><code>hwservicemanager</code></dt><dd>HIDL HAL\'lerinin ad servisi (<code>/dev/hwbinder</code> üstünde). AIDL\'ye geçişte rolü normal <code>servicemanager</code>\'a devredildi.</dd></div>
 </div>
 
-<h3>4. hwservicemanager ve system/vendor ayrımı</h3>
-<p>HIDL HAL'leri <code>hwservicemanager</code> adlı ayrı bir service manager üzerinden bulunurken (normal servisler servicemanager kullanır), AIDL HAL'leri doğrudan servicemanager'a taşındı. Fiziksel ayrım bölümlerde de görünür: framework <code>/system</code>'de, vendor kodu (HAL'ler, sürücüler, firmware) <code>/vendor</code> bölümündedir. Bu ayrım sayesinde Google bir Android sürümü yayınladığında, telefon üreticisi yalnızca <code>/system</code>'i güncelleyip <code>/vendor</code>'a dokunmayabilir.</p>
+<h3>6. HIDL\'den kararlı AIDL\'ye: tek arayüz dili</h3>
+<p>HIDL ayrı bir dil, ayrı bir araç zinciri ve ayrı bir ad servisi demekti — framework zaten uygulama-içi IPC için <strong>AIDL</strong> (Android Interface Definition Language) kullanıyordu. Android 11 ile AIDL\'e <em>kararlılık</em> (stable AIDL) eklendi ve HAL\'ler için önerilen dil AIDL oldu; Android 13\'te HIDL deprecate edildi (yeni HAL\'ler artık HIDL ile yazılmaz). Böylece framework ve HAL tek bir arayüz dili altında birleşti: aynı AIDL hem uygulamaya bakan API hem de HAL arayüzü için kullanılabilir.</p>
+<p>Anahtar ayrıntı <strong><code>@VintfStability</code></strong> anotasyonudur: bir AIDL arayüzü bununla işaretlenince system/vendor sınırını geçebilir hale gelir, ama karşılığında sürümlenmek ve <em>dondurulmak</em> (frozen, <code>aidl_api</code> altında) zorundadır — tıpkı HIDL\'in <code>@1.0</code> katılığı gibi, kararlılık garantisi dilin içine taşınır. AIDL HAL\'leri artık ayrı bir ad servisine (hwservicemanager) değil, normal <code>servicemanager</code>\'a kaydolur.</p>
+<div class="manpage src-aosp"><div class="ref">source.android.com · AIDL for HALs</div><p class="orig">Instead of HIDL, you should use Android Interface Definition Language (AIDL) for HALs.</p><p>HAL\'ler için HIDL yerine AIDL kullanılmalıdır. AIDL hem uygulama-içi IPC hem HAL arayüzleri için ortak dildir; stub (server) ve proxy (client) kodunu üretir, <code>@VintfStability</code> ile versiyonlanır ve servicemanager üzerinden yayınlanır. Ayrı bir HAL dili taşıma yükü böylece ortadan kalkar.</p></div>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">Android 7-</span><span class="nm">legacy .so HAL</span></div>
+  <div class="bitcell"><span class="r">→</span><span class="nm"></span></div>
+  <div class="bitcell k"><span class="r">Android 8</span><span class="nm">HIDL · HwBinder</span></div>
+  <div class="bitcell"><span class="r">→</span><span class="nm"></span></div>
+  <div class="bitcell k wide"><span class="r">Android 11+ (13: HIDL deprecate)</span><span class="nm">kararlı AIDL · @VintfStability</span></div>
+  <span class="legend">Dönüşüm: framework sürecine yüklenen .so → ayrı süreç + HIDL/HwBinder → framework ile ortak dil: kararlı AIDL. Her adımda bağ gevşer, yalıtım artar.</span>
+</div>
 
-<h3>5. VINTF ve uyumluluk (compatibility)</h3>
-<p>system ve vendor ayrı ayrı güncellenebiliyorsa, ikisinin birbiriyle uyumlu olduğundan emin olmak gerekir. Bunu VINTF (Vendor Interface) halleder: her taraf hangi HAL arayüzlerini sunduğunu/beklediğini bir manifest ve compatibility matrix ile bildirir; sistem açılışta ve OTA sırasında bunları karşılaştırır, uyumsuzsa güncelleme/başlatma durur.</p>
-<div class="manpage src-aosp"><div class="ref">vintf · object</div><p class="orig">A VINTF object gathers some of the information it needs directly from the device.</p><p>VINTF, cihazdaki vendor manifest'i ve framework compatibility matrix'i çalışma anında toplayıp eşleştirir.</p></div>
-<div class="manpage src-aosp"><div class="ref">vintf · ota</div><p class="orig">must be reconciled at OTA time to ensure a device can get framework updates.</p><p>Bir OTA güncellemesi uygulanmadan önce framework ile vendor arayüzlerinin uyumu doğrulanır; uyumsuzsa cihaz o güncellemeyi alamaz. GSI (Generic System Image) testleri de bu uyumu doğrulamak için saf bir AOSP system imajını vendor üzerinde çalıştırır.</p></div>`
+<h3>7. VINTF: iki tarafın uyumunu kim garanti eder?</h3>
+<p>system ve vendor ayrı ayrı güncellenebiliyorsa, güncellenmiş bir framework ile eski bir vendor\'ın (ya da tersi) birbiriyle hâlâ konuşabildiğinden emin olmak gerekir. Bunu <strong>VINTF</strong> (Vendor Interface Object) halleder: her taraf hangi HAL arayüzlerini <em>sunduğunu</em> ve <em>gerektirdiğini</em> makine-okunur dosyalarla bildirir, sistem bunları eşleştirir.</p>
+<div class="deflist">
+<div><dt>manifest\'ler (ne sunuluyor)</dt><dd><strong>Device (vendor) manifest</strong> (<code>/vendor/etc/vintf/manifest.xml</code>): vendor\'ın sağladığı HAL\'ler ve sürümleri. <strong>Framework manifest</strong> (<code>/system/etc/vintf/manifest.xml</code>): framework\'ün sağladığı arayüzler.</dd></div>
+<div><dt>compatibility matrix\'ler (ne gerekiyor)</dt><dd><strong>Framework compatibility matrix (FCM)</strong>: framework\'ün vendor\'dan beklediği HAL sürümleri. <strong>Device compatibility matrix</strong>: vendor\'ın framework\'ten beklediği arayüzler.</dd></div>
+<div><dt>çapraz eşleşme</dt><dd>Vendor manifest ↔ framework matrix, ve framework manifest ↔ device matrix karşılaştırılır. Bir tarafın gerektirdiği her arayüz, karşı tarafın manifest\'inde uyumlu bir sürümle bulunmalıdır.</dd></div>
+</div>
+<p>Bu eşleşme <strong>derleme anında</strong> (uyumsuz bir imaj üretilmesin) ve <strong>açılışta</strong> (uyumsuz bir ikili boot etmesin) denetlenir; bir <strong>OTA</strong> güncellemesi de ancak sonuç uyacaksa uygulanır. GSI (Generic System Image) ve VTS testleri de tam bu arayüz uyumunu doğrulamak için saf bir AOSP system imajını vendor üstünde çalıştırır.</p>
+<div class="manpage src-aosp"><div class="ref">vintf · object</div><p class="orig">A VINTF object gathers some of the information it needs directly from the device.</p><p>VINTF nesnesi, ihtiyaç duyduğu bilginin bir kısmını doğrudan cihazdan toplar: vendor manifest\'i, framework compatibility matrix\'i ve çekirdek yapılandırmasını çalışma anında bir araya getirip eşleştirir. Uyum sağlanmazsa cihaz o güncellemeyi almaz veya başlamaz.</p></div>
+
+<h3>8. Süreç yalıtımı: her HAL kendi domain\'inde</h3>
+<p>Treble\'ın güvenlik kazancı, güncellenebilirlik kadar önemlidir. HAL artık framework sürecinin içinde değil, <strong>kendi sürecinde ve kendi SELinux domain\'inde</strong> çalışır. Bir vendor kamera HAL\'indeki bellek bozulması hatası artık doğrudan <code>system_server</code>\'ın ya da <code>cameraserver</code>\'ın belleğinde değil, ayrı, sınırlı yetkili bir vendor sürecinde patlar; saldırganın oradan sisteme sıçraması için ikinci bir sınırı (Binder + SELinux politikası) daha aşması gerekir — bu, savunma derinliğidir (bkz. [[android-sandbox]]).</p>
+<p>Bu sınırı zorlayan SELinux\'tur (bkz. [[android-selinux]]). HwBinder üzerindeki HAL servis adları <code>hwservice_contexts</code> dosyasında etiketlenir; politika, hangi domain\'in hangi HAL arayüzünü <em>bulabileceğini</em> (<code>find</code>) ve çağırabileceğini (<code>binder call</code>) belirler. Yani "framework bu HAL\'e ulaşabilir ama şu uygulama ulaşamaz" kararı, uygulama kodundan bağımsız olarak zorunlu erişim denetimiyle (MAC) verilir. Binder sürücüsünün her transaksiyona damgaladığı sahtelenemez UID/PID kimliği de bu kontrolün tabanıdır.</p>
+
+<h3>9. Örnekler: gralloc, ses, sensör, parmak izi</h3>
+<p>Soyut sözleşme, somut HAL ailelerinde görünür hale gelir:</p>
+<div class="deflist">
+<div><dt>gralloc (graphics allocator)</dt><dd>Grafik tamponlarını (framebuffer, kamera/GPU buffer) ayıran HAL. <strong>Gralloc4</strong> (<code>android.hardware.graphics.allocator@4.0</code>, <code>IMapper@4.0</code>) tamponları ayırır ve meta veriyi standartlaştırır; tamponlar DMA-BUF olarak süreçler arası paylaşılır. Grafik yığınının (SurfaceFlinger, BufferQueue) nasıl bindiğini: [[android-graphics]].</dd></div>
+<div><dt>audio HAL</dt><dd>Ses yolunu (çalma/kayıt, akış, ses yönlendirme) soyutlar; <code>audioserver</code> bu HAL\'i çağırır. Android 13\'te AIDL\'ye taşındı — HIDL\'den kararlı AIDL geçişinin somut bir örneği.</dd></div>
+<div><dt>sensors HAL</dt><dd><code>ISensors</code>: ivmeölçer, jiroskop, yakınlık gibi sensörleri etkinleştirir ve olay havuzunu (poll) okur. Alttaki laboratuvar tam bu HAL\'in çağrı akışını canlandırır.</dd></div>
+<div><dt>fingerprint / biometrics HAL</dt><dd><code>IFingerprint</code> (AIDL): parmak izi okuyucuyu sürer. Ama kritik işin çoğu — şablonun saklanması ve eşleştirilmesi — <strong>HAL\'in değil, TEE\'nin (TrustZone) işidir</strong>; HAL, normal dünya ile güvenli dünya arasındaki aracıdır. Hassas biyometrik veri hiç framework\'e gelmez. TEE tarafı: [[android-trustzone]].</dd></div>
+</div>
+<p>Ortak örüntü: HAL donanıma özel <em>mekaniği</em> kapsüller, framework\'e yalnızca standart <em>anlamı</em> verir. Hangi çipin takılı olduğu sözleşmenin arkasında kalır.</p>
+
+<h3>10. HAL ile çekirdek sürücüsü sınırı</h3>
+<p>Sık karışan bir nokta: <strong>HAL bir çekirdek sürücüsü değildir.</strong> HAL kullanıcı-alanı (userspace) kodudur; donanımla doğrudan konuşmaz. Altında hâlâ bir çekirdek sürücüsü vardır ve gerçek register erişimini, kesme (interrupt) işlemeyi, DMA\'yı o yapar. HAL ile sürücü arasındaki arayüz klasik Linux yüzeyleridir: karakter aygıtları (<code>/dev/...</code>), <code>ioctl</code>, <code>sysfs</code>, <code>netlink</code>, ya da IIO/V4L2 gibi alt sistemler. Örneğin sensör HAL\'i <code>/dev/iio:device0</code>\'ı açıp okur; kamera HAL\'i V4L2 (<code>/dev/video*</code>) üzerinden sürücüye komut verir.</p>
+<p>Yani tam yığın üç katmandır: <strong>framework</strong> (standart API, donanımdan habersiz) → <strong>HAL</strong> (userspace, çipe özel mantık, arayüzü doldurur) → <strong>çekirdek sürücüsü</strong> (donanımı fiilen süren). Treble sınırı birinci okun, klasik syscall/ioctl sınırı ise ikinci okun üstündedir. HAL\'in işi, kararsız ve çeşitli sürücü dünyasını framework\'e kararlı, tek bir sözleşme olarak sunmaktır.</p>`
+  },
+  underHood: {
+    heading: 'Bir kamera karesi HAL\'e nasıl iner? (framework → HAL, HwBinder üstünde)',
+    html: '<p class="prose">HAL\'in nasıl çalıştığını en iyi somut bir çağrı gösterir: bir uygulama fotoğraf çekmek ister. İstek, framework\'ten vendor sürecindeki kamera HAL\'ine iki ayrı IPC sınırından geçerek iner — önce uygulamadan framework servisine normal Binder ile, sonra framework servisinden HAL\'e <strong>HwBinder</strong> (HIDL) ya da kararlı AIDL Binder üzerinden. Zincir (basitleştirilmiş):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CameraManager.openCamera() / capture()</span><span class="where">uygulama katmanı · kendi UID\'i</span><p>Uygulama standart framework API\'sini çağırır. Hangi kamera çipinin takılı olduğunu, HAL\'in kim olduğunu bilmez — yalnızca kamera arayüzünü konuşur.</p></div></li>' +
+      '<li class="boundary"><div>Binder (/dev/binder) · uygulama → cameraserver</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CameraService</span><span class="where">framework native servisi · cameraserver process</span><p>Merkezi kamera servisi isteği alır (Binder üzerinden): çağıranın <code>CAMERA</code> iznini ve kimliğini (Binder\'ın damgaladığı UID) denetler, hedef kamera cihazını çözer. Burası hâlâ sistem (AOSP) tarafıdır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">CameraProviderManager → ICameraProvider / ICameraDevice</span><span class="where">cameraserver · HAL istemci tarafı</span><p>Servis, kamera HAL\'inin Binder arayüzünü ad servisinden bulur: HIDL için <code>hwservicemanager</code>, kararlı AIDL için <code>servicemanager</code>. Eline bir proxy (<code>Bp...</code>) geçer; metot imzaları sabit, uygulaması vendor\'da.</p></div></li>' +
+      '<li class="boundary"><div>HwBinder (/dev/hwbinder) · Treble sınırı · cameraserver → vendor süreci</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">camera.provider HAL · configureStreams() / processCaptureRequest()</span><span class="where">vendor process (/vendor) · ayrı SELinux domain</span><p>Çağrı bir Binder transaksiyonuna dönüşüp Treble sınırını geçer ve vendor sürecindeki HAL uygulamasına varır. Tek-kopya tampon ve kimlik damgası burada da geçerli (bkz. [[android-binder]]). Hata olsa bile cameraserver değil, bu yalıtılmış süreç düşer.</p></div></li>' +
+      '<li class="boundary"><div>ioctl / V4L2 · HAL (userspace) → çekirdek sürücüsü</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kernel kamera sürücüsü (V4L2, /dev/video*)</span><span class="where">çekirdek · vendor sürücüsü</span><p>HAL çipe özel koduyla çekirdek sürücüsünü sürer: sensörü yapılandırır, kareyi yakalar. Register erişimi, kesme ve DMA burada olur — HAL değil, sürücü donanıma dokunur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kare geri: gralloc tamponu + HwBinder yanıtı</span><span class="where">vendor → framework</span><p>Yakalanan kare bir gralloc/DMA-BUF tamponuna yazılır (büyük veri Binder tamponundan değil, paylaşımlı bellekten akar); HAL tampon handle\'ını ve meta veriyi HwBinder yanıtıyla cameraserver\'a döndürür, o da uygulamaya iletir. Grafik tarafı: [[android-graphics]].</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: tek bir kare iki IPC sınırından (normal Binder + HwBinder) ve bir syscall sınırından (ioctl) geçti; donanıma özel her şey vendor sürecinde ve çekirdek sürücüsünde kaldı, sistem tarafı hiç vendor koduna girmedi. <strong>Bölümler</strong> ([[android-partitions]]) ile bağ: bu ayrım fiziksel olarak <code>/system</code> ve <code>/vendor</code>\'da yaşar. <strong>VINTF</strong> ile bağ: cameraserver\'ın beklediği <code>ICameraProvider</code> sürümü ile vendor\'ın sunduğu sürümün uyumu açılışta doğrulanmıştır — yoksa cihaz bu noktaya hiç gelmezdi. <strong>SELinux</strong> ile bağ ([[android-selinux]]): o HwBinder çağrısına politika izin verdiği için geçebildi.</p>'
   },
   lab: {
     intro: 'Bir uygulama ivmeölçer (accelerometer) verisi ister. Sağda sistem tarafı, Treble sınırı ve vendor tarafını; çağrının Binder üzerinden donanıma inişini izle. Alttan Treble öncesi/sonrası farkını da görebilirsin.',
@@ -146,41 +220,39 @@ var MODULE = {
       if (s.cross && !pre) ATLAS.flash(document.getElementById('wall'), false);
     }
   },
-  underHood: {
-    html: '<p class="prose">Treble, donanım arayüzlerini bir arayüz tanım dili (IDL) ile standartlaştırır: önce <strong>HIDL</strong> (Android 8–12), sonra sade <strong>AIDL</strong>. Bu arayüzler bir vendor sürecinde uygulanır ve <code>hwservicemanager</code> (HIDL) ya da normal <code>servicemanager</code> (AIDL) üzerinden bulunur. Katmanlar:</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Katman</th><th>Kime ait</th><th>Görevi</th></tr></thead><tbody>' +
-      '<tr><td><b>Uygulama / framework</b></td><td>Sistem (AOSP)</td><td>Standart API (SensorManager vb.); donanımdan habersiz</td></tr>' +
-      '<tr><td><b>Sistem servisi</b></td><td>Sistem (AOSP)</td><td>İsteği toplar, HAL arayüzünü (AIDL) çağırır (ör. sensorservice)</td></tr>' +
-      '<tr><td><b>HAL arayüzü</b></td><td>Sözleşme (AIDL/HIDL)</td><td>Sürüm kontrollü metot imzaları; Treble sınırı</td></tr>' +
-      '<tr><td><b>HAL uygulaması</b></td><td>Vendor (/vendor)</td><td>Çipe özel kod; ayrı süreçte, Binder üzerinden erişilir</td></tr>' +
-      '<tr><td><b>Çekirdek sürücüsü</b></td><td>Vendor / çekirdek</td><td>Gerçek donanımı sürer</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Bölümler modülüyle bağ: Treble ayrımı fiziksel olarak <code>/system</code> ve <code>/vendor</code> bölümlerinde yaşar; biri AOSP güncellemesiyle, diğeri SoC üreticisiyle gelir. <strong>VINTF</strong> (Vendor Interface) manifestleri açılışta iki tarafın arayüz sürümlerinin uyumlu olduğunu doğrular — uyumsuzsa cihaz başlamaz. Binder modülüyle bağ: Treble sınırını geçen her HAL çağrısı bir Binder transaksiyonudur.</p>'
-  },
   tryIt: {
     items: [
-      { h3: '1. Çalışan HAL\'leri listele', p: 'lshal, cihazdaki tüm HIDL/AIDL HAL arayüzlerini, hangi vendor sürecinin sunduğunu ve sürümünü gösterir.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell lshal', pre: '<span class="c">$</span> adb shell lshal\n<span class="c"># Arayüz                                   Sürüm  Sunan süreç</span>\nandroid.hardware.sensors.ISensors          <span class="g">2</span>    <span class="g">android.hardware.sensors-service</span>\nandroid.hardware.camera.provider.ICamera.. <span class="g">2</span>    vendor.camera-provider\nandroid.hardware.audio.core.IModule         <span class="g">1</span>    android.hardware.audio.service\n<span class="c"># her satır: sistemin çağırdığı arayüz → vendor süreci</span>' }] },
-      { h3: '2. VINTF uyumunu gör', p: 'Sistem ve vendor arayüz manifestleri; açılışta bunların uyumu doğrulanır.',
-        shells: [{ label: 'adb (temsilî)', copy: 'adb shell cat /vendor/etc/vintf/manifest.xml', pre: '<span class="c">$</span> adb shell cat /vendor/etc/vintf/manifest.xml\n<span class="c">&lt;!-- vendor\'ın sunduğu HAL sürümleri; --&gt;</span>\n<span class="c">&lt;!-- /system/etc/vintf içindeki matrix ile eşleşmeli --&gt;</span>' }] }
+      { h3: '1. Çalışan HAL\'leri listele (lshal)', p: 'Deney (cihaz/emülatör + adb gerekir): lshal, cihazdaki tüm HAL arayüzlerini, taşımayı (hwbinder = HIDL, passthrough = aynı-süreç, AIDL ayrı listelenir) ve hangi vendor sürecinin (PID) sunduğunu gösterir. Sürümler ve satırlar cihaza göre değişir.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell lshal', pre: '<span class="c">$</span> adb shell lshal\n<span class="c"># Interface                                        Transport   Server(PID)</span>\nandroid.hardware.sensors@2.1::ISensors/default     <span class="g">hwbinder</span>    1987\nandroid.hardware.graphics.allocator@4.0::IAllocator <span class="g">hwbinder</span>    742\nandroid.hardware.camera.provider@2.6::ICameraProv.. <span class="g">hwbinder</span>    1021\nandroid.hardware.audio... (AIDL)                   <span class="y">binder</span>      1555\n<span class="c"># her satır: sistemin çağırdığı arayüz → onu sunan vendor süreci</span>\n<span class="c"># hwbinder = HIDL HAL (/dev/hwbinder); AIDL HAL\'leri normal binder\'da</span>' }] },
+      { h3: '2. Bir HAL\'in iç durumunu dök (lshal debug)', p: 'Deney (cihaz gerekir): lshal debug, belirtilen arayüzün HAL\'ine bağlanıp debug bilgisini döker (HAL\'in debug() metodu). HAL\'e özel; çıktı vendor uygulamasına göre değişir.',
+        shells: [{ label: 'adb · deney (cihaz) · temsilî çıktı', copy: 'adb shell lshal debug android.hardware.sensors@2.1::ISensors/default', pre: '<span class="c">$</span> adb shell lshal debug android.hardware.sensors@2.1::ISensors/default\n<span class="c"># HAL\'in kendi debug() dökümü (vendor\'a özel):</span>\nActive sensors: accel(0.01s), gyro(0.005s), proximity\nSensor direct channels: 0\n<span class="c"># içerik tamamen HAL uygulamasına bağlıdır</span>' }] },
+      { h3: '3. HwBinder aygıt düğümünü gör', p: 'Deney (cihaz gerekir): HAL\'lerin bindiği HwBinder domain\'inin character device olarak nasıl göründüğünü incele. İzinler, major/minor ve tam yol cihaza/çekirdeğe göre değişir; modern cihazlarda binderfs\'ten gelebilir.',
+        shells: [{ label: 'adb · deney (cihaz/emülatör) · temsilî çıktı', copy: 'adb shell ls -l /dev/hwbinder', pre: '<span class="c">$</span> adb shell ls -l /dev/hwbinder\ncrw-rw-rw- 1 root root  10,  55 ... <span class="g">/dev/hwbinder</span>\n<span class="c"># "c" = character device; HIDL HAL domain\'i (ad servisi: hwservicemanager)</span>\n<span class="c"># karşılaştır: /dev/binder (framework↔app), /dev/vndbinder (vendor↔vendor)</span>' }] },
+      { h3: '4. Kamera HAL\'ini framework servisinden gör (dumpsys)', p: 'Deney (cihaz gerekir): dumpsys media.camera, cameraserver\'ın durumunu döker — kaç kamera cihazı var, hangi camera provider HAL\'i ve sürümü bağlı. Framework\'ün HAL\'i nasıl gördüğünü somut olarak gösterir. Çıktı uzundur; cihaza göre değişir.',
+        shells: [{ label: 'adb · deney (cihaz) · temsilî (kısaltılmış) çıktı', copy: 'adb shell dumpsys media.camera', pre: '<span class="c">$</span> adb shell dumpsys media.camera\n== Camera service state ==\nNumber of camera devices: 2\nAvailable Camera Devices:\n  [ID 0] facing BACK  orientation 90\n  [ID 1] facing FRONT orientation 270\nHAL provider: <span class="g">android.hardware.camera.provider@2.6</span>\n  Camera HAL device status: ...\n<span class="c"># cameraserver (sistem) ↔ camera provider HAL (vendor) köprüsü burada görünür</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'Treble, Android güncellemelerini neden kolaylaştırdı?', opts: ['HAL\'leri sildi', 'Sistem ile vendor kodunu ayırdı', 'Binder\'ı kaldırdı'], answer: 'Sistem ile vendor kodunu ayırdı',
-        ok: 'Doğru. Sistem (/system) ve vendor (/vendor) ayrı güncellenebilir hale geldi; AOSP güncellemesi vendor kodunu yeniden derlemeyi gerektirmez.', no: 'İpucu: Treble öncesi HAL framework ile aynı süreçteydi; Treble neyi ayırdı?' },
-      { q: 'Treble sonrası bir HAL çağrısı sistemden vendor sürecine nasıl geçer?', opts: ['Doğrudan fonksiyon çağrısı', 'Binder (HIDL/AIDL)', 'Dosya paylaşımı'], answer: 'Binder (HIDL/AIDL)',
-        ok: 'Doğru. HAL\'ler ayrı süreçte çalışır; sınırı Binder transaksiyonu ile geçer. Bu yüzden Binder, Treble\'ın da temelidir.', no: 'İpucu: ayrı süreçler arası iletişim Android\'de hangi mekanizmayla olur?' },
-      { q: 'VINTF ne işe yarar?', opts: ['Vendor HAL sürümlerinin sistemle uyumunu doğrular', 'Uygulamaları imzalar', 'Belleği şifreler'], answer: 'Vendor HAL sürümlerinin sistemle uyumunu doğrular',
-        ok: 'Doğru. Açılışta sistem ve vendor arayüz sürümleri eşleşmezse cihaz başlamaz; bu, ayrı güncellenen iki tarafın tutarlılığını garanti eder.', no: 'İpucu: sistem ve vendor ayrı güncelleniyorsa, uyumlu olduklarını kim kontrol eder?' }
+      { q: 'Treble öncesi (legacy) HAL\'ler nasıl çalışırdı ve asıl sorun neydi?', opts: ['Ayrı süreçte, Binder üzerinden', 'Framework sürecine dlopen edilen .so olarak; her OS güncellemesi vendor recompile isterdi', 'Çekirdek modülü olarak'], answer: 'Framework sürecine dlopen edilen .so olarak; her OS güncellemesi vendor recompile isterdi',
+        ok: 'Doğru. Legacy HAL framework process\'ine yüklenen bir .so idi; aynı bellek/domain. Sıkı bağ yüzünden her framework güncellemesi vendor kodunu yeniden derlemeyi gerektiriyordu.', no: 'İpucu: Treble\'dan ÖNCE HAL framework ile aynı süreçteydi. Bu neden güncellemeyi zorlaştırır?' },
+      { q: 'HIDL HAL\'leri hangi Binder domain ve ad servisi üzerinden bulunur?', opts: ['/dev/binder · servicemanager', '/dev/hwbinder · hwservicemanager', '/dev/vndbinder · vndservicemanager'], answer: '/dev/hwbinder · hwservicemanager',
+        ok: 'Doğru. HIDL HAL\'leri /dev/hwbinder domain\'inde çalışır ve hwservicemanager üzerinden bulunur — HAL\'lerin "üstünde durduğu" taşıma budur. (Kararlı AIDL HAL\'leri ise normal servicemanager\'a geçti.)', no: 'İpucu: HAL\'ler için ayrılmış özel bir binder domain\'i ve ad servisi var.' },
+      { q: 'Kararlı AIDL\'de bir arayüzün system/vendor sınırını geçebilmesi neyle işaretlenir?', opts: ['@VintfStability (ve dondurulmuş sürüm)', '@Deprecated', 'passthrough modu'], answer: '@VintfStability (ve dondurulmuş sürüm)',
+        ok: 'Doğru. @VintfStability bir AIDL arayüzünü Treble sınırında kullanılabilir yapar; karşılığında versiyonlanmak ve dondurulmak (frozen) zorundadır — HIDL\'in @1.0 katılığının AIDL karşılığı.', no: 'İpucu: HIDL deprecate edildi; yeni HAL\'ler kararlı AIDL ile yazılır ve bir anotasyon sınır-geçişini işaretler.' },
+      { q: 'VINTF ne işe yarar?', opts: ['Uygulamaları imzalar', 'Belleği şifreler', 'system ve vendor manifest\'leri ile compatibility matrix\'lerini eşleştirip arayüz uyumunu açılışta/OTA\'da doğrular'], answer: 'system ve vendor manifest\'leri ile compatibility matrix\'lerini eşleştirip arayüz uyumunu açılışta/OTA\'da doğrular',
+        ok: 'Doğru. Her taraf sunduğunu (manifest) ve gerektirdiğini (compatibility matrix) bildirir; VINTF bunları çapraz eşleştirir. Uyumsuzsa cihaz o güncellemeyi almaz veya başlamaz — ayrı güncellenen iki tarafın tutarlılık garantisi.', no: 'İpucu: system ve vendor ayrı güncelleniyorsa, uyumlu olduklarını kim ve neyle kontrol eder?' }
     ]
   },
-  next: { eyebrow: 'Sıradaki · Android Modül 21', title: 'Grafik ve giriş mimarisi', desc: 'Bir dokunuş olayı ekrana nasıl ulaşır, bir kare SurfaceFlinger ile nasıl çizilir?' },
+  next: { eyebrow: 'Sıradaki · Android Modül 21', title: 'Grafik ve giriş mimarisi', desc: 'Bir dokunuş olayı ekrana nasıl ulaşır, bir kare SurfaceFlinger ile nasıl çizilir? Gralloc tamponları burada devreye girer.' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt IV, Bölüm 1' },
-    { href: 'https://source.android.com/docs/core/architecture/hal', text: 'AOSP — HAL' },
-    { href: 'https://source.android.com/docs/core/architecture/vintf', text: 'AOSP — Treble ve VINTF' },
-    { href: 'https://source.android.com/docs/core/architecture/aidl/aidl-hals', text: 'AOSP — AIDL HAL\'ler' }
+    { href: 'https://source.android.com/docs/core/architecture/hal', text: 'AOSP — HAL overview', note: 'HAL tanımı, legacy vs binderized (birincil)' },
+    { href: 'https://source.android.com/docs/core/architecture/hidl', text: 'AOSP — HIDL', note: '.hal, sürümleme, passthrough/binderized' },
+    { href: 'https://source.android.com/docs/core/architecture/aidl/aidl-hals', text: 'AOSP — AIDL for HALs', note: '@VintfStability, HIDL\'den geçiş' },
+    { href: 'https://source.android.com/docs/core/architecture/vintf', text: 'AOSP — VINTF', note: 'manifest + compatibility matrix, OTA uyumu' },
+    { href: 'https://source.android.com/docs/core/architecture/hidl/binder-ipc', text: 'AOSP — HwBinder IPC', note: '/dev/hwbinder, hwservicemanager' },
+    { href: 'https://source.android.com/docs/core/architecture', text: 'AOSP — Android mimarisi', note: 'Treble ve yığın bağlamı' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'HAL / Binder (paraphrase)' }
   ],
   pageTitle: 'HAL ve Treble'
 };

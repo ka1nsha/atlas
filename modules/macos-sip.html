@@ -26,8 +26,18 @@
 .sverdict.ok { background: var(--ok-soft); color: var(--ok); } .sverdict.ok .d { background: var(--ok); }
 .sverdict.bad { background: var(--bad-soft); color: var(--bad); } .sverdict.bad .d { background: var(--bad); }
 .sverdict.wait { background: var(--sunk); color: var(--muted); } .sverdict.wait .d { background: var(--muted); }
+/* derinlemesine: csr bit şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -35,11 +45,11 @@ var MODULE = {
   crumbs: 'macos › sip ve tcc › modül 18',
   eyebrow: 'Modül 18 · macOS / iOS · Üst katman savunma',
   titleHTML: '<code>SIP</code> ve <code>TCC</code>: root\'un bile yapamadıkları',
-  lede: 'Klasik Unix\'te root her şeyi yapabilir. macOS buna iki duvar ekler: SIP (System Integrity Protection) sistem dosyalarını root\'tan bile korur; TCC (Transparency, Consent, Control) uygulamaların kullanıcı verisine erişimini açık onaya bağlar. İkisi, imza/sandbox katmanlarının üstündeki son savunma hattıdır.',
-  meta: ['~15 dk', 'ön koşul: izinler, kod imzalama', 'bağlam: macOS'],
+  lede: 'Klasik Unix\'te root her şeyi yapabilir. macOS buna iki duvar ekler: SIP (System Integrity Protection) sistem dosyalarını root\'tan bile korur; TCC (Transparency, Consent, Control) uygulamaların kullanıcı verisine erişimini açık onaya bağlar. İkisi, imza/sandbox katmanlarının üstündeki son savunma hattıdır — ve ikisinin kararı da "kimliğe" değil, çekirdekteki bir yetki bayrağına ve bir onay kaydına bakar.',
+  meta: ['~35 dk', 'ön koşul: izinler, kod imzalama', 'bağlam: macOS', 'derinlik: Apple + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
-      'Geleneksel modelde bir saldırgan root olursa oyun biter: tüm dosyalar, tüm süreçler onundur. Apple bu varsayımı kırdı. <strong>SIP (System Integrity Protection)</strong>, "rootless" olarak da bilinir: korunan yollar (örneğin <code>/System</code>, <code>/usr</code> — <code>/usr/local</code> hariç) ve korunan süreçler, root dahil hiç kimse tarafından değiştirilemez. Kontrol çekirdektedir; karar bir yetki bayrağına (csr flags) ve dosyanın "restricted" işaretine bakar.',
+      'Geleneksel modelde bir saldırgan root olursa oyun biter: tüm dosyalar, tüm süreçler onundur. Apple bu varsayımı kırdı. <strong>SIP (System Integrity Protection)</strong>, "rootless" olarak da bilinir (El Capitan / 10.11): korunan yollar (örneğin <code>/System</code>, <code>/usr</code> — <code>/usr/local</code> hariç) ve korunan süreçler, root dahil hiç kimse tarafından değiştirilemez. Kontrol çekirdektedir; karar bir yetki bayrağına (csr flags) ve dosyanın "restricted" işaretine bakar.',
       '<strong>TCC (Transparency, Consent, Control)</strong> farklı bir soruyu çözer: ayrıcalık değil, <em>mahremiyet</em>. Bir uygulama imzalı ve sandbox içinde olabilir ama yine de kameraya, mikrofona, kişilere veya Masaüstü klasörüne erişmek için <em>kullanıcının</em> açık onayını almak zorundadır. Bu onaylar <code>TCC.db</code>\'de saklanır; verilen izin, kullanıcı geri alana kadar hatırlanır.'
     ],
     ideas: [
@@ -121,66 +131,161 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: root'un bittiği yer",
-    html: `<p class="lead">macOS'un üst katman savunması iki ayağa dayanır: SIP sistemin kendisini root'tan bile korur, TCC ise kullanıcının verisini uygulamalardan korur. İkisi de "kim olduğuna" değil "neye izin verildiğine" bakar — klasik Unix'in root-her-şeyi-yapar modelinin kırıldığı yer burasıdır.</p>
+    html: `<p class="lead">macOS'un üst katman savunması iki ayağa dayanır: <strong>SIP</strong> sistemin kendisini root'tan bile korur, <strong>TCC</strong> ise kullanıcının verisini uygulamalardan korur. İkisi de "kim olduğuna" değil "neye izin verildiğine" bakar — klasik Unix'in root-her-şeyi-yapar modelinin kırıldığı yer burasıdır. Bu bölüm o iki mekanizmayı Apple belgelerine, açık XNU kaynağına (<code>bsd/sys/csr.h</code>, <code>bsd/kern/kern_csr.c</code>) ve Jonathan Levin'in *OS Internals serisine dayanarak spec seviyesinde açar. Çalışan kodun imzalı olmasını sağlayan katman için [[macos-codesign]] ve [[macos-amfi]]; sürecin hangi kaynaklara erişebileceğini sınırlayan profil katmanı için [[macos-sandbox]].</p>
 
-<h3>1. SIP (System Integrity Protection / rootless)</h3>
-<p>Klasik Unix'te root (UID 0) her şeyi yapabilir. SIP bunu kırar: kernel, root olsan bile belirli kritik yolları ve process'leri korur. Koruma kimliğe değil, dosya/process üzerindeki işarete ve csr flag'lerine bakar.</p>
-<div class="manpage src-apple"><div class="ref">Apple Platform Security · SIP</div><p class="orig">SIP restricts components to read-only in specific critical file system locations.</p><p>SIP, kritik sistem konumlarını (/System, /bin, /sbin, /usr — ama /usr/local hariç) salt okunur yapar. root bile bu yolları değiştiremez; yazma denemesi EPERM ile reddedilir.</p></div>
-<div class="manpage src-apple"><div class="ref">Apple Platform Security · SIP</div><p class="orig">macOS applies this security policy to every process running on the system.</p><p>Politika istisnasız her process'e uygulanır — administrative privilege (root) bir muafiyet sağlamaz. SIP ayrıca korunan process'leri debug etmeyi, unsigned kext yüklemeyi ve boot-args ile kernel'i gevşetmeyi de engeller.</p></div>
+<h3>1. SIP: root'un yetmediği an</h3>
+<p>Klasik Unix'te root (UID 0) her şeyi yapabilir: bu, güvenlik modelinin tek bir noktaya (bir süreç root olabildi mi?) indirgenmesi demektir. SIP bu varsayımı kırar: El Capitan'dan (10.11, 2015) beri çekirdek, çağıran root olsa bile belirli kritik yolları ve process'leri korur. En önemli ayrım şudur: <strong>koruma dosya izni (permission) değildir</strong>. root zaten her dosyanın sahibi gibi davranabilir; SIP bu yüzden izin bitlerinin <em>üstünde</em>, doğrudan çekirdeğin VFS yolunda, dosya/process üzerindeki bir işarete ve bir yapılandırma bayrağına bakarak çalışır.</p>
+<div class="manpage src-apple"><div class="ref">Apple Platform Security · System Integrity Protection</div><p class="orig">System Integrity Protection restricts the root account... limiting the actions that the root user can perform on protected parts of the operating system.</p><p>SIP, root hesabının bile sistemin korunan parçaları üzerinde yapabileceklerini kısıtlar. Yani "yönetici yetkisi" (administrative privilege) artık bir muafiyet değildir: politika istisnasız her process'e uygulanır. Yazma denemesi <code>EPERM</code> (Operation not permitted) ile reddedilir.</p></div>
+<p>SIP üç ayrı şeyi birden korur ve bunların hepsi tek bir çatı altında toplanır: <strong>(1) dosya sistemi bütünlüğü</strong> (korunan yollara yazma yasak), <strong>(2) çalışma-zamanı bütünlüğü</strong> (korunan process'leri debug etme / koda enjeksiyon yasak, imzasız kext yükleme yasak) ve <strong>(3) çekirdek yapılandırması</strong> (korunan NVRAM değişkenleri, <code>boot-args</code> gibi gevşetmeler yasak). Bu yüzden SIP yalnızca bir "salt-okunur klasör" değil, bütün bir güven zincirinin alt katıdır.</p>
 
-<h3>2. SIP nasıl işaretlenir ve yapılandırılır</h3>
-<div class="deflist">
-<div><dt>restricted flag</dt><dd><code>com.apple.rootless</code> extended attribute (xattr) ile işaretlenen dosya/dizinler korunur; işaret dosya sisteminde taşınır, sahiplik veya izin bitlerinden bağımsızdır.</dd></div>
-<div><dt>csr flags</dt><dd>CSR_ALLOW_* bit'leri SIP'in hangi kısımlarının gevşediğini belirler (ör. CSR_ALLOW_UNRESTRICTED_FS, CSR_ALLOW_TASK_FOR_PID). NVRAM'de saklanır.</dd></div>
-<div><dt>csrutil</dt><dd>SIP durumunu gösterir/değiştirir — ama yalnızca Recovery ortamından. Çalışan sistemden kapatılamaz, ki bir saldırgan onu basitçe devre dışı bırakamasın.</dd></div>
+<h3>2. csr flags: tek bir bitfield'de bütün politika</h3>
+<p>SIP'in "ne kadar açık" olduğu tek bir yerde kodlanır: <strong>csr (configurable security restrictions)</strong> bitfield'i. Bu değer <code>csr-active-config</code> adıyla NVRAM'de (açılış belleği) saklanır; çekirdek onu açılışta okur ve her hassas işlemden önce <code>csr_check()</code> ile sınar. Her bir bit, SIP'in bir parçasını <em>gevşetir</em> — yani bit <strong>set ise o kısıtlama kalkar</strong>. SIP tam açıkken değer 0'dır (hiçbir gevşetme yok).</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">bit 0</span><span class="nm">UNTRUSTED_KEXTS</span></div>
+  <div class="bitcell sec"><span class="r">bit 1</span><span class="nm">UNRESTRICTED_FS</span></div>
+  <div class="bitcell sec"><span class="r">bit 2</span><span class="nm">TASK_FOR_PID</span></div>
+  <div class="bitcell sec"><span class="r">bit 3</span><span class="nm">KERNEL_DEBUGGER</span></div>
+  <div class="bitcell"><span class="r">bit 4</span><span class="nm">APPLE_INTERNAL</span></div>
+  <div class="bitcell sec"><span class="r">bit 5</span><span class="nm">UNRESTRICTED_DTRACE</span></div>
+  <div class="bitcell sec"><span class="r">bit 6</span><span class="nm">UNRESTRICTED_NVRAM</span></div>
+  <div class="bitcell"><span class="r">bit 7</span><span class="nm">DEVICE_CONFIG</span></div>
+  <div class="bitcell"><span class="r">bit 8</span><span class="nm">ANY_RECOVERY_OS</span></div>
+  <div class="bitcell"><span class="r">bit 9</span><span class="nm">UNAPPROVED_KEXTS</span></div>
+  <div class="bitcell"><span class="r">bit 11</span><span class="nm">UNAUTH_ROOT</span></div>
+  <span class="legend">csr-active-config bitleri (XNU bsd/sys/csr.h). Bit set = o kısıtlama gevşer. SIP tam açık → değer 0x0. <code>csrutil disable</code> tipik olarak dosya sistemi + kext + nvram bitlerini birden açar.</span>
 </div>
-
-<h3>3. TCC (Transparency, Consent, Control)</h3>
-<p>SIP sistemi korur; TCC kullanıcının verisini korur. Bir uygulama Camera, Microphone, Contacts, Full Disk Access veya Screen Recording gibi hassas kaynaklara erişmek istediğinde sistem bunu keser ve kullanıcıya açık bir consent istemi gösterir. Karar <code>tccd</code> adlı userspace daemon tarafından yönetilir ve <code>TCC.db</code>'de saklanır; bu veritabanının kendisi SIP korumalıdır, yani bir uygulama kendine izin yazamaz. (Kaynak: Apple Platform Security.)</p>
 <div class="deflist">
-<div><dt>protected data</dt><dd>Camera, Microphone, Location, Contacts, Calendar, Photos, Full Disk Access, Screen Recording, Accessibility — her biri ayrı bir consent gerektirir.</dd></div>
-<div><dt>tccd</dt><dd>Consent kararlarını yöneten userspace daemon; onay istemini gösterir ve sonucu TCC.db'ye yazar.</dd></div>
-<div><dt>TCC.db</dt><dd>Hangi uygulamanın neye izinli olduğunu tutar; SIP korumalı olduğu için elle veya uygulama tarafından düzenlenemez.</dd></div>
+<div><dt>CSR_ALLOW_UNRESTRICTED_FS</dt><dd>bit 1 — set ise korunan yollara yazma serbesttir. SIP'in dosya-sistemi ayağını kapatan asıl bit budur.</dd></div>
+<div><dt>CSR_ALLOW_TASK_FOR_PID</dt><dd>bit 2 — set ise <code>task_for_pid()</code> ile başka (korumalı) process'lerin task port'u alınabilir, yani belleği okunup yazılabilir. Task port modeli için [[macos-mach-ports]].</dd></div>
+<div><dt>CSR_ALLOW_UNTRUSTED_KEXTS</dt><dd>bit 0 — set ise imzasız/güvenilmeyen kernel extension yüklenebilir. Çekirdek içine kod sokmanın klasik yolu olduğu için kapalı tutulur.</dd></div>
+<div><dt>CSR_ALLOW_KERNEL_DEBUGGER</dt><dd>bit 3 — set ise çekirdek hata ayıklayıcı bağlanabilir. Kapalıyken canlı çekirdek incelenemez.</dd></div>
+<div><dt>CSR_ALLOW_UNRESTRICTED_NVRAM</dt><dd>bit 6 — set ise korunan NVRAM değişkenleri (ör. <code>boot-args</code>) yazılabilir; açılış parametreleriyle sistemi gevşetmeyi engeller.</dd></div>
+<div><dt>CSR_ALLOW_UNAUTHENTICATED_ROOT</dt><dd>bit 11 — Big Sur ile gelen imzalı sistem birimi (Signed System Volume) doğrulamasını gevşetir; mühürlü sistem anlık görüntüsünü değiştirmeye izin verir.</dd></div>
 </div>
+<div class="manpage src-code"><div class="ref">bsd/sys/csr.h — CSR_ALLOW_* · csr_check()</div><p>XNU, bu bayrakları <code>CSR_ALLOW_UNTRUSTED_KEXTS</code>, <code>CSR_ALLOW_UNRESTRICTED_FS</code>, <code>CSR_ALLOW_TASK_FOR_PID</code> gibi <code>(1 &lt;&lt; n)</code> sabitleri olarak tanımlar. Çekirdek bir kısıtlamayı sınarken <code>csr_check(CSR_ALLOW_...)</code> çağırır: ilgili bit set ise 0 (izin), değilse sıfırdan farklı (ret) döner. Aktif değer <code>csr_get_active_config()</code> ile okunur; kaynağı NVRAM'deki <code>csr-active-config</code>'tir.</p></div>
 
-<h3>4. Birlikte: katmanlı savunma</h3>
-<p>SIP ve TCC farklı katmanlarda ama aynı felsefeyle çalışır: ayrıcalık (root) artık tek başına yetki anlamına gelmez. Bir saldırgan root elde etse bile SIP korumalı sistemi değiştiremez, TCC korumalı veriye kullanıcı onayı olmadan erişemez. Bu yüzden modern macOS saldırıları genellikle bir SIP/TCC bypass'ına odaklanır — böyle bir bypass'ın NE başarması gerektiği (korumalı bir yola yazmak, consent olmadan veriye erişmek) kavramsal olarak Ofansif izlekte ele alınır; bu modül yalnızca savunma mekanizmasını anlatır.</p>`
+<h3>3. Korunan yollar ve "restricted" işareti</h3>
+<p>SIP her şeyi korumaz; korunan ağacın ne olduğu iki mekanizmayla belirlenir. Birincisi <strong>yol listesi</strong>: <code>/System</code>, <code>/bin</code>, <code>/sbin</code>, <code>/usr</code> (ama <code>/usr/local</code> hariç) ve Apple'ın önceden kurduğu uygulamalar korunur; <code>/usr/local</code>, <code>/Applications</code> (kullanıcı kurulumları), <code>/Library</code>'nin bir kısmı ve kullanıcının ev dizini korunmaz — üçüncü taraf yazılımın yaşayabileceği yer burasıdır. Korumadan muaf bırakılacak yollar <code>/System/Library/Sandbox/rootless.conf</code> ve eşlik eden plist'lerle yapılandırılır.</p>
+<p>İkincisi <strong>dosya üzerindeki işaret</strong>: SIP korumalı dosya ve dizinler <code>SF_RESTRICTED</code> adlı bir BSD dosya bayrağı taşır. Bu bayrak sahiplik ya da izin bitlerinden bağımsızdır ve dosya sisteminde dosyayla birlikte taşınır; <code>ls -lO</code> çıktısında <code>restricted</code> olarak görünür. Bununla ilişkili olarak dizinler <code>com.apple.rootless</code> adlı bir extended attribute (xattr) ile bir "policy" adına bağlanabilir. Bir yola yazmak isteyen süreç, ancak uygun bir <strong>entitlement</strong>'a (ör. <code>com.apple.rootless.install.heritable</code>) sahipse — ki bunu yalnızca Apple'ın imzaladığı installer bileşenleri taşır — bu işareti aşabilir.</p>
+<div class="manpage src-code"><div class="ref">bsd/sys/stat.h — SF_RESTRICTED (0x00080000)</div><p>Çekirdek, yazılması için entitlement gereken dosyaları <code>SF_RESTRICTED</code> "super-user + entitlement" bayrağıyla işaretler (<code>chflags</code> ailesiyle görünen <code>restricted</code> bayrağı). VFS yetkilendirme yolu bir yazma/silme isteğinde bu bayrağı görürse, çağıran root olsa bile uygun entitlement ya da gevşetilmiş csr olmadan işlemi <code>EPERM</code> ile reddeder. Aynı başlıkta <code>SF_IMMUTABLE</code>, <code>SF_DATALESS</code> gibi komşu bayraklar da vardır.</p></div>
+
+<h3>4. csrutil ve recoveryOS: neden canlı sistemden kapatılamaz</h3>
+<p>SIP durumunu gösteren ve değiştiren araç <code>csrutil</code>'dir. Kritik tasarım kararı şudur: SIP yalnızca <strong>recoveryOS</strong>'tan (kurtarma ortamı) değiştirilebilir, çalışan normal sistemden değil. <code>csrutil disable</code> komutunu açık sistemde çalıştırırsanız reddedilir; makineyi kurtarma moduna almanız gerekir. Mantık doğrudan tehdit modelinden gelir: eğer SIP çalışan sistemden kapatılabilseydi, root elde eden bir saldırgan tek komutla tüm korumayı devre dışı bırakırdı. SIP'i kapatmak için saldırganın <em>fiziksel</em> olarak makineyi yeniden başlatıp kurtarmaya girmesi gerekir — uzaktan bir açıktan sömürüde pratikte erişilemez bir adım.</p>
+<p>Bu nokta güven zincirini açılışa bağlar: csr değeri NVRAM'dedir ve açılışta okunur; onu kimin yazabileceği ve recoveryOS'un kendisinin bütünlüğü, güvenli açılış zincirinin konusudur. Apple Silicon'da bu, imzalı birim ve boot policy ile iç içedir: [[macos-secureboot]]. Yani "SIP'i kapat" demek, aslında güvenli açılış politikasını gevşetmek demektir.</p>
+<div class="manpage src-apple"><div class="ref">Apple · System Integrity Protection yapılandırması</div><p class="orig">The csrutil command, available in the Recovery OS, can be used to disable parts of System Integrity Protection.</p><p>Kurtarma ortamındaki <code>csrutil</code> SIP'in parçalarını kapatmaya yarar; normal çalışan macOS'tan bu yapılamaz. Komut değişikliği <code>csr-active-config</code> NVRAM değişkenine yazar ve yeniden başlatıldığında etkinleşir. Bu kasıtlı sürtünme, çalışan bir sistemi ele geçiren saldırganın SIP'i tek adımda kapatmasını önler.</p></div>
+
+<h3>5. SIP neyi daha korur: kext, task_for_pid, debug, dtrace</h3>
+<p>Dosya korumasının ötesinde SIP, saldırganın root'u kötüye kullanmak için ihtiyaç duyduğu birkaç klasik primitifi birden kapatır:</p>
+<div class="deflist">
+<div><dt>İmzasız kext yükleme</dt><dd>Çekirdek içine kod sokmanın en doğrudan yolu bir kernel extension yüklemektir. SIP açıkken yalnızca uygun imza/onaya sahip kext'ler yüklenir (<code>CSR_ALLOW_UNTRUSTED_KEXTS</code> kapalı). İmza ve trust cache tarafı: [[macos-amfi]].</dd></div>
+<div><dt><code>task_for_pid</code> kısıtı</dt><dd>Başka bir sürecin task port'una send hakkı almak, o sürecin belleğini okuyup yazmak demektir. SIP, korunan (Apple-imzalı, özellikle platform) process'ler için bunu engeller — PID'in sahibi siz olsanız bile. Port modeli: [[macos-mach-ports]].</dd></div>
+<div><dt>Korunan process'leri debug</dt><dd>SIP korumalı process'lere <code>ptrace</code>/Mach exception yoluyla bağlanıp koda enjeksiyon yapmak engellenir. Bu, "güvenilir" bir sürecin kimliğini çalıp onun yetkilerini miras almayı zorlaştırır.</dd></div>
+<div><dt>Kısıtlı dtrace ve NVRAM</dt><dd>Sistem process'lerinin dtrace ile izlenmesi ve korunan NVRAM değişkenlerinin (ör. <code>boot-args</code>) yazılması kısıtlanır — her biri ayrı bir csr bitiyle kontrol edilir.</dd></div>
+</div>
+<p>Toplamda SIP, "root oldum, şimdi çekirdeğe/başka sürece kod sokayım" zincirinin her halkasını ayrı ayrı keser. Bu yüzden modern macOS'ta root elde etmek, eskiden olduğu gibi oyunun sonu değildir.</p>
+
+<h3>6. TCC: mahremiyet katmanı (SIP'e dik)</h3>
+<p>SIP sistemi korur; <strong>TCC (Transparency, Consent, Control)</strong> kullanıcının verisini korur. İkisi diktir (orthogonal): SIP bir dosyayı root'tan korurken, TCC imzalı ve "yetkili" bir uygulamayı bile kullanıcının izni olmadan kameradan uzak tutar. TCC Mavericks'te (10.9) küçük bir kümeyle başladı (Kişiler, Takvim), Mojave'de (10.14) kamera, mikrofon, otomasyon ve ekran kaydını kapsayacak şekilde büyüdü.</p>
+<p>Bir uygulama hassas bir kaynağa eriştiğinde (ör. <code>AVCaptureDevice</code> ile kamera), sistem bu isteği keser ve kararı <code>tccd</code> adlı kullanıcı-alanı (userspace) daemon'a devreder. <code>tccd</code> kaydı kontrol eder; yoksa kullanıcıya bir onay istemi (consent prompt) gösterir. İstemdeki açıklama metni (purpose string), uygulamanın <code>Info.plist</code>'inde zorunlu olan <code>NSCameraUsageDescription</code> gibi bir anahtardan gelir — bu anahtar yoksa istem gösterilemez ve erişim başarısız olur.</p>
+<div class="manpage src-apple"><div class="ref">Apple Platform Security · Privacy controls (TCC)</div><p class="orig">Apps need explicit user consent to access the camera, microphone, and other sensitive resources.</p><p>Uygulamaların kameraya, mikrofona ve diğer hassas kaynaklara erişmesi için kullanıcının açık onayı gerekir. Onay bir kez verildiğinde hatırlanır ve kullanıcı Gizlilik ve Güvenlik ayarlarından geri alabilir. Karar <code>tccd</code> tarafından yönetilir ve bir veritabanında saklanır; bu katman kod imzası ve sandbox'tan ayrı, ek bir denetimdir.</p></div>
+
+<h3>7. TCC.db: onay nerede ve nasıl tutulur</h3>
+<p>TCC kararları SQLite veritabanlarında saklanır. İki ayrı kapsam vardır: <strong>kullanıcı başına</strong> <code>~/Library/Application Support/com.apple.TCC/TCC.db</code> (o kullanıcının kişisel kaynakları: kamera, mikrofon, kişiler, fotoğraflar…) ve <strong>sistem geneli</strong> <code>/Library/Application Support/com.apple.TCC/TCC.db</code> (Accessibility, Full Disk Access, Screen Recording gibi makine düzeyi izinler). Bu veritabanlarının kendisi de korunur: sistem DB'si SIP korumalıdır, kullanıcı DB'sini doğrudan okumak ise Full Disk Access gerektirir — yani <em>bir uygulama kendine izin yazamaz</em>.</p>
+<div class="deflist">
+<div><dt>access tablosu</dt><dd>Esas karar tablosu. Önemli sütunlar: <code>service</code> (hangi kaynak), <code>client</code> (uygulama kimliği), <code>client_type</code> (0 = bundle id, 1 = mutlak yol), <code>auth_value</code> (0 = red, 2 = izin; eski şemada boole) ve <code>csreq</code> (kod imzası gereksinimi blob'u).</dd></div>
+<div><dt>service dizeleri</dt><dd><code>kTCCServiceCamera</code>, <code>kTCCServiceMicrophone</code>, <code>kTCCServiceAddressBook</code>, <code>kTCCServicePhotos</code>, <code>kTCCServiceScreenCapture</code>, <code>kTCCServiceAccessibility</code>, <code>kTCCServiceSystemPolicyAllFiles</code> (Full Disk Access), <code>kTCCServiceAppleEvents</code> (otomasyon) — her biri ayrı bir satır/karar.</dd></div>
+<div><dt>csreq</dt><dd>Kaydın bağlı olduğu kod imzası gereksinimi. İzni yalnızca bundle id'ye değil, uygulamanın imzasına bağlar: aynı id'yi taşıyan ama imzası tutmayan (değiştirilmiş) bir ikili grantı miras alamaz. Kod imzası tarafı: [[macos-codesign]].</dd></div>
+</div>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt III (gizlilik ve TCC)</div><p>Levin'in tersine mühendislikle belgelediği gibi, TCC.db bir SQLite dosyasıdır ve asıl kararlar <code>access</code> tablosunda tutulur; satırlar (service, client) çiftiyle anahtarlanır ve bir <code>csreq</code> ile uygulamanın imzasına bağlanır. Şema Apple tarafından resmî olarak belgelenmez ve sürümler arası değişir; sütun adları ve <code>auth_value</code> kodlaması zamanla evrilmiştir. (paraphrase)</p></div>
+
+<h3>8. Kimlik + onay: TCC neden sadece "bundle id"ye güvenmez</h3>
+<p>TCC'nin inceliği, kararı iki şeye birden bağlamasıdır: <strong>kullanıcının onayı</strong> ve <strong>uygulamanın kimliği</strong>. Kimlik yalnızca bir bundle id dizesi olsaydı, saldırgan aynı id ile sahte bir uygulama hazırlayıp bir başkasına verilmiş izni çalabilirdi. Bunu önlemek için her grant <code>csreq</code> ile uygulamanın kod imzasına çapalanır: tccd erişim anında çağıran sürecin imzasını kayıttaki gereksinime karşı doğrular. İmza tutmazsa — ikili değiştirilmiş, yeniden imzalanmış ya da imzasızsa — eski karar uygulanmaz.</p>
+<p>Bu yüzden TCC, altındaki kod imzalama ve AMFI katmanına güvenir: "bu süreç gerçekten o uygulama mı?" sorusunun yanıtı oradan gelir ([[macos-codesign]], [[macos-amfi]]). Özel bir eksen de <strong>Full Disk Access</strong>'tir (<code>kTCCServiceSystemPolicyAllFiles</code>): bu izni alan bir uygulama, başka uygulamaların kapalı veri alanlarına — hatta kullanıcı TCC.db'sine — erişebildiği için, aslında "diğer tüm TCC izinlerinin üstünde" bir meta-yetkidir ve bu yüzden kullanıcı tarafından elle, Gizlilik ayarlarından verilir.</p>
+
+<h3>9. TCC bypass'ı bir hata sınıfı olarak (kavramsal/savunmacı)</h3>
+<p>TCC güçlü bir modeldir ama tarihsel olarak zengin bir açık sınıfı barındırmıştır. Bunları <em>kavramsal</em> olarak tanımak savunma için önemlidir; bu modül silahlandırılmış teknik vermez, yalnızca bir bypass'ın <em>neyi</em> başarması gerektiğini sınıflandırır:</p>
+<div class="deflist">
+<div><dt>İzin mirası (injection)</dt><dd>Zaten geniş TCC izni olan (ör. Full Disk Access'li) güvenilir bir uygulamaya kod enjekte edip onun izinlerini kullanmak. Savunma: enjeksiyonu engelleyen kod imzası/hardened runtime ve library validation.</dd></div>
+<div><dt>Veritabanını doğrudan yazmak</dt><dd>SIP kapalıysa ya da korunmayan bir yoldan TCC.db'ye kayıt eklemek. Savunma: DB'nin SIP/FDA ile korunması — bu yüzden "TCC.db'yi elle düzenle" yolu stock sistemde çalışmaz.</dd></div>
+<div><dt>Ortam/yol manipülasyonu</dt><dd>tccd'nin hangi dosyayı "kullanıcı TCC.db'si" saydığını (ör. <code>HOME</code> gibi bir değişkenle) şaşırtıp saldırganın kontrol ettiği bir DB'yi okutmak. Savunma: güvenilir yol çözümü ve değişkenlere güvenmeme.</dd></div>
+<div><dt>Yetkili Apple ikilisini kötüye kullanma</dt><dd>Belirli bir TCC istisnası/entitlement'ı olan sistem aracını, istenmeyen bir işi yapması için yönlendirmek (confused deputy). Savunma: entitlement'ların dar tutulması.</dd></div>
+</div>
+<p>Her biri aynı dersi verir: TCC'nin gücü, altındaki katmanların (SIP, kod imzası, sandbox) sağlamlığına bağlıdır — bir katman delinirse TCC de delinir. Bu bypass'ların silahlandırılmış analizi ve kamuya açık vaka incelemeleri Ofansif izlekte ele alınır; buradaki amaç mekanizmayı ve savunmanın neden böyle kurulduğunu anlamaktır.</p>
+
+<h3>10. Linux MAC ile karşılaştırma</h3>
+<p>SIP ve TCC'nin Linux'ta birebir karşılığı yoktur, ama akrabaları vardır. Zorunlu erişim denetimi (mandatory access control) tarafında Linux <strong>LSM</strong> (Linux Security Modules: SELinux, AppArmor) kullanır; macOS'un çekirdek-içi karşılığı <strong>MACF</strong>'tir (TrustedBSD kökenli) ve Sandbox ile AMFI birer MACF politikasıdır ([[macos-sandbox]], [[macos-bsd]]). SIP ise tek bir sabit politikadır — LSM'in genel çatısından çok, "belirli yolları/işlemleri kilitle" diyen özel bir kurallar kümesi gibidir. TCC'nin Linux'ta doğrudan bir eşi yoktur: kullanıcı-alanı, uygulama-başına, kod-imzasına bağlı bir onay katmanıdır; en yakın benzerleri Flatpak/Snap portalları ve mobil izin modelleridir.</p>
+<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Eksen</th><th>Linux</th><th>macOS</th></tr></thead><tbody>
+<tr><td>Zorunlu erişim denetimi (MAC)</td><td>LSM çatısı (SELinux/AppArmor) — [[linux-lsm]]</td><td>MACF (Sandbox, AMFI)</td></tr>
+<tr><td>Sistem bütünlüğü</td><td>dm-verity, salt-okunur <code>/usr</code>, IMA/EVM</td><td>SIP: restricted flag + csr + imzalı birim</td></tr>
+<tr><td>Kimden korur</td><td>çoğu model root'u <em>tam yetkili</em> sayar</td><td>SIP: root'u bile kısıtlar</td></tr>
+<tr><td>Kullanıcı mahremiyeti onayı</td><td>çekirdekte yerleşik eşi yok (portal/izin daemon'ları)</td><td>TCC: uygulama-başına, imzaya bağlı onay</td></tr>
+<tr><td>Politika nerede</td><td>çekirdek LSM kancaları + userspace politika</td><td>SIP: çekirdek (csr); TCC: userspace <code>tccd</code></td></tr>
+</tbody></table></div>
+<p>Özetle macOS, Unix'in tek-eksenli (uid/gid) güven modeline iki dik eksen ekler: <strong>sistem bütünlüğü</strong> (SIP, çekirdekte) ve <strong>kullanıcı mahremiyeti</strong> (TCC, userspace'te onayla). İkisi de "kimsin"den çok "neye izin var"a bakar — ve bu, aynı dönemde TrustedBSD/LSM geleneğinden doğan [[linux-lsm]] ile felsefi olarak akrabadır.</p>`
   },
   underHood: {
-    html: '<p class="prose">SIP ve TCC farklı katmanlarda çalışır ama ikisi de "kimliğe değil, politikaya" bakar. SIP kararı çekirdekte, dosya/süreç üzerindeki koruma işaretine ve csr bayraklarına göre verilir; TCC kararı ise kullanıcı-alanındaki <code>tccd</code> tarafından, kullanıcı onayına ve <code>TCC.db</code>\'ye göre yönetilir.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Koruma</th><th>Neyi korur</th><th>Nasıl yapılandırılır</th></tr></thead><tbody>' +
-      '<tr><td><b>SIP</b> (rootless)</td><td>Sistem dosyaları/süreçleri; root bile değiştiremez</td><td>Kurtarma modunda <code>csrutil enable/disable</code> (NVMRAM csr bayrakları)</td></tr>' +
-      '<tr><td><b>TCC</b></td><td>Kullanıcı verisi: kamera, mikrofon, kişiler, konum, disk</td><td>Kullanıcı onayı; Gizlilik ayarları; <code>tccutil reset</code></td></tr>' +
-      '<tr><td><b>Kod imzalama + AMFI</b></td><td>Çalışan kodun imzalı olması</td><td>İmza + trust cache (önceki modüller)</td></tr>' +
-      '<tr><td><b>Sandbox</b></td><td>Sürecin erişebildiği syscall/dosya/IPC kümesi</td><td>Seatbelt profilleri (sonraki modül)</td></tr>' +
+    html: '<p class="prose">SIP ve TCC farklı katmanlarda karar verir ama ikisi de "kimliğe değil, politikaya" bakar. SIP kararı <strong>çekirdekte</strong>, dosya/süreç üzerindeki koruma işaretine ve csr bayraklarına göre verilir; TCC kararı ise <strong>kullanıcı-alanındaki</strong> <code>tccd</code> tarafından, kullanıcı onayına ve <code>TCC.db</code>\'ye göre yönetilir. Aşağıda iki ayrı ayrıcalıklı işlemin izlediği denetim zinciri. (Fonksiyon ve dosya adları XNU sürümüne göre değişebilir; mantık ve sıralama sabittir. Kaynak: açık <code>apple-oss-distributions/xnu</code> ve Apple belgeleri.)</p>' +
+      '<p class="prose" style="margin-top:12px"><b>Zincir 1 — SIP:</b> root <code>/System</code> altında bir dosyayı silmek/yazmak istiyor.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">unlink() / open(O_WRONLY)</span><span class="where">libc → BSD syscall (EL0)</span><p>root sürecin kullanıcı-alanı çağrısı; korunan yoldaki dosyayı değiştirmek için çekirdeğe geçer.</p></div></li>' +
+      '<li class="boundary"><div>sistem çağrısı · kullanıcı → çekirdek (BSD, unix_syscall)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">vnode yetkilendirme</span><span class="where">bsd/vfs — vnode_authorize</span><p>VFS katmanı hedef vnode\'un bayraklarını okur: dosyada <code>SF_RESTRICTED</code> işareti var mı? Varsa klasik izin bitleri yetmez; SIP yolu devreye girer.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">MACF / rootless kancası</span><span class="where">mac_vnode_check_* · AppleSystemPolicy</span><p>MACF kancası (ve Apple\'ın sistem politikası) "bu yol/işaret SIP korumalı mı?" sorusunu sorar. Korumalıysa karar csr\'ye devredilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_csr.c" target="_blank" rel="noopener">csr_check(CSR_ALLOW_UNRESTRICTED_FS)</a><span class="where">bsd/kern/kern_csr.c</span><p>NVRAM\'den okunan <code>csr-active-config</code>\'e bakar. İlgili bit set değilse (SIP açık) kısıtlama yürürlüktedir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">entitlement kontrolü</span><span class="where">com.apple.rootless.install.heritable</span><p>Son şans: çağıranın kod imzasında korumalı yola yazmaya izin veren entitlement var mı? Bunu yalnızca Apple-imzalı installer bileşenleri taşır.</p></div></li>' +
+      '<li class="boundary"><div>hiçbiri yoksa → EPERM · çekirdek → EL0 (root olsa bile)</div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px"><b>Zincir 2 — TCC:</b> imzalı bir uygulama kameraya erişmek istiyor. Burada esas karar çekirdekte değil, userspace daemon\'da verilir.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">AVCaptureDevice erişimi</span><span class="where">uygulama · framework (EL0)</span><p>Uygulama hassas kaynağı (kamera) ister. Framework erişimi doğrudan açmaz; önce onay durumunu sorgular.</p></div></li>' +
+      '<li class="boundary"><div>XPC · framework → tccd (userspace daemon)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">tccd: kaydı ara</span><span class="where">com.apple.tccd</span><p>tccd ilgili TCC.db\'de (service=<code>kTCCServiceCamera</code>, client=bundle id) bir karar arar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">csreq ile imza doğrula</span><span class="where">kayıt ↔ kod imzası</span><p>Kayıt varsa, çağıran sürecin imzası kayıttaki <code>csreq</code> gereksinimine uyuyor mu diye bakılır. Uymazsa karar uygulanmaz. İmza tarafı: koda bağlı güven ([[macos-codesign]]).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kayıt yoksa → kullanıcıya sor</span><span class="where">consent prompt · purpose string</span><p>tccd, Info.plist\'teki açıklama metniyle onay istemini gösterir. Kararı kullanıcı verir; sonuç TCC.db\'ye yazılır.</p></div></li>' +
+      '<li class="boundary"><div>karar framework\'e döner · izin varsa kamera açılır (geri alınabilir)</div></li>' +
+      '</ol>' +
+      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Koruma</th><th>Neyi korur</th><th>Karar nerede</th><th>Nasıl yapılandırılır</th></tr></thead><tbody>' +
+      '<tr><td><b>SIP</b> (rootless)</td><td>Sistem dosyaları/süreçleri; root bile değiştiremez</td><td>Çekirdek (csr_check)</td><td>recoveryOS\'ta <code>csrutil</code> → NVRAM csr bitleri</td></tr>' +
+      '<tr><td><b>TCC</b></td><td>Kullanıcı verisi: kamera, mikrofon, kişiler, disk</td><td>Userspace (<code>tccd</code>)</td><td>Kullanıcı onayı; Gizlilik ayarları; <code>tccutil reset</code></td></tr>' +
+      '<tr><td><b>Kod imzalama + AMFI</b></td><td>Çalışan kodun imzalı olması</td><td>Çekirdek (MACF/AMFI)</td><td>İmza + trust cache — [[macos-amfi]]</td></tr>' +
+      '<tr><td><b>Sandbox</b></td><td>Sürecin erişebildiği syscall/dosya/IPC kümesi</td><td>Çekirdek (MACF/Sandbox.kext)</td><td>Seatbelt profilleri — [[macos-sandbox]]</td></tr>' +
       '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Bu dört katman birlikte macOS\'un "defense in depth" (katmanlı savunma) yaklaşımını oluşturur: bir katmanı aşmak diğerlerini otomatik aşmaz. Güvenlik araştırmasında SIP ve TCC baypasları ayrı birer çalışma alanıdır; buradaki amaç mekanizmanın <em>neyi</em> ve <em>nasıl</em> koruduğunu anlamaktır.</p>'
+      '<p class="prose" style="margin-top:14px">Bu dört katman birlikte macOS\'un "defense in depth" (katmanlı savunma) yaklaşımını oluşturur: bir katmanı aşmak diğerlerini otomatik aşmaz. SIP kararı kimliğe değil çekirdekteki bir bayrağa, TCC kararı ise kullanıcının onayına bağlıdır — amaç mekanizmanın <em>neyi</em> ve <em>nasıl</em> koruduğunu anlamaktır.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. SIP durumunu gör (macOS)', p: 'csrutil, SIP\'in açık olup olmadığını ve hangi alt korumaların etkin olduğunu gösterir.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'csrutil status', pre: '<span class="c">$</span> csrutil status\nSystem Integrity Protection status: <span class="g">enabled</span>.' }] },
-      { h3: '2. Korunan bir yola dokunmayı dene (macOS)', p: 'root olsan bile SIP korumalı yolda yazma reddedilir.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'sudo touch /System/deneme', pre: '<span class="c">$</span> sudo touch /System/deneme\ntouch: /System/deneme: <span class="hi">Operation not permitted</span>' }] },
-      { h3: '3. Bir TCC iznini sıfırla (macOS)', p: 'tccutil bir uygulamanın verilmiş iznini siler; bir sonraki erişimde kullanıcıya yeniden sorulur.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'tccutil reset Camera com.ornek.app', pre: '<span class="c">$</span> tccutil reset Camera com.ornek.app\n<span class="c"># sonraki erişimde onay istemi tekrar çıkar</span>' }] }
+      { h3: '1. SIP durumunu gör (macOS)', p: 'csrutil, SIP\'in açık olup olmadığını özetler. SIP tamamen açıkken tek satır "enabled" döner; parçalı kapatılmışsa her alt koruma (kext, fs, debug…) ayrı satırda listelenir.',
+        shells: [{ label: 'terminal · macOS · temsilî', copy: 'csrutil status', pre: '<span class="c">$</span> csrutil status\nSystem Integrity Protection status: <span class="g">enabled</span>.\n<span class="c"># parçalı kapatılmışsa, örnek:</span>\n<span class="c"># System Integrity Protection status: unknown (Custom Configuration).</span>\n<span class="c">#   Filesystem Protections: enabled</span>\n<span class="c">#   Kext Signing: disabled</span>' }] },
+      { h3: '2. csr bitfield\'i ham olarak oku (macOS)', p: 'nvram, SIP\'i kodlayan csr-active-config değişkenini doğrudan gösterir. SIP tam açıkken değişken ya 0 (%00%00%00%00) döner ya da hiç tanımlı değildir (varsayılan = tam koruma). Sıfırdan farklı bir değer, bazı csr bitlerinin set edildiği (SIP gevşetilmiş) anlamına gelir.',
+        shells: [{ label: 'terminal · macOS · temsilî', copy: 'nvram csr-active-config', pre: '<span class="c">$</span> nvram csr-active-config\ncsr-active-config\t%00%00%00%00      <span class="c"># 0x0 → SIP tam açık</span>\n<span class="c"># ya da (stock makine, değişken hiç yazılmamış):</span>\n<span class="c"># nvram: Error getting variable - \'csr-active-config\': (iokit/common) data was not found</span>' }] },
+      { h3: '3. "restricted" bayrağını gör (macOS)', p: 'ls -lO, dosya bayraklarını (flags) ek bir sütunda gösterir. SIP korumalı yollarda restricted bayrağı görünür; bu, sahip/izin bitlerinden bağımsızdır. Aynı dosyaya /usr/local gibi korumasız bir yolda bu bayrak yoktur.',
+        shells: [{ label: 'terminal · macOS · temsilî', copy: 'ls -ldO /System /usr/bin/true /usr/local', pre: '<span class="c">$</span> ls -ldO /System /usr/bin/true /usr/local\ndrwxr-xr-x@ 9 root wheel <span class="hi">restricted</span>     ... /System\n-rwxr-xr-x  1 root wheel <span class="hi">restricted</span>     ... /usr/bin/true\ndrwxr-xr-x  7 root wheel <span class="g">-</span>              ... /usr/local   <span class="c"># korunmaz</span>' }] },
+      { h3: '4. Bir TCC iznini sıfırla (macOS)', p: 'tccutil bir uygulamanın verilmiş iznini siler; bir sonraki erişimde kullanıcıya yeniden sorulur. Servis adı TCC.db\'deki service dizesine karşılık gelir (Camera, Microphone, ScreenCapture, Accessibility, SystemPolicyAllFiles…).',
+        shells: [{ label: 'terminal · macOS · temsilî', copy: 'tccutil reset Camera com.ornek.app', pre: '<span class="c">$</span> tccutil reset Camera com.ornek.app\nSuccessfully reset Camera approval status for com.ornek.app\n<span class="c"># sonraki erişimde onay istemi tekrar çıkar</span>\n<span class="c"># bundle id verilmezse tüm uygulamalar için sıfırlanır:</span>\n<span class="c"># tccutil reset Camera</span>' }] },
+      { h3: '5. TCC.db\'ye bakmayı dene — ve neden çoğu zaman engellendiğini gör (macOS)', p: 'Kullanıcı TCC.db\'si bir SQLite dosyasıdır; kararlar access tablosunda durur. Ama onu doğrudan okumak bile korumalıdır: terminalinizin Full Disk Access izni yoksa işlem engellenir. Sistem TCC.db\'si ise SIP korumalıdır, değiştirilemez. Bu yüzden "elle izin ekle" yolu stock sistemde çalışmaz.',
+        shells: [{ label: 'terminal · macOS · temsilî', copy: 'sqlite3 ~/Library/Application\\ Support/com.apple.TCC/TCC.db "SELECT service, client, auth_value FROM access LIMIT 3;"', pre: '<span class="c">$</span> sqlite3 ~/Library/Application\\ Support/com.apple.TCC/TCC.db \\\n      <span class="g">"SELECT service, client, auth_value FROM access LIMIT 3;"</span>\n<span class="hi">Error: unable to open database file</span>   <span class="c"># Full Disk Access yoksa: engellendi</span>\n<span class="c"># FDA verilmiş bir terminalde beklenen biçim (temsilî):</span>\n<span class="c"># kTCCServiceCamera|com.ornek.app|2        # 2 = izin</span>\n<span class="c"># kTCCServiceMicrophone|com.baska.app|0    # 0 = red</span>' }] }
     ]
   },
   quiz: {
     questions: [
-      { q: 'SIP açıkken root, <code>/System</code> altındaki bir dosyayı neden değiştiremez?', opts: ['Dosya salt okunur olduğu için', 'Çekirdek korumayı kimliğe değil, yola/işarete göre uyguladığı için', 'Disk şifreli olduğu için'], answer: 'Çekirdek korumayı kimliğe değil, yola/işarete göre uyguladığı için',
-        ok: 'Doğru. SIP kararı "restricted" işareti ve csr bayraklarına bakar; çağıranın uid 0 olması fark etmez. Kapatmak kurtarma modu gerektirir.', no: 'İpucu: SIP kararı kimliğe mi yoksa dosyanın korunma işaretine mi bakar?' },
-      { q: 'TCC neyi düzenler?', opts: ['Çalışan kodun imzasını', 'Uygulamaların hassas kullanıcı verisine erişimini', 'CPU önceliğini'], answer: 'Uygulamaların hassas kullanıcı verisine erişimini',
-        ok: 'Doğru. Kamera, mikrofon, kişiler, disk gibi kaynaklara erişim kullanıcı onayına bağlanır ve TCC.db\'de tutulur. İmzadan/sandbox\'tan ayrı bir katmandır.', no: 'İpucu: TCC\'nin açılımındaki "mahremiyet" temasını düşün (Transparency, Consent, Control).' },
-      { q: 'İmzalı ve sandbox içindeki bir uygulama kameraya doğrudan erişebilir mi?', opts: ['Evet, imzalıysa yeter', 'Hayır, ayrıca TCC üzerinden kullanıcı onayı gerekir', 'Sadece root ise'], answer: 'Hayır, ayrıca TCC üzerinden kullanıcı onayı gerekir',
-        ok: 'Doğru. İmza kim olduğunu, sandbox sınırları belirler; ama hassas kaynak için TCC\'nin kullanıcı onayı şarttır. Katmanlar birbirini tamamlar.', no: 'İpucu: imza ve sandbox yeterli mi, yoksa kullanıcı verisi için ayrı bir onay katmanı var mı?' }
+      { q: 'SIP açıkken root, <code>/System</code> altındaki bir dosyayı neden değiştiremez?', opts: ['Dosya salt okunur olduğu için', 'Çekirdek korumayı kimliğe değil, dosyanın işaretine ve csr bayraklarına göre uyguladığı için', 'Disk şifreli olduğu için'], answer: 'Çekirdek korumayı kimliğe değil, dosyanın işaretine ve csr bayraklarına göre uyguladığı için',
+        ok: 'Doğru. SIP kararı dosyadaki SF_RESTRICTED işaretine ve csr-active-config bayraklarına bakar; çağıranın uid 0 olması fark etmez. Sadece uygun entitlement ya da gevşetilmiş csr aşabilir.', no: 'İpucu: SIP kararı kimliğe mi yoksa dosyanın korunma işaretine + csr\'ye mi bakar?' },
+      { q: 'csr-active-config değeri nerede saklanır ve neden yalnızca recoveryOS\'tan değiştirilebilir?', opts: ['Diskte bir dosyada; hız için', 'NVRAM\'de; çalışan sistemi ele geçiren saldırgan SIP\'i tek komutla kapatamasın diye', 'RAM\'de; her açılışta sıfırlanır'], answer: 'NVRAM\'de; çalışan sistemi ele geçiren saldırgan SIP\'i tek komutla kapatamasın diye',
+        ok: 'Doğru. csr bayrakları NVRAM\'deki csr-active-config\'tedir ve yalnızca kurtarma ortamından (csrutil) değiştirilir. Böylece root elde eden uzaktaki bir saldırgan SIP\'i canlı sistemden kapatamaz.', no: 'İpucu: değer açılış belleğinde; değiştirmek için fiziksel bir adım (kurtarma modu) gerekiyor. Neden?' },
+      { q: 'TCC, SIP\'ten hangi yönüyle farklıdır?', opts: ['Aynı şeydir, farklı isim', 'SIP sistem bütünlüğünü, TCC kullanıcı mahremiyetini korur; TCC kararı userspace\'te kullanıcı onayına bağlıdır', 'TCC yalnızca root\'u kısıtlar'], answer: 'SIP sistem bütünlüğünü, TCC kullanıcı mahremiyetini korur; TCC kararı userspace\'te kullanıcı onayına bağlıdır',
+        ok: 'Doğru. İkisi diktir: SIP çekirdekte sistemi root\'tan korur; TCC ise kamera/mikrofon/disk gibi kullanıcı kaynaklarına erişimi tccd + TCC.db üzerinden kullanıcının açık onayına bağlar.', no: 'İpucu: biri "sisteme dokunma" (çekirdek), diğeri "kullanıcı verisine dokunma" (onay). Hangisi hangisi?' },
+      { q: 'TCC bir izni neden sadece bundle id\'ye değil, kod imzasına (csreq) da bağlar?', opts: ['Veritabanı küçülsün diye', 'Aynı bundle id\'yi taşıyan sahte/değiştirilmiş bir ikili verilmiş izni çalamasın diye', 'Daha hızlı sorgu için'], answer: 'Aynı bundle id\'yi taşıyan sahte/değiştirilmiş bir ikili verilmiş izni çalamasın diye',
+        ok: 'Doğru. csreq, grantı uygulamanın imzasına çapalar; tccd erişim anında çağıranın imzasını doğrular. İmza tutmazsa eski karar uygulanmaz — bu yüzden TCC, kod imzalama/AMFI katmanına güvenir.', no: 'İpucu: kimlik sadece bir metin olsaydı taklit edilebilirdi. TCC bunu neye çapalıyor?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 19', title: 'ARM64 düşük seviye temelleri', desc: 'Exception seviyeleri, sayfa tabloları ve PAN/PAC/MTE: Apple Silicon\'da çekirdek güvenliğinin donanım temeli.' },
   sources: [
-    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — OS Internals Cilt III', note: 'Bölüm 9-10, SIP ve gizlilik' },
-    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'SIP ve TCC' },
-    { href: 'https://developer.apple.com/documentation/security', text: 'Apple Security docs' }
+    { href: 'https://newosxbook.com/toc3.html', text: 'Levin — *OS Internals Cilt III', note: 'SIP, sandbox, TCC (paraphrase)' },
+    { href: 'https://support.apple.com/guide/security/welcome/web', text: 'Apple Platform Security', note: 'SIP ve gizlilik (TCC) — birincil' },
+    { href: 'https://developer.apple.com/library/archive/documentation/Security/Conceptual/System_Integrity_Protection_Guide/Introduction/Introduction.html', text: 'Apple — System Integrity Protection Guide', note: 'restricted flag, csrutil (arşiv)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/csr.h', text: 'bsd/sys/csr.h', note: 'CSR_ALLOW_* bitfield' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_csr.c', text: 'bsd/kern/kern_csr.c', note: 'csr_check(), csr_get_active_config()' },
+    { href: 'https://developer.apple.com/documentation/security', text: 'Apple Security docs', note: 'privacy / TCC genel' }
   ],
   pageTitle: 'SIP ve TCC'
 };

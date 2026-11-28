@@ -8,7 +8,33 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
 <link rel="stylesheet" href="../assets/site.css">
+<style>
+/* bu modüle özel: property namespace şeridi, init.rc figürü, specialize bit şeridi */
+.propstrip { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; }
+.propcell { border: 1.5px solid var(--line); border-radius: 8px; padding: 7px 10px; min-width: 0; background: var(--surface); display: grid; gap: 2px; flex: 1 1 150px; }
+.propcell .pn { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.propcell .pd { font-size: 11px; color: var(--muted); line-height: 1.35; }
+.propcell.ro { border-color: var(--track); background: var(--track-soft); } .propcell.ro .pn { color: var(--track); }
+.propcell.ctl { border-color: var(--bad); background: var(--bad-soft); } .propcell.ctl .pn { color: var(--bad); }
+.propcell.persist { border-color: var(--ok); background: var(--ok-soft); } .propcell.persist .pn { color: var(--ok); }
+.propstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* init.rc servis figürü */
+.rcfig { font-family: var(--f-mono); font-size: 12.5px; background: var(--surface); border: 1.5px solid var(--line); border-radius: 10px; padding: 12px 14px; margin: 14px 0; overflow-x: auto; line-height: 1.75; }
+.rcfig .kw { color: var(--track); font-weight: 700; }
+.rcfig .op { color: var(--ok); font-weight: 500; }
+.rcfig .cm { color: var(--muted); }
+.rcfig .cap { display: block; font-family: var(--f-mono); font-size: 11px; color: var(--muted); margin-top: 8px; }
+/* specialize pipeline bit şeridi */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; align-items: stretch; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; flex: 1 1 120px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+</style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -17,7 +43,7 @@ var MODULE = {
   eyebrow: 'Modül 4 · Android · Süreç doğuşu',
   titleHTML: 'Her uygulama <code>Zygote</code>\'tan doğar',
   lede: 'Android\'de bir uygulama sıfırdan başlamaz; Zygote adlı, çalışma zamanını ve framework\'ü önceden yüklemiş bir ana süreç fork edilerek doğar. Bu, fork() modülündeki copy-on-write\'ın gerçek dünyadaki en güzel örneğidir.',
-  meta: ['~15 dk', 'ön koşul: Linux fork/CoW', 'bağlam: AOSP'],
+  meta: ['~30 dk', 'ön koşul: Linux fork/CoW', 'bağlam: AOSP', 'derinlik: kaynak + kitap + cihaz deneyi'],
   intuition: {
     paras: [
       'Bir Android uygulaması bir JVM (ART) ve koca bir framework sınıf kütüphanesi ister. Bunu her uygulama için sıfırdan yüklemek yavaş ve savurgan olurdu. Çözüm: açılışta bir kez <strong>Zygote</strong> süreci başlatılır, ART ve framework sınıfları onun belleğine önceden yüklenir (preload).',
@@ -93,59 +119,131 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: Zygote neden böyle tasarlandı?",
-    html: `<p class="lead">Zygote, Android'in süreç modelinin kalbidir ve Linux fork modülündeki copy-on-write'ın gerçek dünyadaki en büyük ölçekli kullanımıdır. Her uygulamayı sıfırdan başlatmak yerine, ART runtime'ı ve framework'ü bir kez yükleyip onlarca uygulamayla paylaşmanın hikâyesidir. Bu bölüm AOSP belgelerine dayanır.</p>
+    heading: "Derinlemesine: init, property servisi ve Zygote",
+    html: `<p class="lead">Üstteki lab "fork + specialize" iskeletini gösterir; asıl ayrıntı, bu zinciri kuran iki sistem sürecinde saklı: <strong>init</strong> (PID 1) açılışta Zygote'u başlatan ve sistem <strong>property</strong>'lerini yöneten daemon; <strong>Zygote</strong> ise ART runtime'ını ve framework'ü bir kez yükleyip her uygulamaya copy-on-write ile ödünç veren süreç fabrikası. Bu bölüm AOSP kaynağına (cs.android.com: <code>frameworks/base</code>, <code>system/core</code>) ve Levin'in <em>Android Internals</em> anlatımına dayanır; kaynak kutularındaki Türkçe metin paraphrase'dir, birebir alıntı değil.</p>
 
-<h3>1. Neden preload? Soğuk başlatmanın maliyeti</h3>
-<p>Bir Android uygulaması bir ART runtime'ı, binlerce framework class'ını ve ortak resource'ları (drawable, string, tema) ister. Bunları her uygulama için ayrı ayrı yüklemek hem yavaş (disk + class linking + JIT) hem savurgan (her süreçte aynı kopya) olurdu. Çözüm: açılışta bir kez Zygote başlatılır ve bu pahalı şeyler onun address space'ine önceden yüklenir (preload).</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · runtime/zygote</div><p class="orig">The init daemon spawns the Zygote process when the Android OS is initialized.</p><p>Zygote'u init daemon başlatır (Android açılış modülüne bağ: init, PID 1). Yani Zygote, kullanıcı daha hiçbir uygulama açmadan, sistem hazır olurken ayağa kalkar ve preload'u o anda yapar.</p></div>
-<div class="deflist">
-<div><dt>ART runtime</dt><dd>Managed runtime'ın kendisi; interpreter, JIT, garbage collector. Bir kez kurulur.</dd></div>
-<div><dt>framework classes</dt><dd>android.* ve java.* sınıflarının büyük kısmı; preloaded-classes listesinden yüklenir, verify + initialize edilir.</dd></div>
-<div><dt>resources</dt><dd>Ortak sistem drawable'ları, renkler, temalar — framework-res.apk'ten.</dd></div>
+<h3>1. init: PID 1 ve Android Init Language</h3>
+<p>Çekirdek kullanıcı alanına geçerken ilk süreç olarak <code>/system/bin/init</code>'i çalıştırır; bu süreç PID 1'dir ve Linux'taki <code>init</code>'in Android'e özel halidir (açılış zinciri için [[android-boot]]). init, davranışını koda gömmez; <code>.rc</code> dosyalarında yazılmış <strong>Android Init Language (AIL)</strong> betiklerini okur. Dilin dört yapı taşı vardır: <em>action</em> (<code>on &lt;trigger&gt;</code> + komut listesi), <em>service</em> (<code>service &lt;ad&gt; &lt;yol&gt;</code> + seçenekler), <em>command</em> ve <em>import</em>.</p>
+<ul>
+<li><strong>Action</strong> — bir tetikleyiciye bağlı komut dizisi. Tetikleyiciler ya olay (<code>on early-init</code>, <code>on init</code>, <code>on late-init</code>, <code>on boot</code>) ya da property olabilir: <code>on property:sys.boot_completed=1</code>. init bu olayları sırayla <code>trigger</code> ederek açılışı aşama aşama ilerletir.</li>
+<li><strong>Service</strong> — init'in başlatıp izleyeceği (gerekirse yeniden başlatacağı) bir daemon. Seçenekler satır satır girintiyle verilir: <code>class</code> (servis grubu), <code>user</code>/<code>group</code>, <code>capabilities</code>, <code>seclabel</code> (SELinux domain'i), <code>socket</code> (init'in servis adına açacağı Unix domain socket), <code>oneshot</code>.</li>
+</ul>
+<p>Zygote de init için sıradan bir servistir. 64-bit birincil tanımı şuna benzer:</p>
+<div class="rcfig"><span class="cm"># system/core/rootdir/init.zygote64.rc (sadeleştirilmiş)</span>
+<span class="kw">service</span> zygote /system/bin/app_process64 -Xzygote /system/bin \
+                 --zygote --start-system-server
+    <span class="op">class</span> main
+    <span class="op">priority</span> -20
+    <span class="op">user</span> root
+    <span class="op">group</span> root readproc reserved_disk
+    <span class="op">socket</span> zygote stream 660 root system   <span class="cm"># /dev/socket/zygote</span>
+    <span class="op">onrestart</span> restart audioserver media netd
+    <span class="op">writepid</span> /dev/cpuset/foreground/tasks
+<span class="cap">Zygote'u ayrı bir ikili değil; <code>app_process</code> ikilisini <code>--zygote --start-system-server</code> argümanlarıyla çalıştıran bir servis tanımı başlatır. <code>socket zygote</code> satırı, system_server'ın fork isteklerini göndereceği soketi init'e açtırır.</span></div>
+<div class="manpage src-aosp"><div class="ref">system/core/init/README.md — Android Init Language</div><p>AOSP'un init dili belgesi action/service/command/import yapılarını ve <code>class</code>, <code>user</code>, <code>seclabel</code>, <code>socket</code>, <code>oneshot</code> gibi servis seçeneklerini tanımlar. init, <code>app_process</code>'i <code>class main</code> grubunda bir servis olarak kurar; <code>start</code> komutu ya da bir trigger geldiğinde fork+exec ile çalıştırır ve ölürse yeniden başlatır.</p></div>
+
+<h3>2. Property servisi: paylaşımlı hafızada SELinux etiketli anahtar/değer</h3>
+<p>init'in ikinci büyük görevi <strong>property service</strong>'tir: sistem genelindeki <code>key=value</code> ayarlarının (<code>ro.build.version.sdk</code>, <code>sys.boot_completed</code>, <code>persist.sys.locale</code>…) tek sahibi. Property'ler ad alanına göre farklı davranır:</p>
+<div class="propstrip">
+  <div class="propcell ro"><span class="pn">ro.*</span><span class="pd">read-only; bir kez yazılır, sonra değiştirilemez (build bilgisi, donanım)</span></div>
+  <div class="propcell persist"><span class="pn">persist.*</span><span class="pd">yeniden başlatmada korunur; <code>/data/property</code> altına yazılır</span></div>
+  <div class="propcell"><span class="pn">sys.*</span><span class="pd">çalışma zamanı durumu (ör. <code>sys.boot_completed</code>)</span></div>
+  <div class="propcell ctl"><span class="pn">ctl.*</span><span class="pd">kontrol property'si: <code>ctl.start</code>/<code>ctl.stop</code> ile servis başlat/durdur</span></div>
+  <div class="propcell"><span class="pn">vendor.* / debug.*</span><span class="pd">satıcıya özel ve hata ayıklama ayarları</span></div>
+  <span class="legend">mavi = immutable · yeşil = kalıcı · kırmızı = yan etkili (servis tetikler)</span>
 </div>
+<p>Depolama ilginçtir: property'ler bir <strong>shared memory</strong> bölgesinde (<code>/dev/__properties__</code> altındaki dosyalar) tutulur ve bu bölge <em>her sürece salt okunur</em> olarak map edilir. Bionic'in <code>__system_property_get()</code> fonksiyonu değeri doğrudan bu paylaşımlı alandan okur — syscall yok, IPC yok, sadece bir bellek erişimi (bu yüzden <code>getprop</code> çok ucuzdur). Yazma ise yalnızca init'e aittir: <code>__system_property_set()</code> değeri doğrudan yazmaz, init'in <code>property_service</code> soketine bir istek gönderir; izin verilirse paylaşımlı alanı <em>sadece init</em> günceller.</p>
+<p>Kim hangi property'yi set edebilir? Bunu SELinux belirler: her property adı <code>property_contexts</code> dosyalarında bir SELinux tipine eşlenir, ve <code>set_prop</code> izni bir domain'in o tipi yazıp yazamayacağını söyler (MAC ayrıntısı için [[android-selinux]]). Yani property'ler hem paylaşımlı bellekte hem de SELinux etiketlidir — bir uygulama <code>ro.*</code> ya da başka bir domain'in property'sini değiştiremez.</p>
+<div class="manpage src-aosp"><div class="ref">system/core/init/property_service.cpp · bionic system_properties</div><p>property_service, yazma isteklerini bir soket üzerinden alır ve SELinux <code>set_prop</code> denetiminden geçirip paylaşımlı property alanını günceller. Okuma tarafı bionic'in <code>__system_properties</code> uygulamasındadır: alan her sürece read-only map edilir, böylece <code>property_get</code> bir kernel çağrısı gerektirmez. <code>ctl.start=zygote</code> gibi bir yazma ise init'te bir action tetikleyip servisi başlatır.</p></div>
 
-<h3>2. fork ve copy-on-write: paylaşımın mekaniği</h3>
-<p>Yeni bir uygulama gerektiğinde Zygote <code>fork()</code> edilir. Linux fork modülünde gördüğümüz copy-on-write burada devreye girer: önceden yüklenen o dev memory image kopyalanmaz; parent (Zygote) ile child (uygulama) aynı fiziksel sayfaları read-only olarak paylaşır. Uygulama yalnızca <em>değiştirdiği</em> (yazdığı) sayfalar için yeni fiziksel bellek harcar. Framework kodu çalışırken çoğunlukla okunduğundan, onlarca uygulama aynı framework sayfalarını fiziksel olarak paylaşmaya devam eder — bu, Android'in sınırlı RAM'de çok sayıda uygulama tutabilmesinin temel nedenidir (Android /proc modülündeki PSS metriği bu paylaşımı ölçer).</p>
-
-<h3>3. specialize: Zygote kopyasından uygulamaya</h3>
-<p>fork'tan hemen sonra child hâlâ Zygote'un yüksek ayrıcalıklarına sahiptir. specialize adımı onu kum havuzundaki bir uygulamaya indirger.</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · runtime/zygote</div><p class="orig">The Zygote forks the process and changes the PID, cgroup, and other information.</p><p>fork'tan sonra Zygote; PID'i, cgroup'u ve "diğer bilgileri" ayarlar. Bu "diğer bilgiler" güvenliğin kalbidir:</p></div>
+<h3>3. Zygote nasıl ayağa kalkar: app_process → ZygoteInit → preload</h3>
+<p>init <code>app_process64</code>'ü <code>--zygote</code> ile çalıştırınca, <code>AndroidRuntime</code> ART VM'ini kurar ve <code>ZygoteInit.main()</code>'e girer. Burada iki pahalı iş yapılır — ve ikisi de <em>yalnızca bir kez</em>: ART runtime'ının kurulması ve framework'ün <strong>preload</strong> edilmesi. Preload, uygulamaların ortak ihtiyaçlarını Zygote'un address space'ine önceden yerleştirir:</p>
 <div class="deflist">
-<div><dt>setuid / setgid</dt><dd>Uygulamaya özel UID/GID'ye düşülür (per-app sandbox). Artık root değil, o uygulamanın kullanıcısıdır.</dd></div>
-<div><dt>SELinux context</dt><dd>Süreç untrusted_app gibi bir domain'e geçer; MAC politikası onu kısıtlar.</dd></div>
-<div><dt>seccomp</dt><dd>İzin verilen system call kümesini daraltan bir BPF filtresi kurulur.</dd></div>
-<div><dt>capabilities</dt><dd>Zygote'un sahip olduğu Linux capability'ler düşürülür; uygulama minimumla çalışır.</dd></div>
+<div><dt>preloadClasses()</dt><dd>Cihaza özel <code>/system/etc/preloaded-classes</code> listesindeki binlerce <code>android.*</code>/<code>java.*</code> sınıfını yükler, verify + initialize eder. En büyük paylaşımlı kazanç buradadır (ART ayrıntısı: [[android-art]]).</dd></div>
+<div><dt>preloadResources()</dt><dd><code>framework-res.apk</code>'ten ortak drawable, renk ve temaları yükler; <code>Resources</code> önbelleğini ısıtır.</dd></div>
+<div><dt>native kütüphaneler</dt><dd>Ortak <code>.so</code>'lar ve (varsa) WebView gibi ağır bileşenler önceden map edilir.</dd></div>
 </div>
-<p>Bu sıra önemlidir: önce ayrıcalıklar düşürülür, sonra uygulama kodu çalıştırılır — böylece uygulama hiçbir an Zygote ayrıcalıklarıyla kendi kodunu çalıştıramaz.</p>
+<p>Preload bittiğinde Zygote önce <strong>system_server</strong>'ı fork eder (bölüm 7), sonra <code>ZygoteServer</code> döngüsüne girip soketten istek bekler. Kritik nokta: bütün bu pahalı kurulum tamamlandıktan sonra her uygulama onu bedavaya devralacaktır.</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/base/.../ZygoteInit.java — main() / preload()</div><p>ZygoteInit.main(), preload() ile sınıfları/kaynakları yükler, startSystemServer argümanı verildiyse system_server'ı fork eder, ardından <code>ZygoteServer.runSelectLoop()</code> ile soketi dinlemeye başlar. Preload tam olarak bir kez, tek thread'li bağlamda çalışır — bunun nedeni bölüm 10'daki fork güvenliğidir.</p></div>
+<div class="manpage src-docs"><div class="ref">source.android.com/docs/core/runtime — ART &amp; Zygote</div><p>AOSP belgeleri Zygote'u "önceden başlatılmış, framework sınıflarını ve kaynaklarını yükleyen süreç" olarak tanımlar; her yeni uygulama ondan fork edilir ve böylece bu ortak veri süreçler arası paylaşılır. Belge, ART çalışma zamanının ve preload edilen sınıfların her uygulama için yeniden kurulmak yerine Zygote'tan miras alındığını vurgular.</p></div>
 
-<h3>4. Zygote socket protokolü</h3>
-<p>Uygulama başlatma kararını system_server (ActivityManager) verir, ama fork'u Zygote yapar. system_server, Zygote'a bir Unix domain socket üzerinden komut yollar: hangi UID, hangi SELinux context, hangi ana sınıf (android.app.ActivityThread), hangi ABI. Zygote bu komutu okur, forkAndSpecialize'ı çağırır ve yeni PID'i geri bildirir. Yani "kim başlatılacak" kararı ile "nasıl doğurulacak" mekanizması ayrı süreçlerdedir.</p>
+<h3>4. Neden fork, neden exec değil?</h3>
+<p>Yeni uygulama gerektiğinde Zygote kendini <code>fork()</code> eder — ama <code>exec()</code> <em>çağırmaz</em>. Bu, Linux [[linux-fork]] modülündeki klasik fork+exec deseninin bilinçli olarak kırıldığı yerdir. Sebep tek kelimeyle paylaşımdır: <code>exec()</code> adres uzayını tümüyle atar, yani preload edilen ART ve framework sayfalarını da silerdi; çocuk her şeyi yeniden yüklemek zorunda kalırdı. Oysa salt <code>fork</code>, preload edilmiş sayfaları copy-on-write ile çocuğa <em>miras bırakır</em>. Böylece:</p>
+<ul>
+<li>Uygulama başlatmak ne VM'i yeniden kurar ne framework'ü yeniden yükler — yalnızca fork + specialize maliyeti kalır, başlatma milisaniyeler sürer.</li>
+<li>Framework kodu çalışırken çoğunlukla <em>okunur</em> (yazılmaz); dolayısıyla onlarca uygulama aynı fiziksel framework sayfalarını paylaşmaya devam eder — RAM tek kopyada kalır.</li>
+</ul>
+<p>Bu tam olarak [[linux-fork]]'taki "fork ucuz, fork sonrası exec zaten adres uzayını atacağı için CoW bile gereksizdir" mantığının <em>tersine</em> çevrilmiş halidir: burada amaç exec'ten kaçıp CoW mirasını korumaktır.</p>
 
-<h3>5. USAP: ön-fork edilmiş havuz</h3>
-<p>fork + specialize bile ölçülebilir bir gecikmedir. Android bunu da gizlemek için isteği beklemeden önceden fork edilmiş, henüz specialize edilmemiş süreçlerden bir havuz tutabilir.</p>
-<div class="manpage src-aosp"><div class="ref">AOSP · runtime/zygote</div><p class="orig">When this feature is enabled, each Zygote maintains a pool of forked processes</p><p>USAP (Unspecialized App Process Pool) açıkken, her Zygote önceden fork edilmiş süreçlerden bir havuz tutar. İstek geldiğinde yalnızca specialize adımı kalır; fork'un maliyeti zaten ödenmiştir, uygulama daha hızlı açılır.</p></div>
+<h3>5. Copy-on-write ve paylaşımı ölçmek: PSS</h3>
+<p>fork sonrası Zygote (parent) ile uygulama (child) aynı fiziksel sayfaları <strong>read-only</strong> paylaşır; yazılabilir sayfalar iki tarafta da write-protect edilir. İlk yazma bir page fault üretir, kernel o <em>tek</em> sayfayı yeni bir çerçeveye kopyalar (<code>do_wp_page</code>) — mekanizmanın sayfa-tablosu tarafı için [[linux-vm]]'deki PTE R/W biti ve #PF hata kodu anlatımı. Sonuç: uygulama yalnızca kirlettiği sayfalar kadar "kendine ait" bellek harcar.</p>
+<p>Bu paylaşımı sayıyla görmenin yolu <strong>PSS (Proportional Set Size)</strong>'tir: paylaşılan bir sayfanın maliyetini onu paylaşan süreç sayısına böler. 20 uygulama tek bir 4 KB framework sayfasını paylaşıyorsa, o sayfa her birine yalnızca 0.2 KB olarak yüklenir. Bu yüzden Android'de uygulamaların RSS toplamı fiziksel RAM'den kat kat büyük görünür ama gerçek tüketim çok daha azdır; metriklerin ayrımı için [[android-proc]].</p>
 
-<h3>6. 64/32-bit Zygote ve bir güvenlik gerilimi</h3>
-<p>Hem 64-bit hem 32-bit uygulamaları desteklemek için iki ayrı Zygote (zygote64 ve zygote) çalışır; her uygulama ABI'sine uygun olandan doğar. Güvenlik tarafında ince bir gerilim vardır: tüm uygulamalar aynı Zygote'tan fork edildiği için, fork anındaki memory layout (ve dolayısıyla ASLR yerleşimi) büyük ölçüde ortaktır. Bu, bir uygulamada sızan bir adresin başka bir uygulamada da geçerli olma riskini doğurur. Android bunu, specialize sırasında bazı bölgeleri yeniden rastgeleleştirerek ve exec-tabanlı spawning seçenekleriyle hafifletir.</p>`
+<h3>6. specialize: Zygote kopyasından sandbox'lı uygulamaya</h3>
+<p>fork biter bitmez çocuk hâlâ Zygote'un yüksek ayrıcalıklarını (root, geniş capability kümesi, Zygote SELinux domain'i) taşır. <strong>specialize</strong> adımı — native tarafta <code>SpecializeCommon()</code> — onu adım adım düşürüp bir uygulama kimliğine sokar. Sıra bir boru hattı gibidir ve <em>sırası güvenliğin kendisidir</em>:</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">1</span><span class="nm">gids / rlimits</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">capabilities ↓</span></div>
+  <div class="bitcell"><span class="r">3</span><span class="nm">setresgid/uid</span></div>
+  <div class="bitcell sec"><span class="r">4</span><span class="nm">SELinux ctx</span></div>
+  <div class="bitcell sec"><span class="r">5</span><span class="nm">seccomp-BPF</span></div>
+  <div class="bitcell k"><span class="r">6</span><span class="nm">app kodu çalışır</span></div>
+  <span class="legend">kırmızı = MAC/syscall kısıtı · mavi = artık uygulama · ayrıcalıklar her zaman kod çalışmadan ÖNCE düşürülür</span>
+</div>
+<div class="deflist">
+<div><dt>setuid / setgid</dt><dd>Uygulamaya özel UID/GID'ye (ör. 10234) düşülür — per-app sandbox'ın temeli; artık root değil, o uygulamanın kullanıcısıdır. İzin/UID modeli için [[android-sandbox]].</dd></div>
+<div><dt>capabilities</dt><dd>Zygote'un Linux capability'leri (bounding set dahil) büyük ölçüde boşaltılır; sıradan uygulamanın capability'si yoktur.</dd></div>
+<div><dt>SELinux context</dt><dd><code>selinux_android_setcontext()</code> ile süreç <code>untrusted_app</code> gibi bir domain'e geçer; MAC politikası onu bu andan itibaren kısıtlar ([[android-selinux]]).</dd></div>
+<div><dt>seccomp-BPF</dt><dd>İzin verilen system call kümesini daraltan bir BPF filtresi kurulur; uygulama yalnızca Android uygulamalarına açık syscall yüzeyini kullanabilir.</dd></div>
+</div>
+<p>Önce ayrıcalıklar düşürülür, <em>sonra</em> uygulama kodu çalıştırılır. Böylece uygulamanın kendi kodu hiçbir an Zygote'un yetkileriyle çalışmaz. (Not: yukarıdaki sıralama kavramsaldır; <code>SpecializeCommon</code>'daki tam çağrı sırası sürüme göre değişebilir — kesin sıra için kaynağa bakılmalı.)</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/base/core/jni/com_android_internal_os_Zygote.cpp — ForkCommon / SpecializeCommon</div><p>nativeForkAndSpecialize JNI çağrısı önce <code>ForkCommon()</code> ile Linux <code>fork()</code>'u yapar, sonra çocukta <code>SpecializeCommon()</code> çalışır: gids/rlimits ayarlanır, capability'ler düşürülür, setresuid/setresgid ile UID/GID uygulamaya indirilir, SELinux context ve seccomp filtresi kurulur, süreç adı atanır. Bu dosya Android süreç sandbox'ının kurulduğu yerdir.</p></div>
+
+<h3>7. system_server: Zygote'un ilk çocuğu</h3>
+<p>Zygote'un fork ettiği <em>ilk</em> süreç bir uygulama değil, <strong>system_server</strong>'dır: Android'in çekirdek Java sistem servislerini (ActivityManagerService, PackageManagerService, WindowManagerService, PowerManagerService…) tek bir süreçte barındıran dev daemon. ZygoteInit, <code>--start-system-server</code> argümanıyla açılışta <code>forkSystemServer</code>'ı çağırır. Bu fork sıradan uygulamadan iki noktada ayrılır: system_server <code>system</code> (uid/gid 1000) kimliğiyle çalışır ve bazı capability'leri <em>korur</em> (sistem yönetimi için gereklidir) — yani tam anlamıyla "specialize" edilip sıfıra indirilmez.</p>
+<p>Buradaki rol ayrımı mimarinin kalbidir: "hangi uygulama başlatılacak" kararını system_server içindeki ActivityManager verir; "süreç nasıl doğurulacak" mekanizmasını Zygote yürütür. system_server'ın servis mimarisi ve Binder üzerinden nasıl çağrıldığı için [[android-services]].</p>
+<div class="manpage src-book"><div class="ref">Levin — Android Internals (Vol. I), Zygote &amp; system_server</div><p>Levin, Zygote'un özel bir fork'uyla doğan system_server'ı Android'in "çekirdek hizmetler kovanı" olarak anlatır: ActivityManager, PackageManager, WindowManager ve düzinelerce servis bu tek süreçte iş parçacıkları olarak yaşar. system_server'ın sıradan uygulamalardan farkı, specialize ile sıfıra indirilmek yerine sistem kimliği (uid 1000) ve bir kısım capability ile çalışmasıdır — çünkü görevi uygulamaları değil, sistemi yönetmektir. (Türkçe özet; kitaptan paraphrase.)</p></div>
+
+<h3>8. Zygote socket protokolü: AMS fork'u nasıl ister?</h3>
+<p>Bir uygulama açıldığında fork'u tetikleyen zincir süreç sınırlarını aşar. ActivityManager yeni bir süreç gerektiğine karar verir ve <code>Process.start()</code>'u çağırır; bu, <code>ZygoteProcess</code> üzerinden init'in açtığı <code>/dev/socket/zygote</code> Unix domain soketine bağlanır. İstek, newline ile ayrılmış bir argüman listesidir: hedef UID/GID, SELinux <code>seInfo</code>, hedef ABI, nice-name ve çalıştırılacak giriş sınıfı (<code>android.app.ActivityThread</code>). Zygote tarafında <code>ZygoteConnection.processCommand()</code> bu argümanları çözer, <code>Zygote.forkAndSpecialize()</code>'ı çağırır ve yeni çocuğun PID'ini soket üzerinden geri bildirir.</p>
+<p>Neden socket, neden doğrudan çağrı değil? Çünkü isteyen (system_server) ile doğuran (Zygote) <em>ayrı süreçlerdir</em> ve ayrı olmaları gerekir: Zygote olabildiğince sade, az-thread'li ve "temiz" kalmalıdır ki her fork güvenli ve paylaşımlı olsun (bölüm 6).</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/base/.../ZygoteProcess.java · ZygoteConnection.java</div><p>ZygoteProcess, argüman listesini zygote soketine yazıp dönüş PID'ini okur; ZygoteConnection sunucu tarafında bunu ayrıştırıp forkAndSpecialize'a geçirir. 64/32-bit ayrımı burada çözülür: istenen ABI'ye göre <code>zygote</code> ya da <code>zygote_secondary</code> soketi seçilir.</p></div>
+
+<h3>9. USAP: ön-fork edilmiş sıcak havuz</h3>
+<p>fork + specialize bile ölçülebilir bir gecikmedir. Bunu da gizlemek için Android bir <strong>USAP (Unspecialized App Process Pool)</strong> tutabilir: istek gelmeden <em>önce</em> fork edilmiş ama henüz specialize edilmemiş "sıcak" Zygote çocuklarından oluşan bir havuz. İstek geldiğinde yeni bir fork yapılmaz; havuzdan hazır bir süreç alınır ve üzerinde yalnızca specialize adımı çalışır — fork'un maliyeti zaten peşin ödenmiştir. <code>ZygoteServer</code> havuzu bir hedef boyutta tutar (<code>fillUsapPool</code>), ve özellik bir device_config/property bayrağıyla açılıp kapanır.</p>
+<div class="manpage src-aosp"><div class="ref">frameworks/base/.../ZygoteServer.java — USAP pool</div><p>Etkinleştirildiğinde ZygoteServer, önceden fork edilmiş unspecialized süreçlerden bir havuz yönetir ve tükendikçe yeniden doldurur. Gelen bir spawn isteği, havuzdaki hazır bir sürece atanır; o süreç yalnızca specialize olur. fork gecikmesi başlatma yolundan çıkarılmış olur.</p></div>
+
+<h3>10. fork güvenliği, 64/32-bit Zygote ve ASLR gerilimi</h3>
+<p><strong>fork güvenliği.</strong> Linux'ta <code>fork()</code> çok-thread'li bir süreçte yalnızca çağıran thread'i kopyalar; başka bir thread o an bir kilit tutuyorsa, o kilit çocukta sonsuza dek kilitli kalabilir ([[linux-fork]]'taki klasik tuzak). Zygote bu yüzden fork anında olabildiğince tek-thread'li olmaya özen gösterir: ART'ın arka plan daemon thread'leri (GC/heap task daemon vb.) fork'tan hemen önce durdurulur ve fork'tan sonra hem parent'ta hem child'da yeniden başlatılır. Preload'un neden tek thread'li yapıldığı da budur.</p>
+<p><strong>64/32-bit.</strong> Hem 64-bit hem 32-bit uygulamaları desteklemek için iki Zygote çalışabilir: birincil <code>zygote64</code> ve ikincil <code>zygote</code> (32-bit), ayrı <code>zygote</code> / <code>zygote_secondary</code> soketleriyle. Her uygulama kendi ABI'sine uygun Zygote'tan doğar; yalnızca 64-bit cihazlarda tek bir 64-bit Zygote da olabilir.</p>
+<p><strong>ASLR gerilimi.</strong> Bütün uygulamalar aynı Zygote'tan fork edildiği için, preload edilmiş bölgelerin bellek yerleşimi (ve ASLR ofsetleri) uygulamalar arasında büyük ölçüde <em>ortaktır</em>. Bu, bir uygulamada sızan bir adresin başka bir uygulamada da geçerli olabilmesi riskini doğurur — paylaşımın bedeli olarak akademik literatürde (ör. "Morula" çalışması) işaret edilmiş bilinen bir zayıflıktır. <em>Belirsizlik:</em> AOSP'un bu riski specialize sırasında yeniden rastgeleleştirmeyle ne ölçüde hafiflettiğini kaynaktan doğrulamadım; USAP havuzu da bu paylaşımı <em>azaltmaz</em>, çünkü havuz süreçleri de aynı Zygote'tan gelir. Bunu kesin bir güvenlik iddiası olarak değil, tasarımın doğal bir gerilimi olarak oku.</p>`
   },
   underHood: {
-    html: '<p class="prose">Zygote\'un çekirdeğindeki süreç yaratma, Linux\'un <code>fork()</code>\'unun aynısıdır; Android sadece üstüne specialize adımını ekler. Kod AOSP\'ta <code>cs.android.com</code> üzerinden okunabilir.</p>' +
+    html: '<p class="prose">Bir simgeye dokunmaktan uygulamanın <code>onCreate()</code>\'ine kadarki yol üç süreçten geçer: <strong>system_server</strong> (karar), <strong>Zygote</strong> (fork + specialize) ve Linux <strong>kernel</strong> (asıl clone). Zincirin çekirdeğindeki süreç yaratma, Linux <code>fork()</code>\'unun aynısıdır; Android üstüne socket protokolünü ve specialize adımını ekler. Kaynak AOSP\'ta <code>cs.android.com</code> üzerinden okunabilir.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ZygoteInit.main()</span><span class="where">frameworks/base</span><p>preload() ile framework\'ü yükler, sonra ZygoteServer döngüsüne girer.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">Zygote.forkAndSpecialize()</span><span class="where">frameworks/base</span><p>nativeForkAndSpecialize JNI çağrısına iner.</p></div></li>' +
-      '<li class="boundary"><div>JNI · Java → native → çekirdek</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">clone / copy_process()</span><span class="where">Linux kernel</span><p>Aynı fork modülündeki yol: task_struct, CoW sayfa tabloları.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SpecializeCommon()</span><span class="where">frameworks/base</span><p>setuid/setgid, SELinux bağlamı, seccomp-BPF filtresi: çocuk uygulamaya dönüşür.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ActivityManager → Process.start()</span><span class="where">frameworks/base · system_server</span><p>Yeni bir uygulama süreci gerektiğine ActivityManager karar verir ve <code>Process.start()</code>\'u çağırır: hedef UID/GID, SELinux seInfo, ABI ve giriş sınıfı (ActivityThread) belirlenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ZygoteProcess.startViaZygote()</span><span class="where">frameworks/base</span><p>Argümanları <code>/dev/socket/zygote</code> (ya da ABI 32-bit ise <code>zygote_secondary</code>) Unix domain soketine yazar ve dönüş PID\'ini bekler.</p></div></li>' +
+      '<li class="boundary"><div>socket sınırı · system_server → Zygote</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ZygoteConnection.processCommand()</span><span class="where">frameworks/base · ZygoteServer</span><p>runSelectLoop soketten isteği okur; argümanları çözüp <code>Zygote.forkAndSpecialize()</code>\'ı çağırır. (USAP açıksa yeni fork yerine havuzdan hazır bir süreç alınır.)</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">nativeForkAndSpecialize → ForkCommon()</span><span class="where">core/jni/com_android_internal_os_Zygote.cpp</span><p>JNI ile native\'e iner; ART daemon thread\'leri durdurulur (fork güvenliği), sonra Linux <code>fork()</code> çağrılır.</p></div></li>' +
+      '<li class="boundary"><div>sistem çağrısı sınırı · native → çekirdek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">clone / copy_process()</span><span class="where">Linux kernel · kernel/fork.c</span><p>[[linux-fork]] modülündeki yol: yeni task_struct, copy-on-write sayfa tabloları. Preload edilmiş framework sayfaları kopyalanmaz, read-only paylaşılır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">SpecializeCommon()</span><span class="where">core/jni · child</span><p>Çocukta: gids/rlimits, capability düşürme, setresuid/setresgid, SELinux context, seccomp-BPF. Ayrıcalıklar düşer, çocuk sandbox\'lı uygulamaya dönüşür — sonra ActivityThread.main() çalışır.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">USAP (Unspecialized App Process Pool): Android, isteği beklemeden önceden fork edilmiş çocuklar da tutar; istek gelince yalnızca specialize adımı kalır, başlatma daha da hızlanır.</p>'
+      '<p class="prose" style="margin-top:14px">İlk fork istisnası: açılışta aynı mekanizma <code>forkSystemServer</code> ile system_server\'ı doğurur; o specialize edilmez, <code>system</code> (uid 1000) kimliğiyle ve bazı capability\'leri koruyarak çalışır ([[android-services]]).</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Süreç ağacında Zygote\'u bul', p: 'Çalışan uygulamaların PPID\'sinin zygote64 olduğunu gör: hepsi ondan doğmuş.',
-        shells: [{ label: 'adb (temsilî çıktı)', copy: 'adb shell ps -A -o PID,PPID,NAME | grep -E "zygote|com\\."', pre: '<span class="c">$</span> adb shell ps -A -o PID,PPID,NAME\n  620     1 <span class="y">zygote64</span>\n 4120   <span class="g">620</span> com.ornek.app\n 4377   <span class="g">620</span> com.android.settings' }] },
-      { h3: '2. Paylaşılan belleği ölç', p: 'PSS (Proportional Set Size) paylaşılan sayfaları süreçlere böler; bir uygulamanın "gerçek" bellek payını Zygote paylaşımını hesaba katarak gösterir.',
-        shells: [{ label: 'adb', copy: 'adb shell dumpsys meminfo com.ornek.app', pre: '<span class="c">$</span> adb shell dumpsys meminfo com.ornek.app\n<span class="c"># Dalvik, .so, .art paylaşımlı (shared) sütunlarına bak</span>' }] }
+      { h3: '1. Zygote süreçlerini listele', p: 'Cihaz deneyi (adb · bir USB/emülatör cihazı gerekir). Genelde iki Zygote görürsün: 64-bit birincil zygote64 ve 32-bit ikincil zygote. İkisi de init\'ten (PPID 1) doğmuştur.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell ps -A | grep zygote', pre: '<span class="c">$</span> adb shell ps -A | grep zygote\nroot   620     1  ...  <span class="y">zygote64</span>\nroot   621     1  ...  <span class="y">zygote</span>\n<span class="c"># PPID = 1 (init). zygote64 birincil, zygote 32-bit ikincil</span>' }] },
+      { h3: '2. Uygulamaların Zygote\'tan fork edildiğini gör', p: 'Cihaz deneyi (adb). Çalışan uygulamaların ve system_server\'ın PPID\'si Zygote\'un PID\'sidir (burada 620): hepsi ondan fork edilmiş. system_server, Zygote\'un ilk çocuğudur.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell ps -A -o PID,PPID,NAME | grep -E "620|system_server|com\\."', pre: '<span class="c">$</span> adb shell ps -A -o PID,PPID,NAME\n  620     1 zygote64\n 1250   <span class="g">620</span> system_server     <span class="c"># ilk fork</span>\n 4120   <span class="g">620</span> com.ornek.app\n 4377   <span class="g">620</span> com.android.settings' }] },
+      { h3: '3. Property servisini oku', p: 'Cihaz deneyi (adb). getprop, paylaşımlı property alanını dökümler — syscall değil, read-only map edilmiş bellekten okur. ro.*, persist.*, sys.* ad alanlarına dikkat et.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell getprop | head', pre: '<span class="c">$</span> adb shell getprop | head\n[ro.build.version.sdk]: [34]\n[ro.product.cpu.abilist]: [arm64-v8a,armeabi-v7a]\n[persist.sys.locale]: [tr-TR]\n[sys.boot_completed]: [1]\n<span class="c">$</span> adb shell getprop ro.build.version.sdk\n34</span>' }] },
+      { h3: '4. Preload edilmiş eşlemeleri say', p: 'Cihaz deneyi (adb · root/userdebug build gerekebilir). Zygote\'un adres uzayı preload yüzünden çok sayıda eşleme içerir; bu eşlemelerin çoğu fork\'tan sonra uygulamalarca CoW ile paylaşılır. maps satır sayısı bu zenginliğin kaba bir göstergesidir.',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell cat /proc/$(pidof zygote64)/maps | grep -c .', pre: '<span class="c">$</span> adb shell cat /proc/$(pidof zygote64)/maps | grep -c .\n2187   <span class="c"># VMA/eşleme sayısı (cihaza göre değişir)</span>\n<span class="c"># İzin yoksa: userdebug/eng build ya da root (adb root) gerekir</span>' }] },
+      { h3: '5. Paylaşılan belleği PSS ile ölç', p: 'Cihaz deneyi (adb). dumpsys meminfo, bir uygulamanın belleğini kategorilere ayırır. Dalvik/.art/.so satırlarındaki shared (paylaşımlı) sütunu, Zygote\'tan miras alınıp CoW ile paylaşılan framework\'tür; PSS bu paylaşımı orantılı olarak böler ([[android-proc]]).',
+        shells: [{ label: 'adb · cihazda (temsilî çıktı)', copy: 'adb shell dumpsys meminfo com.ornek.app', pre: '<span class="c">$</span> adb shell dumpsys meminfo com.ornek.app\n<span class="c"># ... Pss Total / Shared Dirty / Private Dirty sütunlarına bak</span>\n<span class="c"># .art mmap, .dex mmap, .so mmap satırlarındaki Shared = Zygote paylaşımı</span>' }] }
     ]
   },
   quiz: {
@@ -155,14 +253,20 @@ var MODULE = {
       { q: 'Önceden yüklenen framework belleği uygulamalar arasında nasıl paylaşılır?', opts: ['Kopyalanarak', 'Copy-on-write ile', 'Diskten tekrar okunarak'], answer: 'Copy-on-write ile',
         ok: 'Doğru. fork sonrası sayfalar salt okunur paylaşılır; yalnızca yazılan sayfalar kopyalanır. Bu yüzden onlarca uygulama aynı framework belleğini paylaşır.', no: 'Tekrar dene. fork() modülündeki mekanizmayı hatırla.' },
       { q: 'specialize adımı ne yapar?', opts: ['Framework yükler', 'Çocuğu kendi UID/SELinux/seccomp kimliğine düşürür', 'Yeni Zygote başlatır'], answer: 'Çocuğu kendi UID/SELinux/seccomp kimliğine düşürür',
-        ok: 'Doğru. fork ile doğan çocuk hâlâ Zygote ayrıcalıklarındadır; specialize onu kum havuzundaki bir uygulamaya indirger.', no: 'İpucu: fork\'tan sonra çocuk hâlâ Zygote kimliğinde; bunu düzelten adım hangisi?' }
+        ok: 'Doğru. fork ile doğan çocuk hâlâ Zygote ayrıcalıklarındadır; specialize onu kum havuzundaki bir uygulamaya indirger.', no: 'İpucu: fork\'tan sonra çocuk hâlâ Zygote kimliğinde; bunu düzelten adım hangisi?' },
+      { q: 'Zygote\'u açılışta kim başlatır ve system property\'ler nerede tutulur?', opts: ['Çekirdek başlatır; property\'ler /data\'da bir SQLite veritabanında', 'init (PID 1) başlatır; property\'ler her sürece read-only map edilen paylaşımlı bellekte', 'system_server başlatır; property\'ler ortam değişkenlerinde'], answer: 'init (PID 1) başlatır; property\'ler her sürece read-only map edilen paylaşımlı bellekte',
+        ok: 'Doğru. init, app_process\'i bir .rc servisi olarak başlatır; property\'ler /dev/__properties__ paylaşımlı alanında durur, her sürece read-only map edilir ve yalnızca init yazar (SELinux set_prop ile korunur).', no: 'İpucu: PID 1 kimdir? getprop neden syscall gerektirmez?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Android Modül 5', title: 'Servis mimarisi ve Binder', desc: 'Uygulamalar ve system_server birbirine Binder üzerinden nasıl çağrı yapar?' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'Cilt I, Bölüm 8' },
-    { href: 'https://source.android.com/docs/core/runtime', text: 'AOSP — ART ve Zygote' },
-    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/com/android/internal/os/ZygoteInit.java', text: 'ZygoteInit.java', note: 'AOSP kaynağı' }
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals', note: 'init, Zygote ve süreç doğuşu (paraphrase)' },
+    { href: 'https://source.android.com/docs/core/runtime', text: 'AOSP docs — ART ve Zygote', note: 'birincil' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/core/init/README.md', text: 'init/README.md', note: 'Android Init Language' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/core/init/property_service.cpp', text: 'property_service.cpp', note: 'property servisi + SELinux set_prop' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:system/core/rootdir/init.zygote64.rc', text: 'init.zygote64.rc', note: 'zygote servis tanımı' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/com/android/internal/os/ZygoteInit.java', text: 'ZygoteInit.java', note: 'preload, main, system_server fork' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/jni/com_android_internal_os_Zygote.cpp', text: 'com_android_internal_os_Zygote.cpp', note: 'ForkCommon / SpecializeCommon' }
   ],
   pageTitle: 'Zygote'
 };

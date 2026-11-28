@@ -21,8 +21,18 @@
 .svc-row .plist { font-size: 11px; color: var(--muted); }
 .cli-note { margin-top: 12px; border: 1px dashed var(--line); border-radius: var(--r); padding: 8px 10px; font-size: 13px; color: var(--muted); }
 .cli-note b { color: var(--fg); }
+/* derinlemesine: tetikleyici / alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -31,7 +41,7 @@ var MODULE = {
   eyebrow: 'Modül 8 · macOS / iOS · Servis yönetimi',
   titleHTML: '<code>launchd</code>: PID 1 ve her şeyin atası',
   lede: 'macOS ve iOS\'ta açılıştan sonra başlayan ilk süreç launchd\'dir (PID 1). Tüm artalan süreçlerinin (daemon) ve kullanıcı ajanlarının (agent) atasıdır, ama hepsini hemen başlatmaz: çoğunu talep üzerine (on-demand), yani birileri onlara ulaşmaya çalıştığı an başlatır.',
-  meta: ['~15 dk', 'ön koşul: Mach port\'ları (Modül 2)', 'bağlam: XNU / Darwin'],
+  meta: ['~25 dk', 'ön koşul: Mach port\'ları', 'bağlam: XNU / Darwin', 'derinlik: man + Apple/Levin + deney (macOS)'],
   intuition: {
     paras: [
       'Klasik Unix\'te servisleri bir init betiği sırayla başlatırdı; açılış yavaştı ve hiç kullanılmayan servisler bile bellekte dururdu. launchd bunu tersine çevirir: servisleri <strong>tanımlar</strong> ama başlatmaz. Her servis bir <code>.plist</code> dosyasıyla tarif edilir — hangi programı çalıştıracağı, hangi Mach servis adını (service name) veya soketi dinleyeceği.',
@@ -92,23 +102,134 @@ var MODULE = {
         (s.note ? '<p class="note" style="margin-top:10px">' + u.esc(s.note) + '</p>' : '');
     }
   },
+  deepDive: {
+    heading: "Derinlemesine: launchd, bootstrap ve on-demand servisler",
+    html: `<p class="lead">launchd, macOS/iOS'ta PID 1'dir: çekirdekten sonra çalışan ilk kullanıcı-alanı process'i ve tüm daemon/agent'ların atası. Ama tek iş yapmaz — aynı anda hem (1) sistemin servis yöneticisi hem de (2) Mach dünyasının isim sunucusudur (bootstrap server). Ve klasik init'ten ayrıldığı nokta şudur: servisleri kendisi dinler, yalnızca gerektiğinde (on-demand) başlatır. Bu bölüm launchd.plist / launchctl man sayfalarına, Apple'ın başlangıç belgelerine ve Levin'in *OS Internals serisine dayanır.</p>
+
+<h3>1. PID 1: Darwin'in init'i</h3>
+<p>Unix'te çekirdek, kullanıcı alanını kurma işini ilk sürece (PID 1) devreder. Klasik BSD'de bu <code>init</code>'ti: <code>/etc/rc</code> betiklerini sırayla çalıştırır, sonra geri çekilirdi; her daemon kendini <code>fork</code>/<code>exec</code> ile ayağa kaldırır, kimse onları merkezî olarak izlemezdi. Açılış seri ve yavaştı, hiç kullanılmayan servisler bile bellekte dururdu.</p>
+<p>macOS, 10.4 (Tiger, 2005) ile PID 1 rolünü launchd'ye verdi; izleyen sürümlerde bir dizi ayrı aracın işi de launchd'de birleşti: <code>mach_init</code> (Mach isim sunucusu), <code>inetd</code>/<code>xinetd</code> (ağ servislerini talep üzerine başlatma), <code>crond</code> (zamanlı işler) ve <code>watchdogd</code> (çöken servisi geri getirme) rollerinin karşılığı artık launchd'dedir. Çekirdeğin launchd'ye nasıl devrettiği (XNU → kullanıcı alanı sınırı) için: [[macos-xnu]]. Linux tarafındaki muadili — init'ten systemd'ye geçiş — için: [[linux-boot]].</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I · launchd</div><p>Levin'in özetlediği gibi: launchd yalnızca "init'in yerine geçen bir program" değil, Apple'ın başlangıç mimarisini bildirimsel (declarative) bir modele taşıyan merkezdir — betik sırası yerine, her job'un ne zaman ve hangi koşulda çalışacağını anlatan plist'ler. Birçok klasik Unix daemon'ının işi tek bir sürecin içine çekilmiştir.</p></div>
+
+<h3>2. İki şapka: servis yöneticisi ve bootstrap sunucusu</h3>
+<p>launchd'nin en çok yanlış anlaşılan yanı, iki ayrı işi aynı anda yapmasıdır:</p>
+<div class="deflist">
+<div><dt>Servis yöneticisi</dt><dd>Job'ları plist'lerden okur, başlatır, izler, yeniden başlatır ve durdurur. "systemd/init ne yapıyorsa o" tarafı.</dd></div>
+<div><dt>Bootstrap sunucusu</dt><dd>Mach dünyasının isim kaydıdır (<code>mach_init</code>'in halefi). Her Mach/XPC servisi bir <em>isim</em> alır (ör. <code>com.apple.securityd</code>); bu isimden port'a çözümlemeyi launchd yapar. Bir istemci <code>bootstrap_look_up("com.apple.…")</code> çağırdığında cevabı veren launchd'dir.</dd></div>
+</div>
+<p>Bu ikinci rol, launchd'yi macOS IPC'sinin kalbine koyar: XPC ([[macos-xpc]]) ve neredeyse tüm sistem servisleri isimlerini launchd'ye kaydeder, birbirlerini launchd üzerinden bulur. Mach port hakları, send/receive ve <code>bootstrap_look_up</code> mekaniği için: [[macos-mach-ports]]. İki rolün birleşmesi tesadüf değil — on-demand başlatmanın çalışması için <em>isim çözen</em> ile <em>süreç başlatan</em>'ın aynı yerde olması gerekir (bkz. bölüm 5).</p>
+<div class="manpage src-code"><div class="ref">bootstrap.h · liblaunch — bootstrap_look_up()</div><p>İstemci bir servis adını bu çağrıyla bir Mach send hakkına çevirir; isteği karşılayan bootstrap sunucusu launchd'dir. İsim kayıtlı ama job uyuyorsa, launchd önce job'u başlatıp sonra port'u döndürür — çözümleme ile başlatma tek adımda birleşir. (<code>bootstrap_register</code> artık eskimiştir; servisler isimlerini doğrudan plist'in MachServices anahtarıyla ilan eder.)</p></div>
+
+<h3>3. LaunchDaemon vs LaunchAgent ve üç katmanlı dizin</h3>
+<p>İki job türü de plist ile tanımlanır ama bağlamları kökten farklıdır:</p>
+<div class="deflist">
+<div><dt>LaunchDaemon</dt><dd>Sistem geneli; kullanıcı oturumundan bağımsız, root (ya da plist'teki <code>UserName</code>) olarak, kimse giriş yapmadan da çalışır. Oturum/GUI'si yoktur, ekrana erişemez. Arka plan sistem servisleri burada.</dd></div>
+<div><dt>LaunchAgent</dt><dd>Bir kullanıcı oturumu bağlamında, o kullanıcının haklarıyla ve ortamıyla çalışır; GUI'ye ve pencere sunucusuna erişebilir. Kullanıcı giriş yapınca yüklenir, çıkınca boşaltılır.</dd></div>
+</div>
+<p>Dosyaların yeri <em>kimin</em> koyduğunu ve <em>ne kadar</em> güvenildiğini anlatır — üç katman vardır:</p>
+<div class="deflist">
+<div><dt><code>/System/Library/LaunchDaemons</code> ve <code>.../LaunchAgents</code></dt><dd>Apple'ın kendi servisleri. SIP (System Integrity Protection) tarafından korunur; root bile kolayca değiştiremez.</dd></div>
+<div><dt><code>/Library/LaunchDaemons</code> ve <code>/Library/LaunchAgents</code></dt><dd>Üçüncü taraf ve yönetici tarafından kurulanlar, tüm kullanıcılar için. Daemon'lar root gerektirir.</dd></div>
+<div><dt><code>~/Library/LaunchAgents</code></dt><dd>Tek bir kullanıcıya ait agent'lar. Buraya yazmak root bile gerektirmez — güvenlik açısından kritik ayrıntı (bölüm 8).</dd></div>
+</div>
+
+<h3>4. plist: bir job'un bildirimsel reçetesi</h3>
+<p>Job'un davranışı kodla değil, plist anahtarlarıyla belirlenir. En sık görülenler:</p>
+<div class="deflist">
+<div><dt>Label</dt><dd>Job'un benzersiz kimliği (zorunlu); bootstrap namespace'inde ve <code>launchctl</code> hedeflerinde bu isim kullanılır.</dd></div>
+<div><dt>ProgramArguments</dt><dd>Çalıştırılacak program ve argümanları (argv). Tek argümanlık basit durumda <code>Program</code> da kullanılabilir.</dd></div>
+<div><dt>RunAtLoad</dt><dd>Job yüklenir yüklenmez bir kez başlat (on-demand'in tersi).</dd></div>
+<div><dt>KeepAlive</dt><dd>Job'u canlı tut; çökerse geri getir. Boolean olabildiği gibi, koşullu bir sözlük de olabilir (ör. yalnızca temiz çıkmadıysa, yalnızca bir yol/ağ durumu sağlanıyorsa).</dd></div>
+<div><dt>MachServices</dt><dd>launchd'nin bu job adına bootstrap'a ilan edeceği (advertise) Mach servis isimleri — on-demand mesaj tetiği.</dd></div>
+<div><dt>Sockets</dt><dd>launchd'nin bu job adına dinleyeceği socket'ler — on-demand bağlantı tetiği (inetd'nin modern hali).</dd></div>
+<div><dt>StartInterval / StartCalendarInterval</dt><dd>Zamana dayalı tetik: her N saniyede, ya da cron benzeri takvim kuralıyla.</dd></div>
+<div><dt>WatchPaths / QueueDirectories</dt><dd>Dosya sistemi tetiği: bir yol değişince ya da bir dizine iş düşünce başlat.</dd></div>
+<div><dt>UserName / ThrottleInterval / StandardOutPath</dt><dd>Hangi kullanıcı, yeniden başlatma arası en az ne kadar beklenecek, çıktının nereye yazılacağı gibi işletim ayrıntıları.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">launchd.plist · LABEL</div><p class="orig">This required key uniquely identifies the job to launchd.</p><p>Label, bootstrap namespace'inde job'un adıdır; <code>launchctl</code> ile bu isimden yönetilir ve iki job aynı Label'ı taşıyamaz.</p></div>
+
+<h3>5. On-demand launching: dinlemeyi launchd yapar</h3>
+<p>launchd'nin asıl fikri budur: bir servisi sürekli çalışır tutmak yerine, onun adına <strong>launchd dinler</strong>. Job'u uyandıran birçok olay türü vardır; hepsini bekleyen launchd'dir, job yalnızca olay gerçekleşince doğar:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">anında</span><span class="nm">RunAtLoad</span></div>
+  <div class="bitcell"><span class="r">mesaj</span><span class="nm">MachServices</span></div>
+  <div class="bitcell"><span class="r">bağlantı</span><span class="nm">Sockets</span></div>
+  <div class="bitcell"><span class="r">zaman</span><span class="nm">StartInterval</span></div>
+  <div class="bitcell"><span class="r">takvim</span><span class="nm">StartCalendar…</span></div>
+  <div class="bitcell"><span class="r">dosya</span><span class="nm">WatchPaths</span></div>
+  <div class="bitcell"><span class="r">kuyruk</span><span class="nm">QueueDirs</span></div>
+  <div class="bitcell sec"><span class="r">çökünce</span><span class="nm">KeepAlive</span></div>
+  <span class="legend">Bir job'u uyandıran olaylar. RunAtLoad dışındakilerin hepsinde süreç, tetik gelene kadar hiç çalışmaz.</span>
+</div>
+<p>Mach servis ya da socket tetiğinde incelik şudur: ilk istek geldiğinde launchd job'u başlatır ve <strong>dinleyen descriptor'ı ona devreder</strong> (check-in protokolü). Yani port'u/socket'i açık tutan launchd'dir; job doğduğunda onu hazır bulur, hiçbir bağlantı kaybolmaz. Boşta kalınca job kendini sonlandırabilir (idle exit) ve launchd yeniden dinlemeye döner — bellek yalnızca iş varken harcanır.</p>
+<div class="manpage src-apple"><div class="ref">launchd.plist · MACHSERVICES</div><p class="orig">Each key in this dictionary should be the name of a service to be advertised.</p><p>launchd bu ismi bootstrap namespace'ine kaydeder ve o porta mesaj gelene kadar job'u başlatmaz — Mach modülündeki <code>bootstrap_look_up</code> tam da bu ismi çözer: [[macos-mach-ports]].</p></div>
+<div class="manpage src-apple"><div class="ref">launchd.plist · SOCKETS</div><p class="orig">This optional key is used to specify launch on demand sockets</p><p>Ağ servisleri için aynı mantık: launchd socket'i dinler, bağlantı gelince job'u başlatıp socket'i ona verir. <code>inetdCompatibility</code> anahtarı ile eski inetd tarzı daemon'lar bile değiştirilmeden bu modele sığar.</p></div>
+
+<h3>6. Domain'ler ve modern launchctl</h3>
+<p>Mach servis isimleri bir <strong>bootstrap namespace</strong>'inde yaşar ve bu namespace tek ve düz değildir; modern launchd onu <strong>domain</strong>'lere böler. Bir servise ya da job'a <code>launchctl</code> ile ulaşırken hedef, "domain/isim" biçimindedir:</p>
+<div class="deflist">
+<div><dt><code>system</code></dt><dd>Tüm LaunchDaemon'lar. Ör. hedef: <code>system/com.apple.securityd</code>.</dd></div>
+<div><dt><code>gui/&lt;uid&gt;</code></dt><dd>Bir kullanıcının grafiksel oturumundaki agent'lar (ör. <code>gui/501/…</code>).</dd></div>
+<div><dt><code>user/&lt;uid&gt;</code></dt><dd>Kullanıcıya bağlı, GUI gerektirmeyen bağlam.</dd></div>
+<div><dt><code>pid/&lt;pid&gt;</code></dt><dd>Tek bir process'e özel alt domain.</dd></div>
+</div>
+<p>Bu bölümleme izolasyondur: bir kullanıcının servisleri başka kullanıcının namespace'ine sızmaz. OS X 10.10 (Yosemite) ile <code>launchctl</code> baştan yazıldı ve komutlar domain tabanlı hale geldi:</p>
+<div class="deflist">
+<div><dt><code>bootstrap</code> / <code>bootout</code></dt><dd>Bir job'u bir domain'e yükle / domain'den çıkar (eski <code>load</code>/<code>unload</code>'un yerine).</dd></div>
+<div><dt><code>enable</code> / <code>disable</code></dt><dd>Bir servisi kalıcı olarak etkin/devre dışı işaretle (yeniden başlatmadan sağ çıkar).</dd></div>
+<div><dt><code>kickstart</code> / <code>kill</code></dt><dd>On-demand bir job'u elle (yeniden) başlat / ona sinyal gönder.</dd></div>
+<div><dt><code>print</code> / <code>blame</code></dt><dd>Bir domain ya da servisin tam durumunu dök / bir job'un neden çalıştığını sor.</dd></div>
+</div>
+<p>Eski <code>load/unload/start/stop/list</code> alt komutları hâlâ çalışır ama domain kavramı yoktur ve Apple bunları eskimiş (deprecated) sayar. Uygulama içinden job kaydı için Apple artık <code>SMAppService</code> (Service Management) API'sini önerir.</p>
+
+<h3>7. Süreç denetimi: KeepAlive, throttling ve yeniden başlatma</h3>
+<p>launchd yalnızca başlatmaz, job'un ömrünü de yönetir. <code>KeepAlive</code> en basit haliyle "bu job hep çalışsın; çıkarsa/çökerse hemen geri getir" demektir. Ama koşullu da olabilir: yalnızca <em>başarısız</em> çıktıysa yeniden başlat (<code>SuccessfulExit=false</code>), yalnızca belirli bir yol varsa, yalnızca ağ ayaktaysa, yalnızca başka bir job etkinse.</p>
+<p>Sonsuz hızlı yeniden başlatma döngüsünü (crash loop) önlemek için launchd bir <strong>throttle</strong> uygular: aynı job varsayılan olarak ~10 saniyede birden daha sık yeniden başlatılmaz (<code>ThrottleInterval</code> ile ayarlanır). Bir job tetiklendiğinde bu aralık henüz dolmadıysa launchd bekler. Bu yüzden hatalı bir daemon "sürekli çöküyor ama CPU'yu da yakmıyor" gibi görünür — throttle onu yavaşlatır.</p>
+<div class="manpage src-apple"><div class="ref">launchd.plist · KEEPALIVE</div><p class="orig">The value may be set to true to unconditionally keep the job alive.</p><p>Koşulsuz canlı tutma kritik servisler içindir; ama çoğu servis on-demand olduğundan KeepAlive yerine MachServices/Sockets tercih edilir — süreç yalnızca iş varken yaşar.</p></div>
+
+<h3>8. Güvenlik ve kalıcılık: savunmacının ilk durağı</h3>
+<p>launchd, macOS'ta <strong>en sık kullanılan kalıcılık (persistence) mekanizmasıdır</strong> — ve tam da bu yüzden savunmanın ilk baktığı yerdir. Mantık basit: bir plist'e <code>RunAtLoad=true</code> (ve çoğu zaman <code>KeepAlive=true</code>) koyup doğru dizine bırakmak, kötücül bir programın her açılışta/oturumda yeniden çalışmasını garanti eder.</p>
+<p>Kritik ayrım yetkidir: <code>/Library/LaunchDaemons</code>'a yazmak root ister (ve root'u olan saldırgan zaten sistemi yönetir), ama <code>~/Library/LaunchAgents</code>'a yazmak <strong>root bile gerektirmez</strong> — sıradan kullanıcı hakkıyla, oturum her açıldığında çalışan sessiz bir kalıcılık. MITRE ATT&amp;CK bunları T1543.001 (Launch Agent) ve T1543.004 (Launch Daemon) olarak sınıflar. Kötücül yazılım türleri ve kalıcılık taksonomisi için: [[malware-taxonomy]].</p>
+<p>Savunma tarafında üç katman devreye girer: (1) <strong>code signing / notarization</strong> — plist'in işaret ettiği ikilinin imzası ve kaynağı denetlenir; (2) <strong>SIP</strong> — <code>/System/Library</code>'deki Apple job'ları değiştirilemez, böylece saldırgan meşru bir sistem servisini ele geçiremez; (3) Ventura (13) ile gelen <strong>Background Task Management</strong> — yeni bir launch item eklendiğinde kullanıcı bilgilendirilir ve kayıt merkezî bir veritabanında tutulur. Pratikte avcılar tüm LaunchAgents/LaunchDaemons dizinlerini sayar, imzasız ya da gizlenmiş Label'ları, tuhaf <code>ProgramArguments</code>'ı (ör. bir kabuk tek-satırı) işaretler.</p>
+
+<h3>9. systemd ile karşılaştırma</h3>
+<p>Linux'un systemd'si aynı fikirlerin çoğunu paylaşır — ve kronolojik olarak launchd'den (2005) sonra gelip (2010) ondan ilham aldığı kabul edilir. Ortak noktalar: bildirimsel tanım dosyaları (launchd'de plist, systemd'de unit), socket activation (her ikisi de dinleyen descriptor'ı servise devreder), bağımlılık/sıralama yönetimi ve merkezî bir PID 1.</p>
+<div class="deflist">
+<div><dt>Tanım</dt><dd>launchd: XML plist (Label, ProgramArguments…). systemd: INI tarzı <code>.service</code>/<code>.socket</code> unit dosyaları.</dd></div>
+<div><dt>Aktivasyon</dt><dd>launchd: Mach port + socket. systemd: socket + D-Bus + path + timer.</dd></div>
+<div><dt>Kaynak kontrolü</dt><dd>systemd job'ları cgroup'larla sıkıca sınırlar/izler; launchd'nin odağı Mach port aktivasyonu ve Apple güvenlik mimarisidir (code signing, SIP korumalı servisler).</dd></div>
+<div><dt>İsim sunucusu</dt><dd>launchd ayrıca bootstrap (Mach isim) sunucusudur — systemd'de bu rolün birebir karşılığı yoktur; Linux'ta isim çözme D-Bus/soket gibi ayrı mekanizmalarda dağıtıktır.</dd></div>
+</div>
+<p>İnit'ten systemd'ye geçişin Linux tarafındaki hikâyesi ve açılış zinciri için: [[linux-boot]].</p>`
+  },
   underHood: {
-    html: '<p class="prose">launchd, XPC altyapısını (libxpc) içeren özel bir süreçtir. Servis tanımını plist\'ten okur, Mach servis adını bootstrap\'a bağlar ve daemon başlayınca ona portun receive hakkını <em>check-in</em> ile devreder. systemd\'nin socket activation özelliği bu fikrin Linux\'taki benzeridir.</p>' +
+    html: '<p class="prose">launchd\'nin yolu çekirdeğin bittiği yerde başlar: XNU son iş olarak ilk kullanıcı sürecini (PID 1 = launchd) çalıştırır. Oradan sonrası launchd\'nin iki işini kurmasıdır — servis yöneticisi ve bootstrap (Mach isim) sunucusu. Aşağıda açılıştan ilk istemci isteğine kadarki zincir (macOS/iOS):</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">launchd</span><span class="where">PID 1 · libxpc</span><p>Açılışta LaunchDaemons / LaunchAgents dizinlerindeki plist\'leri okur.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bootstrap_register</span><span class="where">bootstrap</span><p>MachServices adını isim uzayına bağlar; portun receive hakkını launchd tutar (süreç başlamaz).</p></div></li>' +
-      '<li class="boundary"><div>talep üzerine (on-demand) tetikleme</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">fork + posix_spawn</span><span class="where">daemon başlatma</span><p>İlk mesaj gelince launchd Program\'ı başlatır.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bootstrap_check_in</span><span class="where">check-in</span><p>Daemon portun receive hakkını launchd\'den devralır; artık istemciyle doğrudan konuşur.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">XNU → PID 1</span><span class="where">çekirdek · kullanıcı alanı sınırı</span><p>Çekirdek açılışı biter ve ilk kullanıcı-alanı sürecini çalıştırır: launchd. Klasik Unix\'teki init\'in yeri, ama launchd aynı anda bootstrap sunucusudur (eski <code>mach_init</code>\'in halefi). Çekirdek mimarisi: [[macos-xnu]].</p></div></li>' +
+      '<li class="boundary"><div>çekirdek → kullanıcı alanı (PID 1)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">system domain + plist tarama</span><span class="where">/System/Library + /Library/LaunchDaemons</span><p>launchd system domain\'ini kurar ve LaunchDaemons dizinlerindeki tüm <code>.plist</code> job tanımlarını okur. Her plist bir sözleşmedir; henüz hiçbir daemon başlamamıştır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bootstrap namespace sahipliği</span><span class="where">Mach service registry</span><p>launchd, Mach servis isim uzayının sahibi olur: MachServices anahtarındaki her isim bootstrap namespace\'ine kaydedilir, portun receive hakkı launchd\'de kalır. Artık her <code>bootstrap_look_up</code> buradan çözülür. Ayrıntı: [[macos-mach-ports]], [[macos-xpc]].</p></div></li>' +
+      '<li class="boundary"><div>kayıt bitti → tetiklemeye hazır</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">RunAtLoad vs on-demand</span><span class="where">job başlatma politikası</span><p>RunAtLoad/KeepAlive olan az sayıda kritik job hemen fork + exec edilir; geri kalanların yalnızca portu/soketi dinlenir (lazy). Kullanıcı giriş yapınca gui/user domain + LaunchAgents de aynı mantıkla yüklenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">istek → başlat → check-in</span><span class="where">on-demand tetik</span><p>Bir istemci <code>bootstrap_look_up</code> ile servisi bulup portuna mesaj (ya da sokete bağlantı) yollayınca launchd job\'u o an başlatır; job dinleyen descriptor\'ı check-in ile devralır ve bundan sonra istemciyle doğrudan konuşur.</p></div></li>' +
       '</ol>' +
-      '<p class="prose" style="margin-top:14px">Neden önemli? Bir servisin plist\'i, onun hangi ayrıcalıklarla (entitlement) ve hangi kullanıcıyla çalışacağını da belirler. Yanlış yapılandırılmış bir LaunchDaemon, güvenlik açısından bir ayrıcalık yükseltme (privilege escalation) yoluna dönüşebilir; bu yüzden launchd yapılandırması saldırı yüzeyinin (attack surface) bir parçasıdır.</p>'
+      '<p class="prose" style="margin-top:14px">Neden önemli? Sıra bir güvenlik haritasıdır: bir plist yalnızca "hangi programı" değil, hangi kullanıcı (<code>UserName</code>), hangi domain ve hangi ayrıcalıklarla çalışacağını da söyler. Yanlış izinli ya da saldırganca yerleştirilmiş bir LaunchDaemon, kalıcılık (persistence) ve ayrıcalık yükseltme (privilege escalation) yoluna döner — bu yüzden launchd yapılandırması hem savunmanın hem saldırının ilk baktığı yerlerdendir: [[malware-taxonomy]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Yüklü servisleri listele', p: 'launchd\'nin yönettiği servisleri ve durumlarını (PID, son çıkış kodu) gör.',
-        shells: [{ label: 'terminal (macOS)', copy: 'launchctl list', pre: '<span class="c">$</span> launchctl list   <span class="c"># temsilî</span>\nPID    Status  Label\n744    0       com.ornek.svc\n-      0       com.apple.cfprefsd\n<span class="c"># PID "-" → kayıtlı ama şu an uyuyor (on-demand)</span>' }] },
-      { h3: '2. Bir servisin ayrıntısını gör', p: 'Bir servisin hangi portları/soketleri dinlediğini ve durumunu incele.',
-        shells: [{ label: 'terminal (macOS)', copy: 'launchctl print system/com.ornek.svc', pre: '<span class="c">$</span> launchctl print system/com.ornek.svc   <span class="c"># temsilî</span>\n<span class="c"># state, program, endpoints (Mach servisleri), domain bilgisi</span>' }] }
+      { h3: '1. Yüklü job\'ları listele (yalnızca macOS)', p: 'launchctl list, o anki domain\'de kayıtlı job\'ları üç sütunla verir: PID (çalışıyorsa), son çıkış durumu (Status) ve Label. PID yerine "-" → kayıtlı ama uyuyor (on-demand); Status 0 → son çalışması temiz bitti.',
+        shells: [{ label: 'terminal · macOS · temsilî çıktı', copy: 'launchctl list', pre: '<span class="c">$</span> launchctl list\nPID    Status  Label\n542    0       com.apple.cfprefsd.xpc.agent\n-      0       com.apple.mdworker.shared\n-      78      com.example.helper       <span class="c"># 78 = son çıkış kodu</span>\n<span class="c"># PID "-" → on-demand, şu an uyuyor; mesaj gelince canlanır</span>' }] },
+      { h3: '2. Daemon/agent plist\'lerinin yerini gör (yalnızca macOS)', p: 'LaunchDaemon tanımları iki yerde yaşar: Apple\'ınkiler /System/Library/LaunchDaemons (SIP korumalı), üçüncü taraf ve yönetici işleri /Library/LaunchDaemons. Agent\'lar için ...LaunchAgents ve ek olarak ~/Library/LaunchAgents.',
+        shells: [{ label: 'terminal · macOS · dizinler gerçek, içerik makineye göre değişir', copy: 'ls /Library/LaunchDaemons; ls /System/Library/LaunchDaemons | head -3', pre: '<span class="c">$</span> ls /Library/LaunchDaemons\ncom.google.keystone.daemon.plist\ncom.microsoft.autoupdate.helper.plist\n<span class="c">$</span> ls /System/Library/LaunchDaemons | head -3\ncom.apple.mDNSResponder.plist\ncom.apple.coreduetd.plist\ncom.apple.securityd.plist\n<span class="c"># /System → Apple (SIP korumalı); /Library → sonradan kurulanlar</span>' }] },
+      { h3: '3. Örnek bir job plist\'i (yalnızca macOS)', p: 'En küçük anlamlı LaunchDaemon: bir Label, çalıştırılacak program ve başlatma politikası. RunAtLoad hemen bir kez başlatır; KeepAlive çökerse geri getirir. Bu dosya /Library/LaunchDaemons/com.example.helper.plist olarak, root sahipliğinde kaydedilir.',
+        shells: [{ label: 'com.example.helper.plist', copy: '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n    <key>Label</key>\n    <string>com.example.helper</string>\n    <key>ProgramArguments</key>\n    <array>\n        <string>/usr/local/bin/helperd</string>\n        <string>--daemon</string>\n    </array>\n    <key>RunAtLoad</key>\n    <true/>\n    <key>KeepAlive</key>\n    <true/>\n</dict>\n</plist>',
+          pre: '<span class="cm">&lt;?xml version="1.0" encoding="UTF-8"?&gt;</span>\n<span class="t">&lt;plist version="1.0"&gt;&lt;dict&gt;</span>\n  <span class="k">&lt;key&gt;</span>Label<span class="k">&lt;/key&gt;</span>            <span class="s">&lt;string&gt;com.example.helper&lt;/string&gt;</span>\n  <span class="k">&lt;key&gt;</span>ProgramArguments<span class="k">&lt;/key&gt;</span>\n  <span class="t">&lt;array&gt;</span>\n    <span class="s">&lt;string&gt;/usr/local/bin/helperd&lt;/string&gt;</span>\n    <span class="s">&lt;string&gt;--daemon&lt;/string&gt;</span>\n  <span class="t">&lt;/array&gt;</span>\n  <span class="k">&lt;key&gt;</span>RunAtLoad<span class="k">&lt;/key&gt;</span>       <span class="n">&lt;true/&gt;</span>\n  <span class="k">&lt;key&gt;</span>KeepAlive<span class="k">&lt;/key&gt;</span>       <span class="n">&lt;true/&gt;</span>\n<span class="t">&lt;/dict&gt;&lt;/plist&gt;</span>' }] },
+      { h3: '4. Bir job\'un tam durumunu dök (yalnızca macOS)', p: 'launchctl print, bir domain\'i ya da tek bir servisi ayrıntılı gösterir: durum, program yolu, son çıkış kodu, ilan edilen MachServices/endpoint\'ler ve ait olduğu domain. Hedef biçimi: <domain>/<label>.',
+        shells: [{ label: 'terminal · macOS · temsilî (kısaltılmış)', copy: 'launchctl print system/com.example.helper', pre: '<span class="c">$</span> launchctl print system/com.example.helper\ncom.example.helper = {\n    state = running\n    pid = 744\n    program = /usr/local/bin/helperd\n    last exit code = 0\n    endpoints = { com.example.helper (mach) }\n    ...\n}\n<span class="c"># on-demand ise "state = waiting" ve pid yoktur</span>' }] },
+      { h3: '5. Yükle / kaldır: modern vs eski söz dizimi (yalnızca macOS)', p: 'Yeni launchctl domain tabanlıdır: bootstrap bir plist\'i bir domain\'e sokar, bootout çıkarır, kickstart on-demand bir job\'u elle tetikler. Eski load/unload hâlâ çalışır ama domain kavramı yoktur. Sistem domain\'ine müdahale root ister.',
+        shells: [{ label: 'terminal · macOS · komutlar (başarıda çıktı sessizdir)', copy: 'sudo launchctl bootstrap system /Library/LaunchDaemons/com.example.helper.plist', pre: '<span class="c"># modern (10.10+): domain + plist yolu</span>\n<span class="c">$</span> sudo launchctl bootstrap system /Library/LaunchDaemons/com.example.helper.plist\n<span class="c">$</span> sudo launchctl kickstart -k system/com.example.helper   <span class="c"># elle (yeniden) başlat</span>\n<span class="c">$</span> sudo launchctl bootout   system/com.example.helper       <span class="c"># kaldır</span>\n\n<span class="c"># eski (deprecated ama çalışır):</span>\n<span class="c">$</span> sudo launchctl load   /Library/LaunchDaemons/com.example.helper.plist\n<span class="c">$</span> sudo launchctl unload /Library/LaunchDaemons/com.example.helper.plist' }] },
+      { h3: '6. Savunma: kalıcılık noktalarını say (yalnızca macOS)', p: 'launchd persistence avında savunmacının ilk baktığı yer tüm LaunchAgents/LaunchDaemons dizinleridir. Kullanıcı seviyesinde (~/Library/LaunchAgents) plist bırakmak root bile istemez — bu yüzden en sık kötüye kullanılan macOS kalıcılık tekniğidir. Taksonomi: [[malware-taxonomy]].',
+        shells: [{ label: 'terminal · macOS · temsilî', copy: 'ls ~/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons', pre: '<span class="c">$</span> ls ~/Library/LaunchAgents\ncom.example.helper.plist     <span class="c"># root gerektirmeden kullanıcı oturumunda kalıcılık</span>\n<span class="c"># Objective-See KnockKnock / BlockBlock gibi araçlar tam bu dizinleri izler.</span>\n<span class="c"># Ventura+ : Background Task Management yeni launch item eklenince kullanıcıyı uyarır.</span>' }] }
     ]
   },
   quiz: {
@@ -118,53 +239,19 @@ var MODULE = {
       { q: 'launchd hangi süreçtir?', opts: ['PID 0 (çekirdek)', 'PID 1 (ilk kullanıcı süreci)', 'Rastgele bir daemon'], answer: 'PID 1 (ilk kullanıcı süreci)',
         ok: 'Doğru. launchd PID 1\'dir ve tüm daemon/agent\'ların atasıdır — Linux\'taki systemd/init konumunda.', no: 'İpucu: Unix\'te ilk kullanıcı-alanı sürecinin PID\'si kaçtır?' },
       { q: 'launchd\'nin servis isimlerini çözmesi Modül 2\'deki hangi mekanizmaya dayanır?', opts: ['TCP/DNS', 'Mach port + bootstrap', 'Dosya sistemi sembolik bağları'], answer: 'Mach port + bootstrap',
-        ok: 'Doğru. launchd bootstrap isim uzayını işletir; servis adları Mach portlarına çözülür. Mach port modelini anlamadan launchd anlaşılmaz.', no: 'İpucu: bootstrap_look_up neyi çözüyordu?' }
+        ok: 'Doğru. launchd bootstrap isim uzayını işletir (bootstrap sunucusudur); servis adları Mach portlarına çözülür. Mach port modelini anlamadan launchd anlaşılmaz.', no: 'İpucu: bootstrap_look_up neyi çözüyordu?' },
+      { q: 'Root yetkisi olmadan, yalnızca kullanıcı oturumunda kalıcılık (persistence) için bir plist nereye bırakılır?', opts: ['/System/Library/LaunchDaemons', '~/Library/LaunchAgents', '/Library/LaunchDaemons'], answer: '~/Library/LaunchAgents',
+        ok: 'Doğru. ~/Library/LaunchAgents kullanıcıya aittir ve root gerektirmez; RunAtLoad=true ile oturum her açıldığında çalışır. Bu yüzden en sık kullanılan macOS kalıcılık tekniğidir. LaunchDaemons dizinleri ise root ister.', no: 'İpucu: LaunchDaemons root ister; agent\'lar kullanıcı bağlamında çalışır ve kullanıcının ev dizininde bir konumu vardır.' }
     ]
-  },
-  deepDive: {
-    heading: "Derinlemesine: launchd ve on-demand servisler",
-    html: `<p class="lead">launchd, macOS/iOS'ta PID 1'dir: kernel'den sonra çalışan ilk kullanıcı-alanı process'i ve diğer tüm servislerin atası. Ama klasik init'ten farkı şudur: servisleri kendisi dinler ve yalnızca gerektiğinde (on-demand) başlatır. Bu bölüm launchd.plist man sayfasına ve Levin'in OS Internals serisine dayanır.</p>
-
-<h3>1. PID 1 ve tek merkezden yönetim</h3>
-<p>Eski Unix'te init, rc betikleri çalıştırır ve gerisine karışmazdı; ayrı daemon'lar fork/exec ile kendilerini başlatırdı. launchd bunu tersine çevirir: tüm daemon ve agent'lar launchd tarafından, bildirimsel plist tanımlarına göre başlatılır, izlenir ve yeniden başlatılır. Bir servis çökerse launchd onu KeepAlive kuralına göre geri getirir.</p>
-<div class="manpage src-apple"><div class="ref">launchd.plist · DESCRIPTION</div><p class="orig">This document details the parameters that can be given to an XML property list</p><p>Her job bir XML property list (plist) ile tanımlanır; launchd bu plist'teki anahtarlara bakarak job'u ne zaman ve nasıl çalıştıracağını bilir.</p></div>
-
-<h3>2. LaunchDaemon vs LaunchAgent</h3>
-<p>İkisi de plist ile tanımlanır ama farklı bağlamlarda çalışır:</p>
-<div class="deflist">
-<div><dt>LaunchDaemon</dt><dd>Sistem geneli, kullanıcı oturumundan bağımsız; root veya belirtilen UID ile, oturum açılmadan da çalışır. GUI'ye erişemez. <code>/Library/LaunchDaemons</code>.</dd></div>
-<div><dt>LaunchAgent</dt><dd>Bir kullanıcı oturumu bağlamında, o kullanıcının haklarıyla çalışır; GUI ve kullanıcı ortamına erişebilir. <code>/Library/LaunchAgents</code>, <code>~/Library/LaunchAgents</code>.</dd></div>
-</div>
-
-<h3>3. plist: bir job'un reçetesi</h3>
-<p>Job'un davranışı tamamen plist anahtarlarıyla belirlenir — kod değil, bildirimsel tanım:</p>
-<div class="deflist">
-<div><dt>Label</dt><dd>Job'un benzersiz kimliği (zorunlu).</dd></div>
-<div><dt>ProgramArguments</dt><dd>Çalıştırılacak program ve argümanları (argument vector).</dd></div>
-<div><dt>RunAtLoad</dt><dd>Job yüklenir yüklenmez bir kez başlat.</dd></div>
-<div><dt>KeepAlive</dt><dd>Job'u sürekli canlı tut; çökerse yeniden başlat (koşullu da olabilir).</dd></div>
-<div><dt>MachServices</dt><dd>launchd'nin bu job adına ilan edeceği (advertise) Mach servis isimleri.</dd></div>
-<div><dt>Sockets</dt><dd>On-demand için launchd'nin dinleyeceği socket'ler.</dd></div>
-</div>
-<div class="manpage src-apple"><div class="ref">launchd.plist · LABEL</div><p class="orig">This required key uniquely identifies the job to launchd.</p><p>Label, bootstrap namespace'inde job'un adıdır; launchctl ile bu isimden yönetilir.</p></div>
-<div class="manpage src-apple"><div class="ref">launchd.plist · KEEPALIVE</div><p class="orig">The value may be set to true to unconditionally keep the job alive.</p><p>Kritik servisler için koşulsuz canlı tutma; ama çoğu servis on-demand olduğundan KeepAlive yerine MachServices/Sockets tercih edilir.</p></div>
-
-<h3>4. On-demand launching: dinlemeyi launchd yapar</h3>
-<p>launchd'nin asıl gücü budur: servisi sürekli çalışır tutmak yerine, onun adına Mach port'unu veya socket'i <strong>launchd dinler</strong>. İlk istek geldiğinde job o an başlatılır ve dinleyen descriptor ona devredilir (check-in protokolü). Böylece açılışta onlarca servis boşuna çalışmaz; istek gelince milisaniyeler içinde canlanır.</p>
-<div class="manpage src-apple"><div class="ref">launchd.plist · MACHSERVICES</div><p class="orig">Each key in this dictionary should be the name of a service to be advertised.</p><p>launchd bu ismi bootstrap namespace'ine kaydeder ve o porta mesaj gelene kadar job'u başlatmaz — Mach port modülündeki bootstrap_look_up tam da bu ismi çözer.</p></div>
-<div class="manpage src-apple"><div class="ref">launchd.plist · SOCKETS</div><p class="orig">This optional key is used to specify launch on demand sockets</p><p>Ağ servisleri için aynı mantık: launchd socket'i dinler, bağlantı gelince job'u başlatıp socket'i ona verir (inetd'nin modern hali).</p></div>
-
-<h3>5. bootstrap namespace ve domain'ler</h3>
-<p>Mach servis isimleri bir <strong>bootstrap namespace</strong>'inde yaşar; launchd bu namespace'in sahibidir ve isimden port'a çözümlemeyi yapar (Mach dünyasının "Service Manager"ı). Modern launchd bunları domain'lere ayırır: <code>system</code> (daemon'lar), <code>user</code>/<code>login</code> (agent'lar), <code>pid</code> (tek process'e özel). Bu izolasyon, bir kullanıcının servislerinin başka kullanıcıya sızmamasını sağlar.</p>
-
-<h3>6. launchctl ve systemd ile karşılaştırma</h3>
-<p>launchctl, launchd ile konuşma aracıdır (<code>launchctl load/bootstrap/print/kickstart</code>). Linux systemd aynı fikri paylaşır — bildirimsel unit dosyaları, socket/dbus activation, bağımlılık yönetimi — ama systemd cgroup'larla sıkı kaynak kontrolü ekler; launchd ise Mach port activation ve Apple güvenlik mimarisiyle (code signing, SIP korumalı servisler) iç içedir.</p>`
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 9', title: 'Çekirdek açılışı ve panic', desc: 'iBoot\'tan XNU\'ya açılış zinciri; boot argümanları ve kernel panic nasıl oluşur ve okunur?' },
   sources: [
-    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — OS Internals Cilt I', note: 'Bölüm 14: launchd' },
-    { href: 'https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html', text: 'Apple — launchd ve plist' },
-    { href: 'https://www.manpagez.com/man/5/launchd.plist/', text: 'man 5 launchd.plist', note: 'plist anahtarları' }
+    { href: 'https://newosxbook.com/toc1.html', text: 'Levin — *OS Internals, Cilt I', note: 'launchd bölümü (paraphrase)' },
+    { href: 'https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html', text: 'Apple — Creating launchd Jobs', note: 'plist ve job oluşturma' },
+    { href: 'https://www.manpagez.com/man/5/launchd.plist/', text: 'man 5 launchd.plist', note: 'plist anahtarları (birincil)' },
+    { href: 'https://ss64.com/mac/launchctl.html', text: 'launchctl komut referansı', note: 'bootstrap/bootout/print/kickstart' },
+    { href: 'https://developer.apple.com/documentation/servicemanagement', text: 'Apple — Service Management', note: 'SMAppService / modern job kaydı' },
+    { href: 'https://attack.mitre.org/techniques/T1543/004/', text: 'MITRE ATT&CK — Launch Daemon', note: 'T1543.004 kalıcılık (savunma)' }
   ],
   pageTitle: 'launchd'
 };

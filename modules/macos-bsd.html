@@ -27,8 +27,30 @@
 .phase { font-family: var(--f-mono); font-size: 11px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); display: flex; align-items: center; gap: 10px; padding-block: 6px 2px; }
 .phase::before, .phase::after { content: ""; height: 1px; background: var(--muted); flex: 1; opacity: .5; }
 .phase.lit { color: var(--track); }
+/* derinlemesine: bit/alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* task ↔ proc ikili kolon (macos-xnu .duo'dan) */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--accent); background: var(--accent-soft); }
+.duo .col.bsdc { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--accent); }
+.duo .col.bsdc h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -37,7 +59,7 @@ var MODULE = {
   eyebrow: 'Modül 13 · macOS / iOS · BSD katmanı',
   titleHTML: 'XNU\'da her sürecin iki kimliği var',
   lede: 'Linux\'ta bir süreç tek bir nesnedir. XNU\'da ise her süreç çifttir: altta bir Mach task\'ı (bellek + thread + port\'lar), üstte bir BSD proc yapısı (PID, kullanıcı, sinyaller, dosyalar). Bu modül bu ikili kimliği ve macOS\'un neden fork yerine posix_spawn önerdiğini gösterir.',
-  meta: ['~15 dk', 'ön koşul: fork (Linux Modül 1), Mach port (Modül 2)', 'bağlam: XNU'],
+  meta: ['~30 dk', 'ön koşul: XNU genel yapısı (Modül 1), fork (Linux)', 'bağlam: Darwin / XNU', 'derinlik: Apple + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'XNU melez (hybrid) bir çekirdektir: alt katı Mach, üst katı BSD. Mach dünyasında çalışan birim <strong>task</strong>\'tır — belleğin, thread\'lerin ve port haklarının (port rights) sahibi. Ama POSIX programları <code>pid</code>, <code>uid</code>, sinyaller ve dosya tanımlayıcıları bekler; bunları BSD katmanı sağlar. Bu yüzden her sürecin hem bir <code>task</code>\'ı hem de ona bağlı bir <code>proc</code> yapısı (proc struct) vardır: <strong>ikili kimlik (dual identity)</strong>.',
@@ -139,61 +161,159 @@ var MODULE = {
     }
   },
   underHood: {
-    html: '<p class="prose">Süreç yaratma kodu XNU\'nun <code>bsd/kern</code>\'inde başlar ama hemen Mach tarafına iner: önce task, sonra proc, sonra Mach-O yükleme. Kaynak Apple\'ın açık XNU deposunda okunabilir.</p>' +
+    html: '<p class="prose">Klasik Unix <code>fork</code>+<code>execve</code> ikilisinin XNU çekirdeğindeki tam yolu. Dikkat: her iki adımda da iş hemen Mach tarafına iner — fork belleği CoW miras alır, exec yeni bir adres uzayı kurar. (Fonksiyon ve dosya adları XNU sürümüne göre değişebilir; mantık ve sıralama sabittir. Kaynak: açık <code>apple-oss-distributions/xnu</code>.)</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">posix_spawn()</span><span class="where">libc → bsd/kern</span><p>Tek çağrı; fork+exec\'i birleştirir, Mach-güvenli yol.</p></div></li>' +
-      '<li class="boundary"><div>sistem çağrısı · kullanıcı → çekirdek (BSD)</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">posix_spawn / fork1()</a><span class="where">bsd/kern/kern_exec.c</span><p>Yeni süreç kabuğunu hazırlar; task yaratımını tetikler.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">task_create_internal()</span><span class="where">osfmk/kern/task.c</span><p>Mach tarafı: yeni task, adres uzayı, ana thread, temel port\'lar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">load_machfile()</span><span class="where">bsd/kern/mach_loader.c</span><p>Mach-O segmentlerini yeni task\'a eşler; dyld\'i kurar (Mach-O modülü).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">fork()</span><span class="where">libc → bsd (EL0)</span><p>Kullanıcı tarafı: <code>fork</code> sarmalayıcısı pozitif numaralı bir BSD syscall ile çekirdeğe geçer.</p></div></li>' +
+      '<li class="boundary"><div>sistem çağrısı · kullanıcı → çekirdek (BSD, unix_syscall)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_fork.c" target="_blank" rel="noopener">fork1()</a><span class="where">bsd/kern/kern_fork.c</span><p>Yaratım türünü (fork / vfork / spawn) seçer. Gerçek fork için <code>cloneproc()</code>\'a gider.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">forkproc()</span><span class="where">bsd/kern/kern_fork.c</span><p>BSD tarafı: yeni <code>proc</code> ayrılır, ebeveynden <code>ucred</code>, dosya tablosu, sinyal ayarları kopyalanır; PID atanır, allproc\'a eklenir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">task_create_internal()</span><span class="where">osfmk/kern/task.c</span><p>Mach tarafı: yeni task + ana thread. Bellek kopyalanmaz — ebeveynin <code>vm_map</code>\'i <code>vm_map_fork</code> ile copy-on-write miras alınır. Çocuk <code>fork</code>\'tan 0 ile döner.</p></div></li>' +
+      '<li class="boundary"><div>çocuk şimdi execve() çağırır · yeni bir program yükleyecek</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exec.c" target="_blank" rel="noopener">exec_activate_image()</a><span class="where">bsd/kern/kern_exec.c</span><p>Image activator zinciri: dosyanın magic\'ine göre Mach-O / fat / script etkinleştiricisini seçer. MACF kancası (<code>mac_vnode_check_exec</code>) ve kod imzası denetimi burada.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">exec_mach_imgact() → load_machfile()</span><span class="where">bsd/kern/mach_loader.c</span><p>Taze bir <code>vm_map</code>\'e Mach-O segmentlerini (<code>__TEXT</code>, <code>__DATA</code>) eşler; <code>LC_LOAD_DYLINKER</code>\'dan <code>/usr/lib/dyld</code>\'i kurar, entry point\'i ayarlar.</p></div></li>' +
+      '<li class="boundary"><div>kontrol dyld\'e, sonra programa · EL1 → EL0</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">dyld → main()</span><span class="where">kullanıcı (EL0)</span><p>dyld kütüphaneleri bağlar/başlatır, sonra programın giriş noktasına geçer. Yeni süreç artık çalışıyor; ebeveyn <code>waitpid</code> ile bekler (BSD proc işi). Rota: [[macos-dyld]].</p></div></li>' +
       '</ol>' +
-      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>İşlev</th><th>Hangi kimlik</th><th>Ne yönetir</th></tr></thead><tbody>' +
-      '<tr><td>bellek, thread, port</td><td><b>Mach task</b></td><td>adres uzayı, zamanlanan thread\'ler, IPC hakları</td></tr>' +
-      '<tr><td>pid, uid, sinyal, fd</td><td><b>BSD proc</b></td><td>POSIX kimliği, dosya tablosu, sinyaller, ptrace</td></tr>' +
-      '<tr><td>fork / posix_spawn</td><td>her ikisi</td><td>posix_spawn tercih edilir: Mach kaynak mirası sorunlarını atlar</td></tr>' +
+      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Adım</th><th>Hangi kimlik</th><th>Ne yapar</th></tr></thead><tbody>' +
+      '<tr><td><code>forkproc</code></td><td><b>BSD proc</b></td><td>PID, ucred, fd tablosu, sinyal durumu — POSIX kimliği</td></tr>' +
+      '<tr><td><code>task_create_internal</code></td><td><b>Mach task</b></td><td>adres uzayı (CoW vm_map), thread, portlar — gerçek kaynaklar</td></tr>' +
+      '<tr><td><code>load_machfile</code></td><td>her ikisi</td><td>Mach-O\'yu task\'ın vm_map\'ine eşler; proc exec kimliğini günceller</td></tr>' +
       '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Neden fork değil? Bir Mach task\'ının port hakları ve ek thread\'leri fork sonrası tutarlı miras alınmaz; çatallanan çocuk yalnızca çağıran thread\'i taşır ve port durumu belirsizleşir. <code>posix_spawn</code> bu kırılgan ara durumu hiç yaratmaz — bu yüzden macOS\'un varsayılan yoludur.</p>'
+      '<p class="prose" style="margin-top:14px">Neden macOS fork yerine <code>posix_spawn</code> önerir? Çünkü <code>cloneproc</code> yalnızca çağıran thread\'i taşır; ebeveynin öbür thread\'leri, Mach port haklarının çoğu ve dispatch queue\'ları çocuğa tutarlı miras geçmez; ayrıca fork↔exec arası yalnızca async-signal-safe kod güvenlidir. posix_spawn bu iki adımı tek atomik çağrıda yapıp o kırılgan ara pencereyi hiç açmaz — Mach-güvenli yol budur.</p>'
   },
   deepDive: {
-    heading: "Derinlemesine: BSD katmanı ve dual identity",
-    html: `<p class="lead">XNU'nun BSD katmanı, Mach'ın soğuk capability dünyasının üstüne tanıdık bir POSIX yüzü giydirir. Ama bu yüzün ardında her process aslında iki kimliğe sahiptir: üstte bir BSD proc struct, altta bir Mach task. Bu ikiliği görmeden macOS'ta "neden fork değil posix_spawn?" gibi soruların yanıtı anlaşılmaz. Bu bölüm Apple man sayfalarına ve Levin'in OS Internals serisine dayanır.</p>
+    heading: "Derinlemesine: BSD katmanı, proc ve süreç yaratma",
+    html: `<p class="lead">XNU'nun BSD katmanı, Mach'ın soğuk capability dünyasının üstüne tanıdık bir POSIX kişiliği (personality) giydirir: PID, kullanıcı, sinyal, dosya, syscall. Ama bu yüzün ardında her süreç aslında iki kimliğe sahiptir — üstte bir BSD <code>proc</code>, altta bir Mach <code>task</code>. Bu ikiliği görmeden "neden fork değil posix_spawn?", "bir SIGSEGV aslında nereden gelir?" ya da "Sandbox çekirdeğe nereden takılır?" sorularının yanıtı anlaşılmaz. Bu bölüm Apple man sayfalarına, açık XNU kaynağına (<code>bsd/kern/*.c</code>) ve Jonathan Levin'in *OS Internals serisine dayanır. XNU'nun melez genel yapısı için önce [[macos-xnu]]; kullanıcı↔çekirdek geçişinin mekaniği için [[macos-kernel-arch]].</p>
 
-<h3>1. İki kimlik: proc struct ve Mach task</h3>
-<p>macOS'ta bir process tek bir yapı değildir. BSD katmanı POSIX dünyasının beklediği <code>proc</code> struct'ı sağlar; altta ise gerçek kaynakları tutan bir Mach <code>task</code> vardır. İkisi birbirine bağlıdır (<code>proc</code> içinden <code>task_t</code>'ye ulaşılır) ve biri olmadan diğeri yaşayamaz.</p>
-<div class="deflist">
-<div><dt>BSD proc struct</dt><dd>POSIX yüzü: PID, PPID, uid/gid, file descriptor table, signal state, process group ve session. <code>ps</code>, <code>ptrace</code> ve çoğu POSIX API bu kimliği görür.</dd></div>
-<div><dt>Mach task</dt><dd>Gerçek kaynaklar: address space (<code>vm_map</code>), thread'ler, port name space ve tüm IPC. Scheduling bile thread düzeyinde Mach tarafında yapılır — BSD process scheduling yapmaz.</dd></div>
+<h3>1. İki kimlik: <code>struct proc</code> ve Mach <code>task</code></h3>
+<p>macOS'ta "süreç" diye tek bir çekirdek nesnesi yoktur. Kullanıcının gördüğü bir süreç, birbirine işaretçiyle bağlı iki ayrı yapıdır: BSD katmanının POSIX için tuttuğu <code>proc</code> ve Mach'ın gerçek kaynakları tuttuğu <code>task</code>. Biri olmadan diğeri yaşamaz.</p>
+<div class="duo">
+  <div class="col bsdc"><h5>BSD proc (bsd/)</h5><ul>
+    <li><code>p_pid</code> / <code>p_pptr</code> (ebeveyn proc)</li>
+    <li><code>p_list</code>: tüm süreçlerin <code>allproc</code> zinciri</li>
+    <li>kimlik (<code>ucred</code>: uid/gid), süreç grubu, oturum</li>
+    <li>dosya tablosu (<code>p_fd</code> · filedesc), sinyaller, <code>wait</code>/exit</li>
+  </ul></div>
+  <div class="col mach"><h5>Mach task (osfmk/)</h5><ul>
+    <li>adres uzayı (<code>vm_map</code>) ve tüm bellek</li>
+    <li>thread listesi (zamanlama birimi Mach tarafında)</li>
+    <li>IPC port isim uzayı (<code>ipc_space</code>), task port</li>
+    <li>zamanlayıcıyla ilişki: BSD scheduling yapmaz</li>
+  </ul></div>
 </div>
-<p>Bu yüzden bir process'i "öldürmek" hem <code>proc</code>'u hem task'ı yıkar; bir Mach port sızıntısı veya thread sorunu POSIX araçlarına görünmezken Mach API'leriyle (<code>task_info</code>) ortaya çıkar.</p>
+<p class="duo-link">proc ⇄ task: çift yönlü bağlı; çekirdek biri elindeyken diğerine geçer</p>
+<p>İki nesne arasında gezinmek için çekirdek sabit yardımcılar kullanır: bir task'tan ona bağlı proc'a <code>get_bsdtask_info()</code> ile, ters yönde proc'tan task'a <code>proc_task()</code> (ya da thread'den <code>get_threadtask()</code>) ile geçilir. Mach <code>task</code> yapısı içinde sahibi BSD bilgisini tutan bir alan (<code>bsd_info</code>) vardır; aynı bağ ters yönde <code>proc</code> içinde <code>task_t</code> olarak durur.</p>
+<p>Güvenlik açısından kritik nokta: bir sürecin <strong>task port</strong>'una send hakkı elde etmek (<code>task_for_pid</code> vb.), o sürecin belleğini okuyup yazmak ve thread'lerini ele geçirmek demektir — PID sahipliğinden bağımsız, Mach tarafından gelen bir yetki. Task port modeli için [[macos-mach-ports]].</p>
+<div class="manpage src-code"><div class="ref">bsd/sys/proc_internal.h — struct proc</div><p>BSD <code>struct proc</code> alanları geleneksel olarak <code>p_pid</code>, <code>p_pptr</code> (ebeveyn), <code>p_list</code> (allproc bağlantısı), <code>p_fd</code>, <code>p_ucred</code> ve task'a giden işaretçi olarak adlandırılır. Modern XNU'da bu yapı büyük ölçüde <em>opak</em> (opaque) hâle getirilmiştir: dışarıdan alanlara doğrudan değil, <code>proc_pid()</code>, <code>proc_ppid()</code>, <code>proc_ucred()</code> gibi erişimcilerle (accessor) ulaşılır. Tam alan adları XNU sürümüne göre değişir; mantık sabittir: iki nesne, tek süreç.</p></div>
 
-<h3>2. Process creation: neden fork değil posix_spawn?</h3>
-<p>BSD katmanı klasik <code>fork</code>/<code>vfork</code>'u sunar, ama Apple kendi platformunda neredeyse her yerde <code>posix_spawn</code>'ı tercih eder. Nedenini anlamak için fork'un macOS'ta ne kadar tehlikeli olduğunu görmek gerekir.</p>
-<div class="manpage src-apple"><div class="ref">posix_spawn · DESCRIPTION</div><p class="orig">The posix_spawn() function creates a new process from the executable file specified by path.</p><p>posix_spawn(), belirtilen <code>path</code>'teki executable dosyadan yeni bir process yaratır — yani fork ve exec'i tek bir atomik adımda yapar; arada "ebeveynin kopyası" ara durumu hiç oluşmaz.</p></div>
-<p>macOS'ta <code>fork</code> yalnızca çağıran thread'i kopyalar; ama bir process'in Mach port rights'ı, dispatch queue'ları, çalışan diğer thread'leri ve pek çok kaynağı child'a tutarlı biçimde miras geçmez. Dahası, fork ile exec arasında yalnızca async-signal-safe fonksiyonlar çağrılabilir — oysa <code>malloc</code> ya da Objective-C runtime gibi şeyler güvenli değildir ve child'da kilitlenmeye (deadlock) yol açabilir. posix_spawn bu tehlikeli pencereyi tümüyle ortadan kaldırır.</p>
-<div class="manpage src-apple"><div class="ref">posix_spawn · ERRORS</div><p class="orig">Additionally, they may fail for any of the reasons listed in fork(2) or exec(3).</p><p>Man sayfasının kendisi posix_spawn'ı kavramsal olarak fork + exec birleşimi olarak tanımlar: bu yüzden her iki çağrının da hatalarını döndürebilir. Apple'ın <code>posix_spawn</code>'a eklediği bayraklar (örn. <code>POSIX_SPAWN_SETEXEC</code>) ile davranış ince ayarlanır.</p></div>
-
-<h3>3. Mach-O yükleme: exec yolunun sonu</h3>
-<p>exec veya posix_spawn'ın sonunda kernel, hedef programı belleğe yerleştirmelidir. Bu iş BSD'nin exec yolundan (<code>execve</code> → image activator) Mach'ın <code>load_machfile</code>'ına iner: Mach-O segment'leri address space'e map edilir, <code>LC_LOAD_DYLINKER</code> ile dyld başlar ve kontrol entry point'e geçer. Böylece BSD "programı çalıştır" der, ama gerçek yükleme Mach ve dyld tarafında olur (bkz. Mach-O ve dyld modülleri).</p>
-
-<h3>4. BSD signals ve Mach exceptions</h3>
-<p>BSD, tanıdık POSIX signal'lerini (<code>SIGSEGV</code>, <code>SIGTERM</code>, <code>SIGCHLD</code>...) sunar; ama bunların altında Mach exception mekanizması yatar. Bir donanım hatası (örn. geçersiz bellek erişimi) önce bir <strong>Mach exception</strong> olarak ilgili exception port'a gönderilir. Bu exception bir handler tarafından yakalanmazsa, BSD katmanı onu bir POSIX signal'e çevirir ve process'e teslim eder.</p>
-<p>Bu katmanlı yapı neden önemli? Çünkü bir debugger (lldb) process'in <strong>exception port</strong>'unu ele geçirerek hatayı POSIX signal'e dönüşmeden önce yakalar. Bu yüzden macOS'ta gerçek debugging, BSD <code>ptrace</code>'ten çok Mach exception port'ları ve task port üzerine kuruludur.</p>
-
-<h3>5. Process inceleme ve yetki</h3>
+<h3>2. <code>proc</code>'un anatomisi ve BSD syscall yolu</h3>
+<p>Bir POSIX çağrısı (<code>getpid</code>, <code>open</code>, <code>kill</code>) BSD katmanına indiğinde, çekirdek önce "bu çağrıyı hangi süreç yaptı?" sorusunu <code>proc</code> üzerinden yanıtlar. <code>proc</code> içinde POSIX dünyasının beklediği her şey bulunur:</p>
 <div class="deflist">
-<div><dt>proc_info</dt><dd>Process hakkında bilgi sorgulayan syscall; <code>ps</code>, <code>lsof</code>, Activity Monitor bunu kullanır. Belirli process'in file descriptor'larını, bölgelerini, thread'lerini verir.</dd></div>
-<div><dt>ptrace</dt><dd>macOS'ta sınırlıdır; <code>PT_DENY_ATTACH</code> ile uygulamalar debugger'ı reddedebilir (anti-debug). Ciddi debugging task port + Mach exception ile yapılır.</dd></div>
-<div><dt>kauth</dt><dd>Kernel authorization — dosya ve process erişim kararlarına kancalar koyan KPI; MACF (Mandatory Access Control) politikalarının bir atası.</dd></div>
-<div><dt>pthread workqueue</dt><dd>BSD/pthread katmanının kernel destekli thread havuzu; GCD (dispatch) bunun üstüne kuruludur (bkz. GCD modülü).</dd></div>
+<div><dt>Kimlik</dt><dd><code>p_pid</code>, <code>p_pptr</code> (ebeveyn), süreç grubu (<code>pgrp</code>) ve oturum (<code>session</code>). Sinyal yayma (<code>kill -PID</code>) ve iş denetimi (job control) bu hiyerarşiyi kullanır.</dd></div>
+<div><dt>Kimlik bilgileri</dt><dd><code>ucred</code> (bkz. §7): etkin/gerçek uid-gid, grup listesi ve MACF etiketi. Erişim kararları bu yapıdan okunur.</dd></div>
+<div><dt>Dosya tablosu</dt><dd><code>p_fd</code> → <code>filedesc</code>: açık dosya tanıtıcılarını (fd) <code>fileproc</code>/<code>fileglob</code> üzerinden vnode, socket veya pipe'a bağlar. VFS tarafı için [[macos-fs]].</dd></div>
+<div><dt>Sinyal durumu</dt><dd>bekleyen/maskelenen sinyaller ve <code>sigaction</code> ile kurulan işleyiciler (bkz. §6).</dd></div>
 </div>
-<p>Özetle BSD katmanı "Unix gibi görünür", ama her POSIX kavramının altında bir Mach karşılığı vardır: proc ↔ task, POSIX signal ↔ Mach exception, fork ↔ posix_spawn. İkisini birlikte okumak macOS internals'ın anahtarıdır (Linux fork modülü ve Mach port modülüyle karşılaştır).</p>`
+<p>Çağrının kendisi tek bir trap kapısından (<code>svc</code>/<code>syscall</code>) girer; pozitif numaralı olduğu için BSD dalına, <code>unix_syscall</code> → <code>sysent</code> tablosuna dağıtılır. Bu tablo <code>bsd/kern/syscalls.master</code> metninden derleme anında üretilir — Linux'un syscall tablosuna en çok benzeyen kısım budur. Geçişin ve iki ayrı (BSD/Mach) tablonun tüm mekaniği [[macos-kernel-arch]]'ta; Linux karşılığı için [[linux-syscalls]].</p>
+
+<h3>3. <code>fork1</code> → <code>cloneproc</code>: XNU'da fork gerçekte nasıl çalışır</h3>
+<p>BSD klasik <code>fork</code>/<code>vfork</code>'u sunar. Çağrı çekirdekte <code>fork1()</code>'e iner (<code>bsd/kern/kern_fork.c</code>); bu fonksiyon üç yaratım türünü (normal fork, <code>vfork</code>, ve <strong>spawn</strong>) tek yerden yönetir. Gerçek fork için iş <code>cloneproc()</code>'a verilir ve iki kimlik <em>alttan</em> kurulur:</p>
+<div class="deflist">
+<div><dt><code>forkproc()</code></dt><dd>Yeni <code>proc</code> yapısını ayırır ve ebeveynden gerekli alanları kopyalar: <code>ucred</code>, dosya tablosu (fd'ler <code>fork</code> semantiğiyle paylaşılır/işaret sayısı artırılır), sinyal ayarları, çalışma dizini.</dd></div>
+<div><dt><code>task_create_internal()</code></dt><dd>Mach tarafı (<code>osfmk/kern/task.c</code>): yeni task, yeni adres uzayı ve ana thread. Fork'ta bellek <strong>kopyalanmaz</strong>: ebeveynin <code>vm_map</code>'i copy-on-write olarak miras alınır (<code>vm_map_fork</code>). İlk yazma anında ilgili sayfa kopyalanır — donanım sayfalama mekaniği [[macos-vm]] ve kavramsal CoW için [[linux-vm]].</dd></div>
+<div><dt>Bağlama</dt><dd>Yeni proc ile yeni task birbirine bağlanır (proc→task, task→bsd_info), PID atanır, <code>allproc</code> listesine eklenir. Çocuk <code>fork</code>'tan 0, ebeveyn çocuğun PID'si ile döner.</dd></div>
+</div>
+<p>macOS'ta fork'un <strong>tehlikesi</strong> de tam burada görünür: <code>cloneproc</code> yalnızca çağıran thread'i taşır; ebeveynin öbür thread'leri, Mach port haklarının çoğu ve dispatch queue'ları çocuğa tutarlı miras geçmez. Üstelik fork ile sonraki exec arasında yalnızca async-signal-safe fonksiyonlar güvenlidir — <code>malloc</code> kilidi ya da Objective-C runtime çocukta kilitlenmeye (deadlock) yol açabilir. İşte posix_spawn bu kırılgan pencereyi hiç açmaz.</p>
+<div class="manpage src-code"><div class="ref">bsd/kern/kern_fork.c — fork1() / cloneproc()</div><p><code>fork1()</code>, yaratım türüne (<code>PROC_CREATE_FORK</code>, <code>PROC_CREATE_VFORK</code>, <code>PROC_CREATE_SPAWN</code>) göre dallanır. Gerçek fork'ta <code>cloneproc()</code> çağrılır: önce <code>forkproc()</code> ile BSD <code>proc</code>, sonra <code>task_create_internal()</code> ile belleği CoW miras alan Mach task, sonra ana thread oluşturulur. Fonksiyon imzaları ve yardımcı adları XNU sürümüne göre değişir; sıralama ve CoW mantığı sabittir.</p></div>
+
+<h3>4. <code>posix_spawn</code>: macOS'un tercih ettiği yol</h3>
+<p>Apple kendi platformunda neredeyse her yerde <code>posix_spawn</code>'ı önerir; macOS'ta kabuk dâhil pek çok şey artık süreçleri bununla başlatır. Nedeni §3'teki fork tuzaklarıdır: posix_spawn, fork+exec'i tek bir atomik çağrıda yapar — araya "ebeveynin yarım kopyası" durumu hiç girmez.</p>
+<div class="manpage src-apple"><div class="ref">posix_spawn · DESCRIPTION</div><p class="orig">The posix_spawn() function creates a new process from the executable file specified by path.</p><p>posix_spawn(), belirtilen <code>path</code>'teki çalıştırılabilir dosyadan yeni bir süreç yaratır. Çekirdekte (<code>bsd/kern/kern_exec.c</code>) <code>fork1(..., PROC_CREATE_SPAWN, ...)</code> ile yeni <code>proc</code> kabuğu açılır, ardından doğrudan görüntü etkinleştirme (image activation, §5) çalışır: tek çağrıda yeni task + proc + yüklenmiş Mach-O.</p></div>
+<p>posix_spawn salt "fork+exec kısayolu" değildir; zengin bir yapılandırma arayüzü taşır. <strong>Spawn attribute</strong>'ları (<code>posix_spawnattr_t</code>) ve <strong>file action</strong>'ları, çocuğun daha doğarken nasıl kurulacağını belirler — araya kullanıcı kodu girmeden:</p>
+<div class="deflist">
+<div><dt>file actions</dt><dd>Çocukta fd'leri <code>open</code>/<code>dup2</code>/<code>close</code> ile ayarlar. Kabuğun fork sonrası elle yaptığı yönlendirme (redirection) işini atomik olarak yapar.</dd></div>
+<div><dt><code>POSIX_SPAWN_SETEXEC</code></dt><dd>Apple uzantısı: yeni süreç yaratmak yerine çağıran süreci <em>yerinde</em> exec eder — bir "spawn tabanlı execve".</dd></div>
+<div><dt><code>POSIX_SPAWN_START_SUSPENDED</code></dt><dd>Çocuğu askıda (suspended) başlatır; debugger veya enjeksiyon araçları ilk komuttan önce araya girebilsin diye.</dd></div>
+<div><dt><code>_POSIX_SPAWN_DISABLE_ASLR</code></dt><dd>Apple uzantısı: çocukta ASLR'yi kapatır (hata ayıklama/analiz için). Üretimde kullanılmaz.</dd></div>
+</div>
+<div class="manpage src-apple"><div class="ref">posix_spawn · ERRORS</div><p class="orig">Additionally, they may fail for any of the reasons listed in fork(2) or exec(3).</p><p>Man sayfası posix_spawn'ı kavramsal olarak fork + exec birleşimi sayar: bu yüzden her iki çağrının da hatalarını döndürebilir. Yani arayüz POSIX'tir, ama altındaki yol (tek adımda task+proc+load) tümüyle XNU'ya özgüdür.</p></div>
+
+<h3>5. exec: image activator ve Mach-O yükleme</h3>
+<p>Hem <code>execve</code> hem posix_spawn'ın sonunda çekirdek, hedef programı taze bir adres uzayına yerleştirmelidir. BSD bu işi bir <strong>image activator</strong> zincirine havale eder: <code>exec_activate_image()</code> (<code>bsd/kern/kern_exec.c</code>), <code>execsw[]</code> tablosundaki etkinleştiricileri sırayla dener; biri dosyayı tanırsa yüklemeyi üstlenir.</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">1</span><span class="nm">exec_mach_imgact</span></div>
+  <div class="bitcell"><span class="r">2</span><span class="nm">exec_fat_imgact</span></div>
+  <div class="bitcell"><span class="r">3</span><span class="nm">exec_shell_imgact</span></div>
+  <div class="bitcell wide"><span class="r">kural</span><span class="nm">sihirli sayıya (magic) göre eşleşme</span></div>
+  <span class="legend">exec_activate_image, dosyanın başındaki magic'e bakar: Mach-O (0xFEEDFACF), fat/universal (0xCAFEBABE) ya da "#!" script. Eşleşen etkinleştirici yüklemeyi yapar.</span>
+</div>
+<div class="deflist">
+<div><dt><code>exec_mach_imgact</code></dt><dd>Gerçek Mach-O etkinleştiricisi. İmzayı/başlığı doğrular, <code>load_machfile()</code>'ı çağırır. Mach-O biçiminin kendisi için [[macos-macho]].</dd></div>
+<div><dt><code>exec_fat_imgact</code></dt><dd>Universal (fat) binary'de o makinenin mimarisine (ARM64 / x86-64) uyan dilimi (slice) seçip tekrar Mach-O etkinleştiricisine verir.</dd></div>
+<div><dt><code>exec_shell_imgact</code></dt><dd><code>#!</code> ile başlayan script'leri tanır; yorumlayıcıyı (interpreter) asıl çalıştırılan program yapar.</dd></div>
+</div>
+<p><code>load_machfile()</code> (<code>bsd/kern/mach_loader.c</code>) yük komutlarını (load commands) gezer: <code>LC_SEGMENT_64</code> segmentlerini (<code>__TEXT</code>, <code>__DATA</code>...) yeni <code>vm_map</code>'e eşler, <code>LC_LOAD_DYLINKER</code>'dan dinamik bağlayıcıyı (<code>/usr/lib/dyld</code>) bulup onu da eşler ve giriş noktasını (<code>LC_MAIN</code>/<code>LC_UNIXTHREAD</code>) ayarlar. Kontrol doğrudan programa değil, önce <strong>dyld</strong>'e geçer; kütüphane bağlama ve başlatma dyld modülünün işidir: [[macos-dyld]]. Kod imzası (<code>LC_CODE_SIGNATURE</code>) bu aşamada devreye girer ve AMFI tarafından denetlenir (bkz. §8, [[macos-amfi]], [[macos-codesign]]).</p>
+<div class="manpage src-code"><div class="ref">bsd/kern/mach_loader.c — load_machfile()</div><p>Yük komutlarını okuyup segmentleri yeni task'ın <code>vm_map</code>'ine eşler, <code>LC_LOAD_DYLINKER</code> ile dyld'i kurar, entry point'i belirler ve kod imzasını VM'e bağlar (page-in sırasında doğrulanmak üzere). "BSD programı çalıştır" der; gerçek yükleme Mach VM + dyld tarafında olur.</p></div>
+
+<h3>6. BSD signals ve Mach exceptions: iki katmanlı teslim</h3>
+<p>BSD, tanıdık POSIX sinyallerini (<code>SIGSEGV</code>, <code>SIGTERM</code>, <code>SIGCHLD</code>...) sunar. İki ayrı kökenleri vardır ve bu ayrım macOS'a özgüdür:</p>
+<p><strong>(a) Yazılımsal sinyaller.</strong> <code>kill(pid, sig)</code> ya da <code>pthread_kill</code> bir sinyali doğrudan BSD içinde postalar: <code>psignal()</code>/<code>psignal_internal()</code> (<code>bsd/kern/kern_sig.c</code>) sinyali hedefe işaretler. İşte burada <strong>süreç-düzeyi</strong> ile <strong>thread-düzeyi</strong> ayrımı ortaya çıkar: bir sürece yollanan sinyal süreç çapındaki bekleyen-sinyal kümesine girer ve uygun bir thread seçilerek teslim edilir; <code>pthread_kill</code> ise belirli bir thread'in (uthread) kendi kümesine yazar. Sinyal hemen çalışmaz — hedef thread kullanıcı alanına dönerken bir <strong>AST</strong> (asynchronous system trap) tetiklenir, çekirdek kullanıcı yığınına bir sinyal çerçevesi (signal frame) kurar (<code>sendsig</code>) ve <code>sigaction</code> ile kurulmuş işleyiciye atlar.</p>
+<p><strong>(b) Donanım kökenli sinyaller.</strong> Geçersiz bellek erişimi, bölme hatası, yasadışı komut gibi olaylar önce bir <strong>Mach exception</strong> olarak doğar ve ilgili <strong>exception port</strong>'a gönderilir. Bir işleyici (örn. lldb) bu portu tutuyorsa olayı POSIX sinyaline <em>dönüşmeden önce</em> yakalar. Kimse yakalamazsa, çekirdek Mach exception'ı karşılık gelen POSIX sinyaline çevirir (<code>EXC_BAD_ACCESS</code> → <code>SIGSEGV</code>/<code>SIGBUS</code>, <code>EXC_BAD_INSTRUCTION</code> → <code>SIGILL</code>, <code>EXC_ARITHMETIC</code> → <code>SIGFPE</code>) ve sürece teslim eder.</p>
+<div class="manpage src-code"><div class="ref">bsd/kern/kern_sig.c — psignal() · bsd/uxkern — Mach→signal çevirimi</div><p>Yazılım sinyalleri <code>psignal_internal()</code> ile postalanır, teslim AST üzerinden kullanıcıya dönüşte yapılır. Donanım olayları ise Mach exception yolundan gelir ve bir çevirici (tarihsel olarak <code>ux_exception</code>/<code>ux_handler</code>; modern XNU'da çekirdek-içi) onları POSIX sinyaline haritalar. İşlev adları sürümle değişebilir.</p></div>
+<p>Pratik sonuç: macOS'ta ciddi debugging, BSD <code>ptrace</code>'ten çok <strong>Mach exception port'ları + task port</strong> üzerine kuruludur — çünkü hata, sinyale dönüşmeden Mach katmanında yakalanabilir. Linux'ta ise sinyal doğrudan teslim edilir, araya exception port katmanı girmez ([[linux-signals]]).</p>
+
+<h3>7. <code>ucred</code> ve <code>kauth</code>: kimlik ve yetki</h3>
+<p>Bir sürecin "kim olduğu" BSD'de bir <strong>credential</strong> yapısında (<code>kauth_cred_t</code>, eski adıyla <code>ucred</code>) tutulur: etkin/gerçek uid-gid, grup listesi, ve bir MACF güvenlik etiketi (label). Credential <em>referans sayımlı ve değişmezdir</em> (immutable): uid değiştiğinde yapı yerinde düzenlenmez, yeni bir credential üretilip proc'a takılır — böylece aynı credential'ı paylaşan başka özneler yanlışlıkla etkilenmez.</p>
+<p>Erişim kararları <strong>kauth</strong> (kernel authorization) KPI'si üzerinden verilir: çekirdek bir işlemden önce <code>kauth_authorize_action()</code> çağırır; kayıtlı dinleyiciler (listener) belirli <em>scope</em>'larda (<code>KAUTH_SCOPE_VNODE</code>, <code>KAUTH_SCOPE_PROCESS</code>, <code>KAUTH_SCOPE_FILEOP</code>...) "izin/ret/tarafsız" oyu verir. kauth, dosya ve süreç kararlarına kanca koyan daha basit bir çerçevedir ve MACF'in (§8) bir habercisidir.</p>
+<p><strong>Entitlement</strong>'lar burada POSIX kimliğinin yanında ikinci bir yetki ekseni getirir: uid "sen kimsin" derken, entitlement "ne yapmana izin var" der. Entitlement'lar sürecin <em>kod imzasının</em> içine gömülüdür (bkz. [[macos-codesign]]); çekirdekte bir sürecin belirli bir entitlement'a sahip olup olmadığı, AMFI'nin MACF kancaları üzerinden sorgulanır. Sandbox politikası da kararlarını bu kimlik + entitlement + imza bilgisine dayandırır: [[macos-sandbox]].</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I (süreçler ve kimlik)</div><p>Levin'in vurguladığı gibi: macOS'ta klasik Unix uid/gid modeli hâlâ vardır ama tek başına yetmez. Üstüne kod imzası, entitlement ve MACF politikaları binerek "güven" kavramını uid'den koparıp imzaya ve yetkiye bağlar. Bu, iOS güvenlik modelinin de temelidir. (paraphrase)</p></div>
+
+<h3>8. MACF: Sandbox ve AMFI'nin çekirdeğe takıldığı yer</h3>
+<p>macOS'un zorunlu erişim denetimi (mandatory access control), BSD içine gömülü <strong>MACF</strong> (Mandatory Access Control Framework, TrustedBSD kökenli) ile sağlanır. MACF kendi başına politika koymaz; çekirdeğin "duyarlı" noktalarına (exec, fork, dosya açma, port alma, sinyal gönderme...) <strong>kanca (hook)</strong> yerleştirir ve kararı kayıtlı politika modüllerine sorar. Fikir, Linux'un LSM'iyle (Linux Security Modules) hemen hemen aynıdır — ikisi de aynı dönemde TrustedBSD/LSM geleneğinden doğmuştur ([[linux-lsm]]).</p>
+<div class="deflist">
+<div><dt>Politika kaydı</dt><dd>Bir kext, <code>mac_policy_register()</code> ile bir <code>mac_policy_ops</code> yapısı verir: ilgilendiği kancaların (örn. <code>mpo_vnode_check_exec</code>, <code>mpo_proc_check_fork</code>, <code>mpo_file_check_mmap</code>) işaretçileri.</dd></div>
+<div><dt>Çağrı noktaları</dt><dd>Çekirdek koduna serpiştirilmiş <code>mac_*_check_*()</code> çağrıları (örn. exec yolunda <code>mac_vnode_check_exec</code>): kayıtlı tüm politikalara danışır, biri reddederse işlem durur.</dd></div>
+<div><dt>Sandbox.kext</dt><dd>App Sandbox ve platform profilini uygular — hangi dosya/port/syscall'a izin verileceğini profil kurallarıyla belirler. Ayrıntı: [[macos-sandbox]].</dd></div>
+<div><dt>AMFI.kext</dt><dd>AppleMobileFileIntegrity: kod imzası ve entitlement doğrulamasını exec/sayfa-içeri kancalarına bağlar. Ayrıntı: [[macos-amfi]].</dd></div>
+</div>
+<p>Böylece "bu program çalışabilir mi, bu dosyaya erişebilir mi, bu entitlement'ı var mı" soruları BSD'nin exec/VFS yollarında MACF kancalarıyla yanıtlanır. Saldırı yüzeyi açısından bu, her kancanın bir politika kararı — ve dolayısıyla atlatma hedefi — olduğu anlamına gelir.</p>
+
+<h3>9. <code>sysctl</code>: çekirdeği sorgulayan MIB ağacı</h3>
+<p>Kullanıcı alanının çekirdeğe "kaç CPU var, bellek ne kadar, bu ayar açık mı" diye sormasının yolu <strong>sysctl</strong>'dir. BSD, çekirdek değişkenlerini bir ağaç — <strong>MIB</strong> (Management Information Base) — olarak düzenler; her düğümün bir sayısal OID yolu ve bir metin adı vardır.</p>
+<div class="deflist">
+<div><dt><code>kern.*</code></dt><dd>Çekirdek bilgisi: <code>kern.ostype</code> (hep "Darwin"), <code>kern.osrelease</code>, <code>kern.version</code> (<code>xnu-NNNN</code> build), <code>kern.maxproc</code>, <code>kern.boottime</code>.</dd></div>
+<div><dt><code>hw.*</code></dt><dd>Donanım: <code>hw.ncpu</code>, <code>hw.memsize</code>, <code>hw.model</code>, <code>hw.optional.arm64</code> (Apple Silicon → 1). PExpert'in soyutladığı donanımın kullanıcıya görünen yüzü.</dd></div>
+<div><dt><code>vm.*</code> / <code>net.*</code> / <code>machdep.*</code></dt><dd>Sanal bellek sayaçları, ağ yığını ayarları, makineye özel bilgiler (örn. <code>machdep.cpu.brand_string</code>).</dd></div>
+</div>
+<p>Değişkenler çekirdekte <code>SYSCTL_NODE</code>/<code>SYSCTL_INT</code>/<code>SYSCTL_PROC</code> makrolarıyla tanımlanır; <code>hw.*</code> ağacının çoğu <code>bsd/kern/kern_mib.c</code>'de kurulur. Kullanıcı tarafı <code>sysctl(3)</code> / <code>sysctlbyname()</code> ile bu ağaca erişir — "Kendin dene" bölümünde bunu komut satırından göreceksin.</p>
+<div class="manpage src-code"><div class="ref">bsd/kern/kern_sysctl.c · kern_mib.c — SYSCTL_* / sysctl_root</div><p>sysctl isteği <code>sysctl_root</code> üzerinden OID yoluyla ağaçta dolaşır ve ilgili düğümün okuma/yazma işleyicisini çağırır. Kimi düğümler sabit bir değişkeni, kimi (<code>SYSCTL_PROC</code>) çağrı anında hesaplayan bir fonksiyonu gösterir. Bazı yazılabilir düğümler ayrıcalık ister.</p></div>
+
+<h3>10. Linux ile karşılaştırma: tek kimlik vs çift kimlik</h3>
+<p>Linux saf monolitiktir ve süreç <em>tek</em> bir nesnedir (<code>task_struct</code>); thread'ler de aynı yapının paylaşım bayraklarıyla farklı örnekleridir. XNU'da ise süreç her zaman iki katmanlıdır. Karşılıklar:</p>
+<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Kavram</th><th>Linux</th><th>XNU / BSD katmanı</th></tr></thead><tbody>
+<tr><td>Süreç nesnesi</td><td>tek <code>task_struct</code></td><td>BSD <code>proc</code> + Mach <code>task</code> (çift kimlik)</td></tr>
+<tr><td>Süreç yaratma</td><td><code>fork</code>+<code>execve</code> (ya da <code>clone</code>) — [[linux-fork]]</td><td>tercihen <code>posix_spawn</code> (fork Mach açısından kırılgan)</td></tr>
+<tr><td>Bellek mirası</td><td>CoW <code>mm_struct</code></td><td>CoW <code>vm_map</code> (<code>vm_map_fork</code>)</td></tr>
+<tr><td>Sinyal</td><td>doğrudan POSIX teslim</td><td>POSIX sinyal; donanım hatası önce Mach exception</td></tr>
+<tr><td>Zorunlu erişim denetimi</td><td>LSM (SELinux, AppArmor) — [[linux-lsm]]</td><td>MACF (Sandbox, AMFI)</td></tr>
+<tr><td>Çekirdek sorgusu</td><td><code>/proc</code>, <code>/sys</code>, <code>sysctl</code></td><td><code>sysctl</code> MIB ağacı (kern.*, hw.*)</td></tr>
+</tbody></table></div>
+<p>Özetle BSD katmanı "Unix gibi görünür", ama her POSIX kavramının altında bir Mach karşılığı vardır: proc ↔ task, POSIX signal ↔ Mach exception, fork ↔ posix_spawn. Bu ikiliği okumak macOS internals'ın anahtarıdır — ve fork tarafının Linux'taki ayrıntısı doğrudan karşılaştırma için iyi bir başlangıçtır: [[linux-fork]].</p>`
   },
   tryIt: {
     items: [
-      { h3: '1. İkili kimliği gör (macOS)', p: 'ps BSD tarafını (PID, UID) gösterir; bir sürecin Mach task portuna ise task_for_pid ile (yetki/izin gerektirir) ulaşılır. İkisi aynı sürecin iki yüzüdür.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'ps -o pid,ppid,uid,comm -p 412', pre: '<span class="c">$</span> ps -o pid,ppid,uid,comm -p 412\n  PID  PPID   UID COMM\n  412   400   501 ls\n<span class="c"># BSD proc görünür; alttaki Mach task çekirdekte, lsmp/task_for_pid ile incelenir</span>' }] },
-      { h3: '2. posix_spawn vs fork (macOS)', p: 'Kabuk ve pek çok araç artık posix_spawn kullanır. dtruss/sc_usage ile hangi çağrının geçtiğini (fork mu spawn mı) görebilirsin.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'sudo dtruss -n ls 2>&1 | grep -E "posix_spawn|fork"', pre: '<span class="c">$</span> sudo dtruss -f -t posix_spawn ls\n<span class="c"># posix_spawn(...) = 0  →  tek adımda yeni task+proc</span>' }] }
+      { h3: '1. İkili kimliğin BSD yüzünü gör (yalnızca macOS)', p: 'ps, her sürecin BSD proc tarafını (PID, PPID, UID) döker — alttaki Mach task çekirdekte durur ve lsmp/task_for_pid ile incelenir. ps -ax tüm süreçleri listeler; PPID sütunu allproc hiyerarşisini (kim kimin çocuğu) gösterir; pek çok şeyin ebeveyninin launchd (PID 1) olduğuna dikkat et.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'ps -axo pid,ppid,uid,comm | head', pre: '<span class="c">$</span> ps -axo pid,ppid,uid,comm | head\n  PID  PPID   UID COMM\n    1     0     0 /sbin/launchd        <span class="c"># PID 1 · çoğu sürecin atası</span>\n  412     1   501 /bin/zsh\n  987   412   501 ps\n<span class="c"># görünen her satır bir BSD proc; Mach task portu burada görünmez</span>' }] },
+      { h3: '2. Çekirdeği sorgula: sysctl MIB ağacı (yalnızca macOS)', p: 'sysctl, BSD\'nin kern.* / hw.* MIB ağacını komut satırından okur. ostype hep "Darwin"; version satırı xnu-NNNN build numarasını taşır; hw.* dalı PExpert\'in soyutladığı donanımı verir. hw.optional.arm64 = 1 ise Apple Silicon.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'sysctl kern.ostype kern.osrelease kern.maxproc hw.ncpu hw.memsize hw.optional.arm64', pre: '<span class="c">$</span> sysctl kern.ostype kern.osrelease kern.maxproc hw.ncpu hw.memsize hw.optional.arm64\nkern.ostype: Darwin\nkern.osrelease: 24.0.0\nkern.maxproc: 2048            <span class="c"># aynı anda kaç proc\'a izin var</span>\nhw.ncpu: 8\nhw.memsize: 17179869184       <span class="c"># 16 GiB (bayt)</span>\nhw.optional.arm64: 1          <span class="c"># Apple Silicon → ARM64</span>' }] },
+      { h3: '3. posix_spawn\'ı kendin çağır (yalnızca macOS)', p: 'Bu küçük C programı fork+exec yerine tek çağrıyla (posix_spawn) /bin/ls\'i doğurur ve waitpid ile bekler — macOS\'un tercih ettiği yol. Kaydet, derle (clang), çalıştır:',
+        shells: [
+          { label: 'spawn_demo.c', copy: '#include <spawn.h>\n#include <stdio.h>\n#include <sys/wait.h>\n#include <unistd.h>\n\nextern char **environ;\n\nint main(void) {\n    pid_t pid;\n    char *argv[] = { "/bin/ls", "-1", "/", NULL };\n\n    // tek çağrı: yeni task + proc + Mach-O yükleme\n    int rc = posix_spawn(&pid, "/bin/ls", NULL, NULL, argv, environ);\n    if (rc != 0) { printf("spawn hata: %d\\n", rc); return 1; }\n\n    printf("ebeveyn: cocuk pid = %d\\n", pid);\n    int status;\n    waitpid(pid, &status, 0);          // BSD tarafi: PID ile bekle\n    printf("cocuk cikti: %d\\n", WEXITSTATUS(status));\n    return 0;\n}',
+            pre: '<span class="c">// spawn_demo.c — fork+exec yerine tek adımda süreç yaratır</span>\n<span class="pa">#include</span> &lt;spawn.h&gt;\n<span class="pa">#include</span> &lt;sys/wait.h&gt;\n\n<span class="y">extern char</span> **environ;\n\n<span class="y">int</span> main(<span class="y">void</span>) {\n    pid_t pid;\n    <span class="y">char</span> *argv[] = { <span class="g">"/bin/ls"</span>, <span class="g">"-1"</span>, <span class="g">"/"</span>, <span class="k">NULL</span> };\n    posix_spawn(&amp;pid, <span class="g">"/bin/ls"</span>, <span class="k">NULL</span>, <span class="k">NULL</span>, argv, environ);\n    waitpid(pid, <span class="k">NULL</span>, <span class="y">0</span>);   <span class="c">// BSD proc: PID ile bekle</span>\n}' },
+          { label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'clang spawn_demo.c -o spawn_demo && ./spawn_demo', pre: '<span class="c">$</span> clang spawn_demo.c -o spawn_demo\n<span class="c">$</span> ./spawn_demo\nebeveyn: cocuk pid = 5310\nApplications\nLibrary\nSystem\nUsers\n...\ncocuk cikti: 0\n<span class="c"># tek posix_spawn çağrısı: yeni Mach task + BSD proc + yüklenmiş /bin/ls</span>' }
+        ] },
+      { h3: '4. fork mu, spawn mı? Canlı izle (yalnızca macOS, SIP kısıtlı)', p: 'dtruss (DTrace tabanlı) bir aracın hangi süreç-yaratma çağrısını kullandığını gösterir — kabuk ve çoğu modern araç fork değil posix_spawn geçer. Not: SIP (System Integrity Protection) açıkken dtrace kısıtlıdır; Apple-imzalı/korumalı süreçler izlenemez. Aşağısı kavramsal/beklenen çıktıdır.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (temsilî)', copy: 'sudo dtruss -f -t posix_spawn ls 2>&1 | grep posix_spawn', pre: '<span class="c">$</span> sudo dtruss -f -t posix_spawn ls\nposix_spawn("/bin/ls\\0", 0x0, 0x7FF..., ...) = 0 0\n<span class="c"># tek posix_spawn çağrısı görünür; klasik fork()+exec() ikilisi yok</span>\n<span class="c"># sc_usage &lt;pid&gt; ise canlı syscall sayacını gösterir (yine macOS)</span>' }] }
     ]
   },
   quiz: {
@@ -202,16 +322,23 @@ var MODULE = {
         ok: 'Doğru. Alt kimlik Mach task (bellek, thread, port); üst kimlik BSD proc (PID, UID, sinyal, fd). Tek sürecin iki yüzü.', no: 'İpucu: biri Mach tarafı, biri POSIX tarafı. Tek süreç, iki yapı.' },
       { q: 'macOS neden fork yerine posix_spawn\'ı önerir?', opts: ['Daha eski olduğu için', 'Mach port/thread mirası fork sonrası güvensiz olduğu için', 'fork macOS\'ta çalışmaz'], answer: 'Mach port/thread mirası fork sonrası güvensiz olduğu için',
         ok: 'Doğru. fork çalışır ama Mach port hakları ve ek thread\'ler tutarlı miras alınmaz; posix_spawn bu kırılgan ara durumu hiç yaratmaz.', no: 'İpucu: fork çalışır ama Mach tarafında bir şey güvenli kopyalanmaz. Ne?' },
-      { q: 'Bir sürecin sinyalleri ve PID\'i hangi kimlik üzerinden yönetilir?', opts: ['Mach task', 'BSD proc', 'IOKit'], answer: 'BSD proc',
-        ok: 'Doğru. PID, UID, sinyaller, ptrace ve dosya tanımlayıcıları BSD proc\'un işidir; Mach task belleği ve thread\'leri yönetir.', no: 'İpucu: sinyaller ve PID POSIX kavramları. Hangi katman POSIX?' }
+      { q: 'macOS\'ta geçersiz bellek erişimi (SIGSEGV) çekirdekte önce ne olarak doğar?', opts: ['Doğrudan bir POSIX sinyali', 'Bir Mach exception; yakalanmazsa POSIX sinyaline çevrilir', 'Bir sysctl olayı'], answer: 'Bir Mach exception; yakalanmazsa POSIX sinyaline çevrilir',
+        ok: 'Doğru. Donanım hatası önce ilgili exception port\'a bir Mach exception olarak gider; kimse (örn. lldb) yakalamazsa çekirdek onu SIGSEGV/SIGBUS\'a çevirir. Bu yüzden macOS debugging\'i ptrace\'ten çok exception port üzerine kuruludur.', no: 'İpucu: macOS\'ta donanım olayları önce Mach katmanından geçer. Hangi mekanizma?' },
+      { q: 'Sandbox ve AMFI gibi güvenlik modülleri XNU çekirdeğine nereden takılır?', opts: ['Doğrudan syscall tablosunu değiştirerek', 'MACF (MAC framework) politika kancalarıyla', 'IOKit sürücüsü olarak'], answer: 'MACF (MAC framework) politika kancalarıyla',
+        ok: 'Doğru. MACF, exec/fork/dosya/port gibi duyarlı noktalara kancalar koyar; Sandbox.kext ve AMFI.kext birer politika olarak kaydolup bu kancalara cevap verir. Linux\'un LSM\'ine çok benzer.', no: 'İpucu: BSD içine gömülü, LSM benzeri bir çerçeve var. Adı?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 14', title: 'IOKit ve DriverKit', desc: 'XNU\'nun C++ sürücü çatısı: I/O Registry, sürücü eşleştirme ve user client.', href: 'macos-iokit.html' },
   sources: [
-    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — OS Internals Cilt II', note: 'Bölüm 13: The BSD Layer' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'bsd/kern/kern_exec.c, mach_loader.c' },
-    { href: 'https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/posix_spawn.2.html', text: 'man 2 posix_spawn' },
-    { href: 'https://man7.org/linux/man-pages/man2/fork.2.html', text: 'man 2 fork', note: 'karşılaştırma için' }
+    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — *OS Internals Cilt II', note: 'The BSD Layer (paraphrase)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_fork.c', text: 'bsd/kern/kern_fork.c', note: 'fork1, cloneproc, forkproc' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_exec.c', text: 'bsd/kern/kern_exec.c', note: 'posix_spawn, exec_activate_image' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/mach_loader.c', text: 'bsd/kern/mach_loader.c', note: 'load_machfile — Mach-O yükleme' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_sig.c', text: 'bsd/kern/kern_sig.c', note: 'psignal, sinyal teslimi' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_mib.c', text: 'bsd/kern/kern_mib.c', note: 'hw.* sysctl MIB' },
+    { href: 'https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/posix_spawn.2.html', text: 'man 2 posix_spawn', note: 'Apple' },
+    { href: 'https://developer.apple.com/documentation/kernel', text: 'Apple — Kernel belgeleri', note: 'proc_info, kauth, MACF' },
+    { href: 'https://man7.org/linux/man-pages/man2/fork.2.html', text: 'man 2 fork', note: 'Linux karşılaştırması' }
   ],
   pageTitle: 'XNU BSD Katmanı'
 };

@@ -20,8 +20,28 @@
 .layer.lit p { color: var(--fg); }
 .route { font-family: var(--f-mono); font-size: 12px; color: var(--track); font-weight: 700; margin-top: 2px; }
 .hw { border-style: dashed; border-color: var(--muted); background: var(--sunk); }
+/* derinlemesine: syscall işaret şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* task ↔ proc ikili kimlik görseli */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 14px 0; align-items: stretch; }
+.duo .col { border: 1.5px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--surface); min-width: 0; }
+.duo .col.mach { border-color: var(--track); background: var(--track-soft); }
+.duo .col h5 { margin: 0 0 6px; font-family: var(--f-mono); font-size: 12px; color: var(--muted); }
+.duo .col.mach h5 { color: var(--track); }
+.duo .col ul { margin: 0; padding-left: 16px; } .duo .col li { font-size: 12.5px; margin: 3px 0; }
+.duo .col li code { font-size: 11.5px; }
+.duo-link { font-family: var(--f-mono); font-size: 11.5px; color: var(--muted); text-align: center; margin: 2px 0 0; }
+@media (max-width: 560px) { .duo { grid-template-columns: 1fr; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -30,7 +50,7 @@ var MODULE = {
   eyebrow: 'Modül 1 · macOS / iOS · Çekirdek mimarisi',
   titleHTML: '<code>XNU</code>: üç mirasın tek çekirdeği',
   lede: 'macOS, iOS, tvOS ve watchOS\'un hepsi aynı çekirdeği, XNU\'yu paylaşır. XNU tek parça değildir: bir Mach mikroçekirdeği (microkernel), bir BSD katmanı ve C++ ile yazılmış IOKit sürücü çatısının birleşimidir. Bu modül üçünün nasıl bir arada çalıştığını ve bir isteğin hangi katmana gittiğini gösterir.',
-  meta: ['~15 dk', 'ön koşul: temel çekirdek kavramı', 'bağlam: Darwin / XNU'],
+  meta: ['~30 dk', 'ön koşul: temel çekirdek kavramı', 'bağlam: Darwin / XNU', 'derinlik: Apple kaynağı + XNU kaynak + deney (macOS)'],
   intuition: {
     paras: [
       'XNU açılımı "X is Not Unix". Kökeni NeXTSTEP\'e (ve dolayısıyla Mach + BSD\'ye) dayanır; Apple 1997\'de NeXT\'i satın alınca bu çekirdek Mac OS X\'in temeli oldu. Bugün aynı çekirdek, telefondan saate kadar tüm Apple cihazlarında çalışır; yalnızca yapılandırma ve sürücüler değişir.',
@@ -97,54 +117,114 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: XNU neden hybrid kernel?",
-    html: `<p class="lead">XNU, "X is Not Unix" — ama aslında derinden Unix'tir. İki büyük çekirdek geleneğini (Mach microkernel ve BSD) tek bir binary içinde birleştirir. Bu melez yapı, macOS ve iOS'un davranışının çoğunu açıklar: neden iki ayrı system call dünyası var, neden her process'in hem bir task hem bir proc kimliği var, neden sürücüler C++ ile yazılır. Bu bölüm Apple'ın açık kaynak XNU deposuna ve Jonathan Levin'in OS Internals serisine dayanır.</p>
+    html: `<p class="lead">XNU, "X is Not Unix" — ama aslında derinden Unix'tir. İki büyük çekirdek geleneğini (Mach microkernel ve BSD) tek bir binary içinde birleştirir. Bu melez yapı, macOS ve iOS'un davranışının çoğunu açıklar: neden iki ayrı system call dünyası var, neden her process'in hem bir task hem bir proc kimliği var, neden sürücüler C++ ile yazılır. Bu bölüm Apple'ın açık kaynak XNU deposuna ve Jonathan Levin'in *OS Internals serisine dayanır.</p>
 
-<h3>1. Üç miras: Mach + BSD + IOKit</h3>
-<p>XNU tek bir kernel binary olarak derlenir, ama kaynak ağacı net biçimde ayrı altsistemlere bölünür. Her biri farklı bir kökenden gelir ve farklı bir sorumluluk taşır.</p>
+<h3>1. Üç miras ve kaynak ağacı</h3>
+<p>XNU tek bir kernel binary olarak derlenir, ama kaynak ağacı net biçimde ayrı altsistemlere bölünür. Her dizin farklı bir kökenden gelir ve farklı bir sorumluluk taşır; bir hatayı ya da davranışı anlamak çoğu zaman "bu kod hangi dizinde?" sorusuyla başlar.</p>
 <div class="deflist">
-<div><dt>osfmk/ (Mach)</dt><dd>Carnegie Mellon'daki Mach microkernel'inden gelir. task, thread, IPC (Mach port), virtual memory ve scheduling'in çekirdeğidir. Sistemin en alt katmanı.</dd></div>
-<div><dt>bsd/ (BSD layer)</dt><dd>FreeBSD'den türetilmiştir. POSIX API'si, process (proc), signal, VFS (dosya sistemi), network stack ve BSD system call'ları burada yaşar. Mach'ın üstünde, tanıdık Unix yüzü.</dd></div>
-<div><dt>iokit/ + libkern/</dt><dd>IOKit, sürücüler için C++ (Embedded C++) framework'üdür; libkern onun temel sınıflarını sağlar. Linux'un C sürücü modelinden farklı olarak nesne yönelimli.</dd></div>
-<div><dt>pexpert/</dt><dd>Platform Expert: platforma özel kod — interrupt handling, atomics, boot. Donanım farklılıklarını soyutlar (Intel vs Apple Silicon).</dd></div>
+<div><dt>osfmk/ (Mach)</dt><dd>Carnegie Mellon'daki Mach microkernel'inden gelir (OSF = Open Software Foundation mikroçekirdeği, "osfmk"). task, thread, IPC (Mach port), virtual memory (pmap/vm_map) ve scheduling'in çekirdeğidir. Sistemin en alt katmanı.</dd></div>
+<div><dt>bsd/ (BSD layer)</dt><dd>FreeBSD'den türetilmiştir. POSIX API'si, process (<code>proc</code>), signal, VFS (dosya sistemi), network stack (BSD sockets) ve BSD system call'ları burada yaşar. Mach'ın üstünde, tanıdık Unix yüzü.</dd></div>
+<div><dt>iokit/ + libkern/</dt><dd>IOKit, sürücüler için C++ (Embedded C++) framework'üdür; libkern onun çalışma zamanını ve temel sınıflarını (<code>OSObject</code>, <code>OSDictionary</code>) sağlar. Linux'un C sürücü modelinden farklı olarak nesne yönelimli — rota: [[macos-iokit]].</dd></div>
+<div><dt>pexpert/ (Platform Expert)</dt><dd>Platforma özel kod: erken boot, device tree ayrıştırma, <code>boot-args</code> okuma, kesme/zamanlayıcı donanım kancaları. Donanım farklılıklarını (Intel vs Apple Silicon) soyutlayıp üst katmanlara tek bir yüz gösterir.</dd></div>
+<div><dt>libkern/ + san/ + config/</dt><dd>libkern C++ runtime'ı; <code>san/</code> çekirdek içi sanitizer'lar (KASAN vb.); <code>config/</code> hangi sembollerin dışa açılacağını (kernel KPI/KEXT arayüzü) belirler.</dd></div>
 </div>
-<div class="manpage src-apple"><div class="ref">xnu · README</div><p class="orig">XNU is a hybrid kernel combining the Mach kernel developed at Carnegie Mellon University with components from FreeBSD and a C++ API for writing drivers called IOKit.</p><p>Apple'ın kendi tanımı: Mach çekirdeği + FreeBSD bileşenleri + IOKit. "Hybrid" kelimesi tam da bu birleşimi anlatır — saf microkernel de değil, saf monolitik de değil.</p></div>
+<div class="manpage src-apple"><div class="ref">xnu · README.md</div><p class="orig">XNU is a hybrid kernel combining the Mach kernel developed at Carnegie Mellon University with components from FreeBSD and a C++ API for writing drivers called IOKit.</p><p>Apple'ın kendi tanımı: Mach çekirdeği + FreeBSD bileşenleri + IOKit sürücü API'si. "Hybrid" kelimesi tam da bu birleşimi anlatır — saf microkernel de değil, saf monolitik de değil.</p></div>
 
 <h3>2. "Hybrid kernel" tam olarak ne demek?</h3>
-<p>Mach aslında bir <strong>microkernel</strong> olarak tasarlandı: fikir, servisleri (dosya sistemi, sürücüler, network) çekirdek dışında, ayrı user-space server'larda çalıştırmak ve aralarında Mach message ile konuşmaktı. Bu tasarım temiz ama yavaştır — her servis çağrısı bir IPC round-trip demektir.</p>
-<p>XNU bu saflıktan vazgeçer: Mach ve BSD katmanları <strong>aynı address space</strong>'te, tek bir kernel içinde çalışır. Yani Mach'ın soyutlamaları (task, port, VM) korunur ama servisler çekirdeğin içindedir, IPC maliyeti ödenmez. İşte "hybrid" bu: microkernel'in <em>yapısı</em>, monolitik kernel'in <em>performansı</em>. Mach IPC hâlâ gerçektir ve her yerde kullanılır (XPC, launchd, sürücüler bunun üstüne kuruludur — bkz. Mach port ve XPC modülleri), ama çekirdek-içi olduğu için ucuzdur.</p>
+<p>Mach aslında bir <strong>microkernel</strong> olarak tasarlandı: fikir, servisleri (dosya sistemi, sürücüler, network) çekirdek dışında, ayrı user-space server'larda çalıştırmak ve aralarında Mach message ile konuşmaktı. Bu tasarım temiz ve izole ama yavaştır — her servis çağrısı bir IPC round-trip, yani en az iki bağlam değişimi demektir.</p>
+<p>XNU bu saflıktan vazgeçer: Mach ve BSD katmanları <strong>aynı address space</strong>'te, tek bir kernel içinde çalışır. Yani Mach'ın soyutlamaları (task, port, VM) korunur ama servisler çekirdeğin içindedir, IPC maliyeti ödenmez. İşte "hybrid" bu: microkernel'in <em>yapısı</em>, monolitik kernel'in <em>performansı</em>. Mach IPC hâlâ gerçektir ve her yerde kullanılır — XPC ([[macos-xpc]]), launchd ([[macos-launchd]]) ve sürücüler bunun üstüne kuruludur — ama çekirdek-içi olduğu için ucuzdur. Mach port hakları ve mesaj biçimi için: [[macos-mach-ports]].</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt I</div><p>Levin'in özetlediği gibi: XNU, Mach'ın "her şey mesajla konuşur" soyutlamasını korur ama onu bir mikroçekirdek olarak değil, içine BSD ve sürücülerin gömüldüğü monolitik bir gövde olarak çalıştırır. Mach katmanı adeta bir "iskelet", BSD ise onun üstüne giydirilen "Unix kişiliği"dir (personality).</p></div>
 
-<h3>3. İki ayrı system call dünyası</h3>
-<p>XNU'nun melez doğasının en somut sonucu: tek bir syscall tablosu yoktur, iki ayrı çağrı mekanizması vardır. Çağrı numarasının <strong>işareti</strong> hangi dünyaya gidileceğini belirler.</p>
-<div class="deflist">
-<div><dt>BSD system call</dt><dd>Pozitif numara. Tanıdık POSIX çağrıları: <code>open</code>, <code>read</code>, <code>fork</code>, <code>mmap</code>. <code>bsd/kern/syscalls.master</code>'dan üretilir, Linux'taki gibi bir tabloya (sysent) girer.</dd></div>
-<div><dt>Mach trap</dt><dd>Negatif numara. Mach'ın kendi çağrıları: <code>mach_msg</code>, <code>task_self_trap</code>, <code>mach_port_allocate</code>. Ayrı bir tabloya (mach_trap_table) gider. IPC ve düşük seviye primitive'ler buradan geçer.</dd></div>
+<h3>3. Bir sürecin iki kimliği: Mach task ↔ BSD proc</h3>
+<p>XNU'da "process" diye tek bir nesne yoktur. Kullanıcının gördüğü bir süreç, aslında birbirine bağlı iki ayrı çekirdek nesnesidir: bir Mach <strong>task</strong> ve bir BSD <strong>proc</strong>. Her biri farklı şeylerin sahibidir:</p>
+<div class="duo">
+  <div class="col mach"><h5>Mach task (osfmk)</h5><ul>
+    <li>sanal bellek haritası (<code>vm_map</code>)</li>
+    <li>IPC port isim uzayı (<code>ipc_space</code>)</li>
+    <li>thread listesi (zamanlama birimi)</li>
+    <li><strong>task port</strong>: task'ı kontrol eden send hakkı</li>
+  </ul></div>
+  <div class="col"><h5>BSD proc (bsd)</h5><ul>
+    <li>PID / PPID, process grubu, oturum</li>
+    <li>kimlik bilgileri (<code>ucred</code>: uid/gid)</li>
+    <li>dosya tanıtıcı tablosu (<code>filedesc</code>)</li>
+    <li>sinyal durumu, <code>wait</code>/exit mantığı</li>
+  </ul></div>
 </div>
-<p>Bu yüzden bir process'in hem bir BSD <strong>proc</strong> yapısı (PID, signal, dosya) hem de bir Mach <strong>task</strong> yapısı (port namespace, VM map, thread'ler) vardır — ikisi birbirine bağlıdır ama ayrı kimliklerdir. BSD modülünde bu "dual identity" ayrıntılı işlenir.</p>
+<p class="duo-link">task ⇄ proc: çift yönlü bağlıdırlar (task, sahibi proc'a; proc, task'ına işaret eder)</p>
+<p>Bu ayrım yüzeysel değil, mimari: thread'leri çalıştıran ve belleği tutan Mach'tır; PID'yi, kullanıcıyı ve sinyalleri yöneten BSD'dir. İkisi bir işaretçiyle birbirine bağlanır. Güvenlik açısından kritik nokta şudur: bir task'ın <strong>task port</strong>'una send hakkı elde etmek (<code>task_for_pid</code>, <code>processor_set</code> hileleri vb.), o sürecin belleğini okuyup yazmak ve thread'lerini ele geçirmek demektir — PID sahipliğinden bağımsız, Mach tarafından gelen bir yetkidir. Ayrıntı: [[macos-mach-ports]], [[macos-bsd]].</p>
+<div class="manpage src-code"><div class="ref">bsd/sys/proc_internal.h — struct proc · p_task</div><p>BSD <code>struct proc</code>, ait olduğu Mach task'ına bir alanla bağlanır; ters yönde task yapısı da sahibi BSD bilgisine işaret eder. Çekirdek içinde <code>get_bsdtask_info()</code> bir task'tan proc'a, <code>proc_task()</code> / <code>get_threadtask()</code> ise proc veya thread'den task'a geçmek için kullanılır. Dosyadaki tam alan adları XNU sürümüne göre değişebilir; mantık sabittir: iki nesne, tek süreç.</p></div>
 
-<h3>4. Darwin ve tek çekirdek, çok platform</h3>
-<p>XNU, Apple'ın açık kaynak <strong>Darwin</strong> temelinin çekirdeğidir ve <code>apple-oss-distributions/xnu</code> deposunda yayımlanır (tamamen değil — bazı Apple Silicon parçaları kapalıdır). Aynı çekirdek macOS, iOS, iPadOS, tvOS, watchOS ve visionOS'ta çalışır; platform farkları büyük ölçüde pexpert ve derleme bayraklarıyla ele alınır. Bu, iOS güvenlik araştırmasının neden büyük ölçüde macOS üzerinde yapılabildiğini de açıklar — çekirdek ortaktır.</p>
+<h3>4. İki syscall dünyası: işaret bitine göre dünya</h3>
+<p>Melez doğanın en somut sonucu: tek bir syscall tablosu yoktur. Kullanıcı bir trap komutu (Apple Silicon'da <code>svc</code>, Intel'de <code>syscall</code>) çalıştırdığında, çağrı numarasının <strong>işareti</strong> hangi tabloya gidileceğini belirler.</p>
+<div class="bitstrip">
+  <div class="bitcell sec"><span class="r">negatif (&lt; 0)</span><span class="nm">Mach trap</span></div>
+  <div class="bitcell"><span class="r">0</span><span class="nm">—</span></div>
+  <div class="bitcell k wide"><span class="r">pozitif (&gt; 0)</span><span class="nm">BSD / Unix syscall</span></div>
+  <span class="legend">Çağrı numarasının işareti dünyayı seçer: negatif → mach_trap_table, pozitif → BSD sysent. (Ayrıca machdep gibi başka sınıflar da vardır.)</span>
+</div>
+<div class="deflist">
+<div><dt>BSD system call (pozitif)</dt><dd>Tanıdık POSIX çağrıları: <code>open</code>, <code>read</code>, <code>fork</code>, <code>mmap</code>. <code>bsd/kern/syscalls.master</code> dosyasından bir tablo (<code>sysent</code>) üretilir — tıpkı Linux'un syscall tablosu gibi. Giriş noktası <code>unix_syscall</code>'dır.</dd></div>
+<div><dt>Mach trap (negatif)</dt><dd>Mach'ın kendi düşük seviye çağrıları: <code>mach_msg</code>, <code>mach_port_allocate</code>, <code>task_self_trap</code>. Ayrı bir tabloya (<code>mach_trap_table</code>) gider; giriş noktası <code>mach_syscall</code>'dır. IPC ve temel primitive'ler buradan geçer.</dd></div>
+</div>
+<p>Kullanıcı-çekirdek geçişinin tam mekaniği (trap vektörü, yazmaç düzeni, dönüş yolu) ayrı bir modülün konusudur: [[macos-kernel-arch]].</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/syscall_sw.c — mach_trap_table[]</div><p>Mach trap'leri bu tabloda, negatif numara → tablo indeksi eşlemesiyle tutulur; her giriş çağrının argüman sayısını ve işleyici işaretçisini taşır. BSD tarafı ise <code>bsd/kern/syscalls.master</code>'dan üretilen <code>sysent</code> dizisidir. İki ayrı tablo, iki ayrı giriş noktası (<code>mach_syscall</code> ve <code>unix_syscall</code>) — bu, XNU'nun "iki çekirdek tek binary" doğasının en net izidir.</p></div>
 
-<h3>5. Linux ile karşılaştırma</h3>
-<p>Linux saf bir <strong>monolitik</strong> kernel'dir: tek bir tasarım, tek bir syscall tablosu, C sürücü modeli, process = tek kimlik. XNU ise iki geleneği birleştirir. Pratik farklar: XNU'da IPC birinci sınıf bir vatandaştır (Mach port), sürücüler C++'tır (IOKit), ve bir "process" iki katmanlı bir nesnedir (task + proc). Linux'ta bunların karşılığı sırasıyla pipe/socket/eventfd, C <code>file_operations</code>, ve tek bir <code>task_struct</code>'tır. İkisi de modern, hızlı çekirdeklerdir; farklı tasarım felsefelerinden aynı pratik sonuçlara ulaşırlar.</p>`
+<h3>5. Zone allocator: çekirdek belleğinin omurgası</h3>
+<p>Mach katmanı yalnızca soyutlamaları değil, çekirdeğin bellek ayırıcısını da verir. XNU çekirdek-içi bellek için <strong>zone allocator</strong> (zalloc) kullanır: aynı tür ve boyuttaki nesneler için önceden ayrılmış "zone"lar tutulur; <code>zalloc()</code> bir zone'dan hızlıca bir blok verir, <code>zfree()</code> geri koyar. <code>kalloc()</code> (genel amaçlı çekirdek malloc'u) de altında uygun boyuttaki zone'lara dayanır.</p>
+<p>Bu yalnızca bir performans ayrıntısı değil, güvenlik araştırmasının kalbidir: bir use-after-free veya overflow hatasının sömürülebilirliği, hatalı nesnenin <em>hangi zone'da</em> yaşadığına ve o zone'un düzenine (heap grooming) bağlıdır. Zone'lar, zone_require gibi sağlamlaştırmalar ve kalloc tipi ayrımı için: [[macos-kalloc]]. VM nesneleri, pmap ve pager tarafı için: [[macos-vm]].</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern/zalloc.c — zalloc() / zfree()</div><p>Zone allocator, her nesne türü için ayrı bir serbest liste (free list) ve destekleyici sayfalarla çalışır. Modern XNU'da zone'lar güvenlik için ayrıştırılmıştır (ör. veri ve işaretçi içeren nesneler ayrı zone'lara), ve <code>zone_require()</code> bir işaretçinin gerçekten beklenen zone'a ait olduğunu doğrular — tür karıştırma (type confusion) sömürülerini zorlaştırmak için.</p></div>
+
+<h3>6. Yapıştırıcı katmanlar: PExpert, libkern ve commpage</h3>
+<p>Üç büyük mirasın arasını birkaç küçük ama kritik parça doldurur. <strong>PExpert</strong> (Platform Expert) boot sırasında donanımı tanır, device tree'yi ayrıştırır, <code>boot-args</code>'ı okur ve üst katmanlara tek tip bir platform arayüzü sunar — böylece Mach ve BSD, altında Intel mi yoksa Apple Silicon mı olduğunu bilmek zorunda kalmaz. <strong>libkern</strong>, IOKit'in C++ çalışma zamanını (nesne oluşturma, referans sayımı, RTTI benzeri tür bilgisi) sağlar.</p>
+<p><strong>commpage</strong> ise farklı bir numaradır: her sürecin adres uzayına sabit bir adrese salt-okunur eşlenen, çekirdeğin doldurduğu bir sayfadır. İçinde CPU yetenekleri, zamanlayıcı/saat bilgisi gibi sık okunan veriler bulunur; böylece bazı işlemler (ör. zaman okuma) hiç syscall yapmadan, doğrudan bu sayfadan okunarak halledilir. Bu, "çekirdek verisini kullanıcıya ucuza sızdırmanın güvenli yolu"dur.</p>
+
+<h3>7. Darwin: tek çekirdek, çok platform</h3>
+<p>XNU, Apple'ın açık kaynak <strong>Darwin</strong> temelinin çekirdeğidir. Aynı çekirdek macOS, iOS, iPadOS, tvOS, watchOS ve visionOS'ta çalışır; platform farkları büyük ölçüde PExpert, derleme bayrakları ve hedef yapılandırmasıyla ele alınır. Bir macOS çekirdeğinin sürüm dizesi (<code>uname -v</code>) tipik olarak <code>RELEASE_ARM64_T6000</code> gibi bir hedef adı taşır — aynı XNU ağacının o yonga için derlenmiş hâli.</p>
+<p>Pratik sonuç: iOS güvenlik araştırmasının büyük kısmı macOS üzerinde yapılabilir, çünkü çekirdek ortaktır. Masaüstünde bulunan bir mantık hatası, çoğu zaman aynı kod iOS'ta da bulunduğu için mobilde de geçerlidir — yalnızca iOS'un ek sağlamlaştırmaları (PPL, SPTM, daha sıkı code signing) sömürüyü zorlaştırır.</p>
+<div class="manpage src-book"><div class="ref">Levin — *OS Internals, Cilt II (çekirdek modu)</div><p>Levin'in vurguladığı nokta: Apple tek bir XNU ağacını tüm ürün hattında paylaşır; "iOS çekirdeği" ile "macOS çekirdeği" ayrı projeler değil, aynı kaynağın farklı yapılandırmalarıdır. Bu yüzden bir platformda öğrenilen Mach/BSD iç yapısı doğrudan diğerine taşınır.</p></div>
+
+<h3>8. Açık kaynağın sınırı: ne açık, ne kapalı</h3>
+<p>XNU çekirdeği <code>apple-oss-distributions/xnu</code> deposunda yayımlanır ve okunabilir — bu, Windows'tan farklı güçlü bir avantajdır. Ama "tamamı açık" değildir: üst katmandaki birçok daemon, framework ve özellikle Apple Silicon'a özgü bazı güvenlik parçaları (ör. belirli pmap/PPL ayrıntıları, SEP ile ilgili kodun kendisi) kapalıdır veya gecikmeli/eksik yayımlanır. Araştırmacı açık XNU kaynağını okuyup, kapalı kısımları ikili dosyaları tersine mühendislikle (RE) tamamlar.</p>
+<p>Not: yayımlanan sürüm genellikle çıkmış bir macOS sürümüne denk gelir ve en güncel çekirdekten bir adım geride olabilir; yine de iç mimariyi anlamak için birincil kaynaktır.</p>
+
+<h3>9. Linux ile karşılaştırma: hybrid vs monolitik</h3>
+<p>Linux saf bir <strong>monolitik</strong> kernel'dir: tek bir tasarım, tek bir syscall tablosu, C sürücü modeli, process = tek kimlik (<code>task_struct</code>). XNU ise iki geleneği birleştirir. Karşılıklar:</p>
+<div class="deflist">
+<div><dt>IPC</dt><dd>XNU: Mach port birinci sınıf vatandaş, çekirdeğin çekirdeğinde. Linux: pipe/socket/eventfd/futex — ayrı ayrı primitive'ler, çekirdeğin merkezinde değil.</dd></div>
+<div><dt>Sürücüler</dt><dd>XNU: IOKit, nesne yönelimli C++. Linux: C <code>file_operations</code> ve aygıt modeli.</dd></div>
+<div><dt>Süreç</dt><dd>XNU: iki katmanlı (Mach task + BSD proc). Linux: tek <code>task_struct</code> (thread'ler de aynı yapı, farklı paylaşım bayraklarıyla).</dd></div>
+<div><dt>Sanal bellek</dt><dd>XNU: VM object + <code>pmap</code> soyutlaması (makineden bağımsız VM, makineye özel pmap). Linux: <code>mm_struct</code> + mimariye özel sayfa tabloları. İki çekirdek de aynı donanım sayfalama mekanizmasını sürer — adres çevirisinin donanım tarafı için: [[linux-vm]].</dd></div>
+</div>
+<p>İkisi de modern, hızlı çekirdeklerdir; farklı tasarım felsefelerinden aynı pratik sonuçlara ulaşırlar. XNU'nun melez yapısı ona daha fazla soyutlama katmanı (ve dolayısıyla daha fazla saldırı yüzeyi çeşidi) kazandırırken, Linux'un tekliği onu daha yalın ama daha az modüler yapar.</p>`
   },
   underHood: {
-    html: '<p class="prose">XNU tek bir ikili (binary) olarak derlenir ama kaynak ağacı net biçimde üçe ayrılır: <code>osfmk/</code> (Mach), <code>bsd/</code> (BSD) ve <code>iokit/</code> (IOKit). Apple kaynağı tam olarak yayımlar; <code>apple-oss-distributions/xnu</code> deposundan okunabilir.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Bileşen</th><th>Kökeni</th><th>Sorumluluğu</th></tr></thead><tbody>' +
-      '<tr><td><b>Mach</b> <span class="mono">osfmk/</span></td><td>CMU Mach mikroçekirdeği</td><td>task, thread, port (IPC), sanal bellek, zamanlama</td></tr>' +
-      '<tr><td><b>BSD</b> <span class="mono">bsd/</span></td><td>FreeBSD türevi</td><td>POSIX süreç/kullanıcı, VFS, ağ, sistem çağrıları, sinyaller</td></tr>' +
-      '<tr><td><b>IOKit</b> <span class="mono">iokit/</span></td><td>Apple (Embedded C++)</td><td>sürücü modeli, I/O Registry, güç yönetimi</td></tr>' +
-      '<tr><td><b>libkern</b> <span class="mono">libkern/</span></td><td>Apple</td><td>IOKit için C++ çalışma zamanı ve temel sınıflar</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Neden önemli? Bir güvenlik araştırmacısı için "bu kod hangi katmanda?" sorusu, hangi saldırı yüzeyine (attack surface) baktığını belirler: Mach port hataları IPC\'de, dosya sistemi hataları BSD/VFS\'te, sürücü hataları IOKit\'te yaşar. Aynı çekirdeğin iPhone\'da da çalışması, masaüstünde bulunan bir hatanın mobilde de geçerli olabileceği anlamına gelir.</p>'
+    html: '<p class="prose">Üç mirasın tek binary içinde nasıl dizildiğini en iyi boot gösterir: çekirdek alttan yukarı, katman katman ayağa kalkar. Her katman bir üsttekinin dayandığı zemini kurar. Apple kaynağı açık olduğu için bu zinciri dosya düzeyinde izleyebilirsin (<code>apple-oss-distributions/xnu</code>).</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">iBoot / EFI → çekirdek yükleme</span><span class="where">donanım · bootloader</span><p>Apple Silicon\'da iBoot, Intel Mac\'te EFI çekirdeği (ve varsa boot-args\'ı) belleğe yükler ve XNU\'nun giriş noktasına atlar. Buraya kadar XNU henüz çalışmıyordur.</p></div></li>' +
+      '<li class="boundary"><div>kontrol bootloader → XNU</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">PE_init_platform() — Platform Expert</span><span class="where">pexpert/</span><p>Device tree ayrıştırılır, <code>boot-args</code> okunur, konsol ve temel donanım soyutlaması kurulur. Üst katmanlar artık "altında hangi yonga var" bilmeden çalışabilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">kernel_bootstrap()</span><span class="where">osfmk/kern/startup.c</span><p>Mach çekirdeği ayağa kalkar: VM alt sistemi (pmap/vm_map), zone allocator (zalloc), IPC ve zamanlayıcı başlatılır. Bu noktada task/thread ve port soyutlamaları vardır — ama henüz "süreç" ve "dosya" kavramı yoktur.</p></div></li>' +
+      '<li class="boundary"><div>Mach kuruldu → BSD katmanı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">bsd_init()</span><span class="where">bsd/kern/bsd_init.c</span><p>BSD kişiliği eklenir: VFS kurulur, kök dosya sistemi mount edilir, network stack başlatılır, ilk <code>proc</code> yapıları (proc 0 = kernel_task, ardından init) oluşturulur. Mach task\'larına artık PID ve Unix kimliği giydirilir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">StartIOKit()</span><span class="where">iokit/Kernel/IOStartIOKit.cpp</span><p>I/O Registry kurulur, libkern C++ çalışma zamanı hazırlanır, sürücüler (KEXT/IOKit nesneleri) donanıma eşlenir (matching) ve başlatılır. Diskler, ekran, ağ aygıtları bu aşamada canlanır.</p></div></li>' +
+      '<li class="boundary"><div>çekirdek hazır → kullanıcı alanı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">launchd (PID 1)</span><span class="where">kullanıcı alanı</span><p>Çekirdek ilk kullanıcı sürecini çalıştırır: launchd. Buradan sonrası tamamen Mach IPC + BSD syscall üstünde dönen kullanıcı dünyasıdır — rota: [[macos-launchd]].</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Neden önemli? Sıra tesadüf değil: BSD, Mach\'ın task/VM/IPC soyutlamalarına muhtaçtır, bu yüzden <code>kernel_bootstrap()</code> her zaman <code>bsd_init()</code>\'ten önce gelir. Güvenlik açısından da aynı harita geçerlidir — "bu kod hangi katmanda?" sorusu hangi saldırı yüzeyine baktığını söyler: Mach port hataları IPC\'de, dosya sistemi hataları BSD/VFS\'te, sürücü hataları IOKit\'te yaşar.</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Çekirdek kimliğini sor (macOS)', p: 'macOS\'ta çekirdeğin Darwin sürümünü ve türünü sysctl ile öğren.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'uname -v; sysctl kern.ostype kern.osrelease kern.version', pre: '<span class="c">$</span> uname -v\nDarwin Kernel Version 24.0.0: ... root:xnu-11215.1.10~2/RELEASE_ARM64_T6000\n<span class="c">$</span> sysctl kern.ostype kern.osrelease\nkern.ostype: Darwin\nkern.osrelease: 24.0.0' }] },
-      { h3: '2. Linux ile karşılaştır (gerçek)', p: 'Aynı soruyu Linux\'a sor; tek "Linux" çekirdeği, tek sürüm şeması. XNU\'daki üç-mirası burada görmezsin.',
-        shells: [{ label: 'terminal (Linux · gerçek)', copy: 'uname -a', pre: '<span class="c">$</span> uname -a\nLinux vm 6.18.44-fc-v139 #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux' }] },
-      { h3: '3. XNU kaynağını gez', p: 'Apple kaynağı açık. osfmk/, bsd/ ve iokit/ klasörlerine bakarak üç katmanı dosya düzeyinde gör.',
-        shells: [{ label: 'terminal', copy: 'git clone https://github.com/apple-oss-distributions/xnu && ls xnu', pre: '<span class="c">$</span> ls xnu\nosfmk/   bsd/   iokit/   libkern/   pexpert/   ...' }] }
+      { h3: '1. Çekirdek kimliğini sor (yalnızca macOS)', p: 'XNU\'nun sürüm dizesi üç mirası ele verir: "Darwin", "xnu-<build>" ve derleme hedefi (ör. RELEASE_ARM64_T6000). sysctl ile çekirdek değişkenlerini doğrudan oku.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'uname -v; sysctl kern.ostype kern.osrelease kern.version', pre: '<span class="c">$</span> uname -v\nDarwin Kernel Version 24.0.0: ... root:xnu-11215.1.10~2/RELEASE_ARM64_T6000\n<span class="c">$</span> sysctl kern.ostype kern.osrelease\nkern.ostype: Darwin\nkern.osrelease: 24.0.0\n<span class="c"># ostype hep "Darwin"; osrelease çekirdek sürümü; xnu-NNNNN build numarasıdır</span>' }] },
+      { h3: '2. Donanım katmanını sor (yalnızca macOS)', p: 'host_info / sysctl hw.* ile PExpert\'in soyutladığı donanımı gör: çekirdek sayısı, bellek, mimari. Apple Silicon\'da hw.optional.arm64 = 1 döner.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'sysctl hw.model hw.ncpu hw.memsize hw.optional.arm64', pre: '<span class="c">$</span> sysctl hw.model hw.ncpu hw.memsize hw.optional.arm64\nhw.model: Mac14,2\nhw.ncpu: 8\nhw.memsize: 17179869184        <span class="c"># 16 GiB (bayt)</span>\nhw.optional.arm64: 1           <span class="c"># Apple Silicon → ARM64</span>' }] },
+      { h3: '3. Bir sürecin VM haritasına bak (yalnızca macOS)', p: 'vmmap, bir Mach task\'ının sanal bellek haritasını (bölgeler, izinler, paylaşımlı kütüphaneler) döker — Linux\'taki /proc/pid/maps\'in XNU karşılığı. vmmap/heap/leaks developer araçlarıdır; macOS gerektirir.',
+        shells: [{ label: 'terminal · beklenen çıktı (makineye göre değişir)', copy: 'vmmap $$ | head', pre: '<span class="c">$</span> vmmap $$ | head\nVirtual Memory Map of process 5123 (zsh)\n==== Non-writable regions ...\n__TEXT        1045a4000-1045ac000  r-x/r-x  ...  /bin/zsh\n__DATA_CONST  1045ac000-1045b0000  r--/rw-  ...  /bin/zsh\n<span class="c"># bölge, izin ve eşlenen dosya — task\'ın vm_map\'inin kullanıcıya görünen yüzü</span>' }] },
+      { h3: '4. Linux ile karşılaştır (gerçek çıktı)', p: 'Aynı soruyu Linux\'a sor: tek "Linux" çekirdeği, tek sürüm şeması, tek syscall dünyası. XNU\'daki üç-miras ve "Darwin/xnu" izini burada görmezsin.',
+        shells: [{ label: 'terminal · Linux (gerçek çıktı)', copy: 'uname -a', pre: '<span class="c">$</span> uname -a\nLinux vm 6.18.44-fc-v139 #1 SMP PREEMPT_DYNAMIC x86_64 GNU/Linux' }] },
+      { h3: '5. XNU kaynağını gez', p: 'Apple kaynağı açık. Depoyu klonlayıp üst dizine bakınca üç mirası dosya düzeyinde görürsün: osfmk (Mach), bsd (BSD), iokit (sürücüler), libkern, pexpert. Bu komut her platformda çalışır.',
+        shells: [{ label: 'terminal', copy: 'git clone https://github.com/apple-oss-distributions/xnu && ls xnu', pre: '<span class="c">$</span> ls xnu\nosfmk/   bsd/   iokit/   libkern/   pexpert/   san/   config/   ...\n<span class="c"># osfmk = Mach, bsd = BSD, iokit = sürücüler — üç miras, tek ağaç</span>' }] }
     ]
   },
   quiz: {
@@ -154,14 +234,22 @@ var MODULE = {
       { q: '<code>read()</code> çağrısı XNU\'da hangi katmana iner?', opts: ['Mach', 'BSD', 'IOKit'], answer: 'BSD',
         ok: 'Doğru. POSIX sistem çağrıları BSD katmanına gider; oradan VFS\'e. Mach tarafı mach_msg gibi trap\'lerle ayrı bir dünyadır.', no: 'İpucu: read() bir POSIX çağrısıdır. Unix yüzü hangi katman?' },
       { q: 'IOKit\'i Linux\'un sürücü modelinden ayıran en belirgin fark nedir?', opts: ['C++ ile yazılmış olması', 'Kullanıcı alanında çalışması', 'Port kullanmaması'], answer: 'C++ ile yazılmış olması',
-        ok: 'Doğru. IOKit, nesne yönelimli C++ ve libkern çalışma zamanı üzerine kuruludur; Linux sürücüleri ise C ile yazılır.', no: 'İpucu: dil farkı. Linux sürücüleri C, IOKit ne?' }
+        ok: 'Doğru. IOKit, nesne yönelimli C++ ve libkern çalışma zamanı üzerine kuruludur; Linux sürücüleri ise C ile yazılır.', no: 'İpucu: dil farkı. Linux sürücüleri C, IOKit ne?' },
+      { q: 'XNU\'da tek bir Unix süreci çekirdekte neye karşılık gelir?', opts: ['Yalnızca bir Mach task', 'Yalnızca bir BSD proc', 'Birbirine bağlı bir Mach task + bir BSD proc'], answer: 'Birbirine bağlı bir Mach task + bir BSD proc',
+        ok: 'Doğru. Mach task belleği/portları/thread\'leri tutar; BSD proc PID, kullanıcı ve sinyali tutar. İkisi bir işaretçiyle bağlıdır — tek süreç, iki kimlik.', no: 'İpucu: XNU melez; süreç iki katmanlıdır. Hangi iki nesne?' },
+      { q: 'Bir çağrının Mach trap mı yoksa BSD syscall mı olduğunu çekirdek nereden anlar?', opts: ['Çağrı numarasının işaretinden (negatif → Mach)', 'Çağrıyı yapan kullanıcıdan', 'Dosya uzantısından'], answer: 'Çağrı numarasının işaretinden (negatif → Mach)',
+        ok: 'Doğru. Negatif numara mach_trap_table\'a, pozitif numara BSD sysent\'e gider. İki ayrı tablo, iki ayrı giriş noktası — melez doğanın en net izi.', no: 'İpucu: iki tablo var; numaranın işareti hangisine gidileceğini söyler.' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 2', title: 'Mach task, thread ve port\'lar', desc: 'Sürecin Mach karşılığı: task\'lar, thread\'ler ve tüm IPC\'nin temeli olan port hakları.' },
   sources: [
-    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — OS Internals Cilt II', note: 'Çekirdek modu' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk / bsd / iokit' },
-    { href: 'https://developer.apple.com/documentation/kernel', text: 'Apple — Kernel belgeleri' },
+    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk / bsd / iokit (birincil)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/README.md', text: 'xnu/README.md', note: 'Apple\'ın "hybrid kernel" tanımı' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/startup.c', text: 'osfmk/kern/startup.c', note: 'kernel_bootstrap()' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/bsd_init.c', text: 'bsd/kern/bsd_init.c', note: 'bsd_init() — BSD katmanı kalkışı' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/syscalls.master', text: 'bsd/kern/syscalls.master', note: 'BSD syscall tablosu kaynağı' },
+    { href: 'https://developer.apple.com/documentation/kernel', text: 'Apple — Kernel belgeleri', note: 'resmi' },
+    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — *OS Internals Cilt II', note: 'çekirdek modu (paraphrase)' },
     { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'güvenlik görünümü' }
   ],
   pageTitle: 'XNU Genel Yapısı'

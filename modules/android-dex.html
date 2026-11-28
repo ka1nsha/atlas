@@ -24,8 +24,27 @@
 .dx-col.jvm h4 { color: var(--warn); } .dx-col.dalvik h4 { color: var(--track); }
 .dx-col pre { margin: 0; font-family: var(--f-mono); font-size: 11.5px; white-space: pre-wrap; color: var(--code-fg); }
 .dx-col .cap { font-size: 11px; color: var(--muted); margin-top: 6px; }
+/* DEX ikili düzeni: bölüm/bayt şeritleri (bitstrip, linux-vm'den uyarlandı) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell .v { font-family: var(--f-mono); font-size: 10.5px; color: var(--muted); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* uleb128 kodlama görseli */
+.leb { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; align-items: stretch; }
+.leb .b { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; background: var(--surface); display: grid; gap: 2px; min-width: 0; text-align: center; }
+.leb .b .hx { font-family: var(--f-mono); font-size: 13px; font-weight: 700; color: var(--fg); }
+.leb .b .bn { font-family: var(--f-mono); font-size: 11px; color: var(--muted); }
+.leb .b .ct { font-family: var(--f-mono); font-size: 10px; }
+.leb .b.cont { border-color: var(--track); } .leb .b.cont .ct { color: var(--track); }
+.leb .b.last { border-color: var(--ok); } .leb .b.last .ct { color: var(--ok); }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MAP = [
@@ -44,13 +63,13 @@ var MODULE = {
   crumbs: 'android › dalvik ve dex › modül 12',
   eyebrow: 'Modül 12 · Android · Çalıştırılabilir format',
   titleHTML: '<code>DEX</code>: tek dosyada tüm sınıflar',
-  lede: 'Android, Java bytecode\'unu olduğu gibi çalıştırmaz. Derleyici tüm sınıfları tek bir DEX (Dalvik Executable) dosyasında toplar ve onu yazmaç-tabanlı (register-based) bir sanal makine için yeniden yazar. Bu modülde bir .dex dosyasının içini gezecek ve Java\'nın yığın-tabanlı (stack-based) modeliyle karşılaştıracağız.',
-  meta: ['~16 dk', 'ön koşul: Java/bytecode fikri', 'bağlam: AOSP, dalvik'],
+  lede: 'Android, Java bytecode\'unu olduğu gibi çalıştırmaz. Derleyici tüm sınıfları tek bir DEX (Dalvik Executable) dosyasında toplar ve onu yazmaç-tabanlı (register-based) bir sanal makine için yeniden yazar. Bu modülde bir .dex dosyasının içini bayt bayt gezecek, yığın-tabanlı (stack-based) JVM ile karşılaştıracak, 64K metot sınırını, uleb128 kodlamasını, doğrulamayı ve DEX\'in neden bu kadar kolay tersine mühendislik edilebildiğini spec düzeyinde açacağız.',
+  meta: ['~28 dk', 'ön koşul: Java/bytecode fikri', 'bağlam: AOSP, dalvik, ART', 'derinlik: spec + AOSP kaynağı + araç'],
   intuition: {
     paras: [
       'Standart Java\'da her <code>.class</code> dosyası bir sınıf taşır ve JVM yığın-tabanlıdır (stack-based): komutlar değerleri bir operand yığınına iter ve çeker. Android ise iki şeyi değiştirir. Birincisi: tüm sınıfları tek bir <strong>DEX</strong> dosyasında birleştirir, böylece ortak dizgiler (string) ve türler (type) bir kez saklanır — mobilde yer tasarrufu.',
       'İkincisi: DEX bytecode\'u <strong>yazmaç-tabanlıdır</strong> (register-based). Değerler yığın yerine adlandırılmış sanal yazmaçlarda (v0, v1, …) durur. Bu, daha az komut ve yorumlayıcıda daha az bellek trafiği demektir; düşük güçlü cihazlar için tasarlanmış bir seçimdir.',
-      'DEX\'i çalıştıran çalışma zamanı (runtime) başta Dalvik VM\'di; Android 5\'ten itibaren yerini ART (Android Runtime) aldı. Ama format hâlâ DEX; ART da onu girdi olarak alır. Bir sonraki modülün konusu ART\'ın bu DEX\'i nasıl derleyip çalıştırdığıdır.'
+      'DEX\'i çalıştıran çalışma zamanı (runtime) başta Dalvik VM\'di; Android 5\'ten itibaren yerini ART (Android Runtime) aldı. Ama format hâlâ DEX; ART da onu girdi olarak alır. Bir sonraki modülün konusu ART\'ın bu DEX\'i nasıl derleyip çalıştırdığıdır: [[android-art]].'
     ],
     ideas: [
       { b: 'Tek dosya, paylaşılan havuzlar', span: 'Tüm sınıflar classes.dex\'te. Dizgiler, türler, metotlar tek havuzda; her sınıf onlara indeksle başvurur.' },
@@ -115,73 +134,166 @@ var MODULE = {
       stateEl.innerHTML = '<p class="lab-label">classes.dex haritası</p><div class="dx-map">' + rows + '</div>';
     }
   },
-  underHood: {
-    html: '<p class="prose">DEX formatı AOSP\'ta belgelidir ve ART\'ın DEX dosyasını okuyan parçaları <code>art/libdexfile</code>\'dadır. Çağrılar, metot/alan/tür hep indeksle çözülür (resolution); ART bu çözümlemeleri önbellekler.</p>' +
-      '<div class="tbl-wrap"><table class="bugs"><thead><tr><th>DEX bölümü</th><th>İçeriği</th></tr></thead><tbody>' +
-      '<tr><td><code>header_item</code></td><td>magic, checksum, boyut, bölüm ofsetleri</td></tr>' +
-      '<tr><td><code>string_ids</code></td><td>Tüm dizgilere (string) ofsetler — tek havuz</td></tr>' +
-      '<tr><td><code>type_ids</code></td><td>Türler → string_ids indeksi</td></tr>' +
-      '<tr><td><code>proto_ids</code></td><td>Metot imzaları (dönüş + parametreler)</td></tr>' +
-      '<tr><td><code>field_ids</code> / <code>method_ids</code></td><td>Alan ve metot tabloları (sınıf + tür/proto + ad)</td></tr>' +
-      '<tr><td><code>class_defs</code></td><td>Sınıf tanımları; kod ofsetleri data\'ya işaret eder</td></tr>' +
-      '<tr><td><code>data</code></td><td>Asıl gövde: bytecode (code_item), dizgi baytları</td></tr>' +
-      '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Bir uygulama 65.536\'dan fazla metoda ulaşınca tek DEX\'in indeks sınırı aşılır; çözüm <strong>multidex</strong> (classes.dex, classes2.dex, …) veya ART\'ın birleştirmesidir. Bu, "64K metot sınırı" olarak bilinen klasik Android sorunudur.</p>'
-  },
   deepDive: {
-    heading: "Derinlemesine: DEX neden kompakt ve register-based?",
-    html: `<p class="lead">DEX, Java'nın .class dosyalarının yerini alan, mobil için tasarlanmış kompakt bir bytecode formatıdır. Önce Dalvik için doğdu, bugün ART tarafından çalıştırılır. Tasarımın iki büyük fikri var: tüm sınıfların paylaştığı tek bir tablo havuzu (küçük dosya) ve stack-based değil register-based bir virtual machine (hızlı yorumlama).</p>
+    heading: "Derinlemesine: DEX neden kompakt, register-based ve kolay okunur?",
+    html: `<p class="lead">DEX, Java'nın .class dosyalarının yerini alan, mobil için tasarlanmış kompakt bir ikili (binary) bytecode formatıdır. Önce Dalvik için doğdu, bugün ART tarafından çalıştırılır. Tasarımın üç büyük fikri var: tüm sınıfların paylaştığı tek bir tablo havuzu (küçük dosya), stack-based değil register-based bir sanal makine (hızlı yorumlama), ve her atıfın bir tamsayı indeks olduğu sıkı bir yapı. Bu bölüm o katmanı resmî DEX format spec'i ve AOSP kaynağı seviyesinde açar.</p>
 
-<h3>1. DEX dosya yapısı ve paylaşılan tablolar</h3>
-<p>Bir .dex dosyası tek bir header ile başlar, ardından türe göre gruplanmış kimlik tabloları (id lists) gelir: <code>string_ids</code>, <code>type_ids</code>, <code>proto_ids</code>, <code>field_ids</code>, <code>method_ids</code>, <code>class_defs</code> ve asıl gövdenin durduğu <code>data</code>. JVM'de her .class dosyası kendi constant pool'unu taşır; DEX ise tüm sınıfların string, type ve method referanslarını TEK bir havuzda toplar. Aynı string yüzlerce sınıfta geçse bile yalnızca bir kez saklanır — bu yüzden DEX, aynı kodun .jar halinden belirgin biçimde küçüktür.</p>
-<div class="deflist">
-<div><dt>header</dt><dd>magic, checksum (adler32), her tablonun boyutu ve offset'i; dosya bütünlüğü ve navigasyon için.</dd></div>
-<div><dt>string_ids</dt><dd>Tüm string'lerin paylaşılan havuzu — sınıf adları, metot adları, sabitler. Tekilleştirilmiş (deduplicated).</dd></div>
-<div><dt>type_ids / method_ids</dt><dd>Tip ve method referansları; dosyada tanımlı olsun olmasın, atıf yapılan her şey burada indekslenir.</dd></div>
-<div><dt>class_defs</dt><dd>Sınıf tanımları; kod gövdeleri (code_item) data bölümündeki offset'lere işaret eder.</dd></div>
-<div><dt>map_list</dt><dd>Dosyanın tüm içeriğinin sıralı haritası; her item offset'e göre sıralı ve çakışmaz.</dd></div>
+<h3>1. Neden DEX var? Paylaşılan sabit havuzları (shared constant pools)</h3>
+<p>JVM'de her <code>.class</code> dosyası kendi <strong>constant pool</strong>'unu taşır: o sınıfın kullandığı her string, tip adı ve metot imzası o dosyada tekrar tekrar saklanır. Yüzlerce sınıftan oluşan bir uygulamada <code>"Ljava/lang/String;"</code> veya <code>"onCreate"</code> gibi aynı metin onlarca kez diske yazılır. DEX bu israfı kaldırır: TÜM sınıfların string, tip, proto, alan ve metot referanslarını <strong>tek bir havuzda</strong> toplar ve tekilleştirir (deduplicate). Aynı string kaç sınıfta geçerse geçsin dosyada yalnızca bir kez durur; her sınıf ona bir tamsayı indeksle başvurur. İşte bu yüzden tek bir <code>classes.dex</code>, aynı kodun bir <code>.jar</code> içindeki ayrı <code>.class</code> dosyaları toplamından belirgin biçimde küçüktür.</p>
+<div class="manpage src-spec"><div class="ref">dex-format · container format</div><p class="orig">This allows dex files to share data, such as strings, between them.</p><p>DEX'in tasarım amacı yerden tasarruf: ortak veriler (özellikle string'ler) tek bir yerde paylaşılır, her sınıf kendi kopyasını taşımaz. Android 16'da deneysel olan yeni <strong>container format (sürüm 041)</strong> birden çok mantıksal DEX'i tek fiziksel dosyada birleştirip bu paylaşımı dosyalar arasına da taşır (bir mantıksal DEX kendinden sonraki veriye atıf yapabilir). Spec'in notu: 041 henüz üretim kodu için kullanılmamalıdır.</p></div>
+
+<h3>2. .dex dosya düzeni: header, id listeleri, data, map_list</h3>
+<p>Bir .dex dosyası tek bir <code>header_item</code> ile başlar; ardından türe göre gruplanmış kimlik tabloları (id lists) gelir, sonra asıl gövdenin durduğu <code>data</code> bölümü ve en sonda <code>map_list</code>. Sıra sabittir ve header her bölümün boyutunu ve dosya içindeki ofsetini verir:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">0x00</span><span class="nm">header_item</span><span class="v">112 bayt (0x70)</span></div>
+  <div class="bitcell"><span class="r">string_ids</span><span class="nm">string_id_item[]</span><span class="v">→ data'daki metne ofset</span></div>
+  <div class="bitcell"><span class="r">type_ids</span><span class="nm">type_id_item[]</span><span class="v">→ string_ids indeksi</span></div>
+  <div class="bitcell"><span class="r">proto_ids</span><span class="nm">proto_id_item[]</span><span class="v">dönüş + parametreler</span></div>
+  <div class="bitcell"><span class="r">field_ids</span><span class="nm">field_id_item[]</span><span class="v">sınıf + tip + ad</span></div>
+  <div class="bitcell"><span class="r">method_ids</span><span class="nm">method_id_item[]</span><span class="v">sınıf + proto + ad</span></div>
+  <div class="bitcell"><span class="r">class_defs</span><span class="nm">class_def_item[]</span><span class="v">sınıf tanımları</span></div>
+  <div class="bitcell wide"><span class="r">data</span><span class="nm">asıl gövde: code_item, string baytları, type_list, encoded_*</span></div>
+  <div class="bitcell sec"><span class="r">map_off</span><span class="nm">map_list</span><span class="v">her şeyin sıralı haritası</span></div>
+  <span class="legend">id listeleri sabit boyutlu kayıtlardır ve ofsetlerle data'ya işaret eder; asıl değişken-uzunluklu içerik data'dadır.</span>
 </div>
-<div class="manpage src-aosp"><div class="ref">dex-format · container</div><p class="orig">This allows dex files to share data, such as strings, between them.</p><p>DEX'in tasarım amacı yerden tasarruf: ortak veriler (özellikle string'ler) tek bir yerde paylaşılır, her sınıf kendi kopyasını taşımaz. Yeni container format (version 41) birden çok mantıksal DEX'i tek fiziksel dosyada birleştirip bu paylaşımı dosyalar arasına da taşır.</p></div>
+<p>Header'ın ilk baytları bir ikili format imzasıdır. Spec'e göre <code>header_item</code> şu sırayla başlar (hepsi little-endian):</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">0..7</span><span class="nm">magic</span><span class="v">64 65 78 0a 30 33 35 00 = "dex\\n035\\0"</span></div>
+  <div class="bitcell"><span class="r">8..11</span><span class="nm">checksum</span><span class="v">uint · adler32</span></div>
+  <div class="bitcell wide sec"><span class="r">12..31</span><span class="nm">signature</span><span class="v">ubyte[20] · SHA-1</span></div>
+  <div class="bitcell"><span class="r">32..35</span><span class="nm">file_size</span><span class="v">uint</span></div>
+  <div class="bitcell"><span class="r">36..39</span><span class="nm">header_size</span><span class="v">= 0x70 (v40 ve öncesi)</span></div>
+  <div class="bitcell"><span class="r">40..43</span><span class="nm">endian_tag</span><span class="v">0x12345678</span></div>
+  <div class="bitcell"><span class="r">52..55</span><span class="nm">map_off</span><span class="v">→ map_list</span></div>
+  <span class="legend">Değerler örnektir. Magic'in son üç rakamı (035) sürüm numarasıdır; bundan sonrası *_size / *_off çiftleriyle devam eder.</span>
+</div>
+<div class="manpage src-spec"><div class="ref">dex-format · header_item</div><p class="orig">adler32 checksum of the rest of the file (everything but magic and this field); used to detect file corruption</p><p><strong>checksum</strong> (adler32), yalnızca dosya <em>bozulmasını</em> yakalamak içindir — bir bütünlük sağlaması, güvenlik imzası değil. <strong>signature</strong> ise dosyanın geri kalanının SHA-1 özetidir ve spec'in dediği gibi "dosyaları benzersiz olarak tanımlamak" (uniquely identify) için kullanılır; yine bir kimlik/önbellek anahtarıdır, kriptografik uygulama imzası değil. Uygulamanın gerçek güvenlik imzası APK düzeyindedir (bkz. §10 ve [[android-packages]]). <strong>endian_tag</strong> ENDIAN_CONSTANT = 0x12345678; dosya ters endian ise 0x78563412 görünür.</p></div>
+<div class="deflist">
+<div><dt>magic</dt><dd>8 bayt: <code>"dex\\n"</code> + üç rakamlı sürüm + <code>\\0</code>. 035 klasik sürüm; 037 (Android 7) default metotlar, 038 (Android 8) invoke-custom/polymorphic, 039 (Android 9) const-method-handle, 040 (Android 10) genişletilmiş adlar, 041 (deneysel) container format.</dd></div>
+<div><dt>map_list</dt><dd>Dosyanın tüm içeriğinin sıralı haritası. Spec: giriş baytlar <em>başlangıç ofsetine göre sıralı olmalı ve çakışmamalıdır</em>; bir tür haritada en çok bir kez görünür. Araçların dosyayı tek tek gezmek yerine tek yerden konumlandırmasını sağlar.</dd></div>
+</div>
 
-<h3>2. Register-based virtual machine vs stack-based JVM</h3>
-<p>JVM stack-based'tir: işlemler bir operand stack üzerinde push/pop ile yürür (<code>iload</code>, <code>iadd</code>, <code>istore</code>). Dalvik/ART ise register-based'tir: her method'a oluşturulurken sabit sayıda sanal register (v0, v1, …) ayrılır ve instruction'lar doğrudan register'lar üzerinde çalışır (<code>add-int v0, v1, v2</code>). Sonuç: aynı iş daha az instruction ile yapılır — ara değerleri stack'e taşıyıp geri alma trafiği yoktur. Bu, instruction başına yorumlayıcı döngüsünü azaltır, mobil CPU'da avantajdır.</p>
-<div class="manpage src-aosp"><div class="ref">dalvik-bytecode · model</div><p class="orig">The machine is register-based, and frames are fixed in size upon creation.</p><p>Makine register-based'tir ve her çağrı çerçevesi (frame) oluşturulurken boyutu sabitlenir — method'un kaç register kullanacağı derleme anında bellidir, çalışırken büyümez. 64-bit değerler bitişik register çiftlerinde (vN, vN+1) tutulur; instance method'lar ilk argüman olarak <code>this</code> alır.</p></div>
+<h3>3. Register-based sanal makine vs stack-based JVM</h3>
+<p>JVM stack-based'tir: işlemler bir operand stack üzerinde push/pop ile yürür (<code>iload</code>, <code>iadd</code>, <code>istore</code>). Dalvik/ART ise register-based'tir: her metoda oluşturulurken sabit sayıda sanal yazmaç (v0, v1, …) ayrılır ve komutlar doğrudan yazmaçlar üzerinde çalışır (<code>add-int v0, v1, v2</code>). Somut fark, lab'daki <code>add(a, b)</code>'de görünür: JVM dört komut (iki iload, bir iadd, bir ireturn) ve dört yığın işlemi harcar; Dalvik iki komut (<code>add-int</code> + <code>return</code>) ile aynı işi yapar — ara değerleri yığına taşıyıp geri alma trafiği yoktur. Komut sayısı azalır ama komutlar genişler (operandlar artık komutun içindedir). Düşük güçlü mobil CPU'da yorumlayıcı döngüsü başına daha az iş demektir.</p>
+<p>Spec'in kritik iki detayı: çerçeve (frame) boyutu <em>sabittir</em> ve parametreler yazmaçların <em>sonuna</em> yerleşir. Örneğin 3 yazmaçlı (v0, v1, v2) ve 2 parametreli statik bir <code>add(a, b)</code>'de <code>a=v1</code>, <code>b=v2</code> olur; <code>v0</code> yerel bir yazmaçtır. Örnek metotlarda ilk parametre örtük <code>this</code>'tir. 64-bit değerler (long/double) bitişik bir yazmaç çiftinde (vN, vN+1) tutulur.</p>
+<div class="manpage src-spec"><div class="ref">dalvik-bytecode · machine model</div><p class="orig">The machine is register-based, and frames are fixed in size upon creation.</p><p>Makine register-based'tir ve her çağrı çerçevesi oluşturulurken boyutu sabitlenir — metodun kaç yazmaç kullanacağı derleme anında bellidir (<code>registers_size</code>), çalışırken büyümez. Spec ayrıca şunu der: "metodun N argümanı, çerçevenin son N yazmacına sırayla yerleşir" — bu yüzden parametreler yüksek numaralı yazmaçlardadır.</p></div>
 
-<h3>3. .class → .dex: d8 ve desugaring</h3>
-<p>Derleme zinciri şöyledir: <code>javac</code>/<code>kotlinc</code> önce .class (JVM bytecode) üretir, sonra <strong>d8</strong> (eski adıyla dx) bunları tek bir classes.dex'e çevirir. d8 ayrıca <strong>desugaring</strong> yapar: yeni dil özelliklerini (lambda, interface default method, try-with-resources) eski Android sürümlerinde de çalışacak bytecode'a indirger. <strong>R8</strong> ise d8'in üstüne shrink + optimize + obfuscate ekler (ProGuard'ın yerini aldı): kullanılmayan kodu atar, metot adlarını kısaltır.</p>
+<h3>4. uleb128 / sleb128: değişken-uzunluklu kodlama</h3>
+<p>DEX, boyutları ve indeksleri sabit 4 baytla israf etmemek için data bölümünde <strong>LEB128</strong> (Little-Endian Base 128) değişken-uzunluklu tamsayı kodlamasını kullanır. Mantık basit: sayı 7 bitlik gruplara bölünür, her bayta bir grup konur; baytın en yüksek biti (0x80) bir <em>devam (continuation)</em> bayrağıdır — set ise "arkadan bayt geliyor", temizse "son bayt". Küçük sayılar tek bayta sığar, büyük sayılar en çok beş bayt kullanır. Üç çeşidi var: <code>uleb128</code> (işaretsiz), <code>sleb128</code> (işaret genişletir), <code>uleb128p1</code> ("değer artı bir" — böylece -1, isteğe bağlı değerler için tek baytta 0x00 olarak kodlanır).</p>
+<p>Örnek: <code>0x1234</code> (= 4660) değeri uleb128 ile iki bayta kodlanır. Düşük 7 bit <code>0110100</code> = 0x34, devam biti eklenince <strong>0xB4</strong>; kalan <code>0x1234 &gt;&gt; 7</code> = 0x24 = <code>0100100</code>, devam biti yok, <strong>0x24</strong>:</p>
+<div class="leb">
+  <div class="b cont"><span class="hx">0xB4</span><span class="bn">1 0110100</span><span class="ct">devam=1 · payload 0x34</span></div>
+  <div class="b last"><span class="hx">0x24</span><span class="bn">0 0100100</span><span class="ct">devam=0 · payload 0x24 (son)</span></div>
+</div>
+<p>Bu kodlama her yerde karşına çıkar: string_data_item'ın başındaki <code>utf16_size</code>, encoded_field/encoded_method listelerindeki indeks <em>farkları</em> (delta), class_data_off ile gösterilen class_data_item, debug bilgisi. Bu yüzden bir DEX'i ham olarak okumak, LEB128'i çözmeden mümkün değildir.</p>
+<div class="manpage src-spec"><div class="ref">dex-format · LEB128</div><p class="orig">Each byte has its most significant bit set except for the final byte in the sequence, which has its most significant bit clear. The remaining seven bits of each byte are payload.</p><p>Her baytın en yüksek biti son bayt hariç set edilir; kalan yedi bit yüktür (payload). Spec'in önemli kısıtı: "LEB128 yalnızca 32-bit nicelikleri kodlamak için kullanılır" — yani en fazla beş bayt. <code>uleb128p1</code> ise değerin bir fazlasını uleb128 olarak kodlar, böylece "yok" anlamına gelen -1 tek baytta temsil edilebilir.</p></div>
 
-<h3>4. 64K method reference limiti ve multidex</h3>
-<p>Her method reference, instruction'larda 16-bit bir index ile adreslenir. Bu yüzden tek bir DEX en fazla 65.536 (64K) method reference tutabilir. Kritik ayrıntı: sınır, uygulamanın TANIMLADIĞI method sayısı değil, REFERANS ettiği (kendi kodu + tüm kütüphaneler) method sayısıdır — bu yüzden büyük bağımlılık ağaçları hızla sınıra dayanır. Çözüm multidex (classes.dex, classes2.dex, …) veya ART'ın birden çok DEX'i birleştirmesidir.</p>
-<div class="manpage src-aosp"><div class="ref">dex-format · method_ids</div><p class="orig">These are identifiers for all methods referred to by this file, whether defined in the file or not.</p><p>method_ids tablosu, dosyada tanımlı olsun olmasın atıf yapılan TÜM method'ları indeksler. 64K sınırı tam da bu tablonun büyüklüğüdür; bir kütüphaneyi çağırmak bile o kütüphanenin method'larını bu tabloya ekler.</p></div>
+<h3>5. method_ids ve 64K (65536) metot sınırı</h3>
+<p>DEX'in en ünlü pratik kısıtı buradan çıkar. Bytecode'da bir metot çağrısı hedefini <code>method_ids</code> tablosuna bir <strong>16-bit indeks</strong> ile belirtir (<code>invoke-virtual {…}, meth@BBBB</code> biçimindeki <code>BBBB</code> alanı 16-bit'tir). 16-bit bir indeks en çok 2¹⁶ = 65.536 farklı giriş adresleyebilir; dolayısıyla tek bir DEX en fazla 65.536 metot referansı tutabilir. Kritik ayrıntı: sınır, uygulamanın <em>tanımladığı</em> metot sayısı değil, <em>referans ettiği</em> (kendi kodu + tüm kütüphaneler) metot sayısıdır — bu yüzden büyük bağımlılık ağaçları hızla sınıra dayanır.</p>
+<div class="manpage src-spec"><div class="ref">dex-format · method_ids</div><p class="orig">These are identifiers for all methods referred to by this file, whether defined in the file or not.</p><p>method_ids tablosu, dosyada tanımlı olsun olmasın <em>atıf yapılan</em> tüm metotları indeksler; bir kütüphaneyi çağırmak bile o kütüphanenin metotlarını bu tabloya ekler. Aynı mantıkla header, type_ids ve proto_ids için "en çok 65535" sınırını açıkça koyar. (Spec "64K metot sınırı" cümlesini tek başına kurmaz; sınır, bytecode'daki 16-bit <code>meth@BBBB</code> indeksinin ve bu tabloların büyüklüğünün doğal sonucudur.)</p></div>
+<p><strong>Çözüm — MultiDex:</strong> uygulama birden çok DEX'e bölünür (<code>classes.dex</code>, <code>classes2.dex</code>, …), her biri kendi 64K havuzuna sahiptir. Android 5 öncesinde bu, bir destek kütüphanesi gerektirirdi; Android 5+ (ART) MultiDex'i doğal destekler ve kurulumda DEX'leri birlikte işler. Ayrıca ART'ın native derlemesi (dex2oat) çalışma anında bu DEX'leri birleştirdiği için sınır yalnızca <em>format</em> düzeyinde kalır; çalışma zamanında tek bir 64K havuzu dayatması yoktur. R8/ProGuard'ın kullanılmayan kodu ayıklaması (shrinking) da referans sayısını düşürerek sınırdan kaçmanın bir başka yoludur.</p>
 
-<h3>5. Bytecode formatı</h3>
-<p>Instruction stream 16-bit birimlerden oluşur; literal veriler instruction akışının içine gömülüdür. Argümanlar <strong>dest-then-source</strong> sırasıyla yazılır — yani hedef register önce gelir (<code>move v0, v1</code>: v1'den v0'a). Bu düzen, register-based tasarımın okunmasını ve yorumlanmasını düzenli kılar.</p>
-<div class="manpage src-aosp"><div class="ref">dalvik-bytecode · format</div><p class="orig">The storage unit in the instruction stream is a 16-bit unsigned quantity.</p><p>Instruction stream'in depolama birimi 16-bit'lik bir değerdir; instruction'lar bu birimlerin katları halinde kodlanır. Argüman sırası dest-then-source'tur, bu da register makinesinin tutarlı bir biçimde çözümlenmesini sağlar.</p></div>`
+<h3>6. Bytecode formatı ve komut biçimleri (instruction formats)</h3>
+<p>Komut akışının (instruction stream) depolama birimi 16-bit'tir; her komut bu birimlerin bir katı uzunluktadır ve literal veriler akışın içine gömülüdür. Argümanlar <strong>dest-then-source</strong> sırasıyla yazılır — hedef yazmaç önce gelir (<code>move v0, v1</code>: v1'den v0'a). Spec her komuta bir <em>biçim kodu (format code)</em> atar; bu kod operandların nasıl paketlendiğini söyler:</p>
+<div class="deflist">
+<div><dt>12x — <code>add-int/2addr v0, v1</code></dt><dd>Tek 16-bit birim; iki 4-bitlik yazmaç (v0..v15). "/2addr" biçimi hedefi aynı zamanda kaynak yapar — en kompakt form.</dd></div>
+<div><dt>23x — <code>add-int v0, v1, v2</code></dt><dd>İki birim; üç 8-bitlik yazmaç (v0..v255). Üç adresli klasik aritmetik.</dd></div>
+<div><dt>35c — <code>invoke-virtual {v1,v2}, meth@BBBB</code></dt><dd>Üç birim; 16-bit metot indeksi + en çok beş yazmaç. Metot çağrısının standart biçimi; "c" = bir havuz indeksine (constant pool) atıf.</dd></div>
+<div><dt>21c / 31c — <code>const-string</code></dt><dd>21c: <code>vAA, string@BBBB</code> (16-bit string indeksi). Havuz 65535'i aşınca <code>const-string/jumbo vAA, string@BBBBBBBB</code> (31c, 32-bit indeks) devreye girer — string havuzu metottan farklı olarak 32-bit adreslenebilir.</dd></div>
+</div>
+<div class="manpage src-spec"><div class="ref">dalvik-bytecode · instruction stream</div><p class="orig">The storage unit in the instruction stream is a 16-bit unsigned quantity.</p><p>Komut akışının depolama birimi 16-bit'lik işaretsiz bir değerdir; komutlar bu birimlerin katları halinde kodlanır. Spec argüman sırasını net koyar: <em>"Dest-then-source ordering for arguments"</em> ve "kural, hedef argümanların her zaman önce gelmesidir" — bu, yazmaç makinesinin tutarlı çözümlenmesini sağlar.</p></div>
+
+<h3>7. dexopt, ODEX, VDEX ve CompactDex (CDEX)</h3>
+<p>Diske inen <code>.dex</code> taşınabilir ama yavaş yorumlanır; bu yüzden ART onu kurulumda ve boşta <strong>dexopt</strong> ile optimize edilmiş/doğrulanmış biçimlere çevirir. Bu artefaktlar ART tarafına aittir — resmî DEX format spec'inde <em>tanımlı değildir</em>, ART çalışma zamanı belgelerinde ve AOSP kaynağında yer alır:</p>
+<div class="deflist">
+<div><dt>ODEX (optimized DEX)</dt><dd>Dalvik döneminde optimize edilmiş ayrı bir bytecode dosyasıydı. ART döneminde <code>.odex</code> pratikte dex2oat'ın ürettiği OAT (özel bir ELF) dosyasıdır; kurulumda <code>/data</code> altında oluşur.</dd></div>
+<div><dt>VDEX (verified DEX)</dt><dd>Doğrulanmış DEX: doğrulama sonucunu (ve CompactDex gövdesini) saklar, böylece sonraki açılışlarda yeniden doğrulamaya gerek kalmaz. Android 8 ile geldi.</dd></div>
+<div><dt>CompactDex (CDEX)</dt><dd>ART'ın <em>iç</em> kullanım için ürettiği sıkıştırılmış DEX biçimi; VDEX içinde durur. Birden çok DEX arasında veriyi paylaşıp daha kompakt kodlamalar kullanarak boyutu düşürür. Yalnızca ART okur; dışarıdaki araçlar hâlâ standart DEX ile çalışır.</dd></div>
+</div>
+<p>dex2oat'ın ne kadarını derleyeceğini bir <strong>derleme filtresi</strong> (ör. <code>verify</code>, <code>speed-profile</code>, <code>speed</code>) belirler. Bu artefaktların (OAT/VDEX/ART) nasıl üretildiği ve profil güdümlü AOT/JIT/GC akışı bir sonraki modülün konusudur: [[android-art]].</p>
+<div class="manpage src-docs"><div class="ref">runtime · dex2oat (ART)</div><p>ART, DEX'i cihaz üstünde <code>dex2oat</code> ile işler: çıktı, sıcak metotların native karşılığını tutan OAT, doğrulanmış VDEX (CompactDex gövdeli) ve açılışı hızlandıran ART image dosyalarıdır. Doğrulama sonucunun VDEX'te saklanması, açılışta DEX'in baştan doğrulanmasını atlatarak gecikmeyi düşürür.</p></div>
+
+<h3>8. Doğrulama (verification): yapısal + bytecode doğrulayıcı</h3>
+<p>Bir DEX yüklenmeden önce ART'ın <strong>doğrulayıcısı</strong> (verifier) iki aşamadan geçirir. İlki <em>yapısal (structural) doğrulamadır</em>: magic/checksum tutarlı mı, her ofset ve boyut dosya sınırları içinde mi, indeksler ilgili tabloların menzilinde mi, map_list çakışmıyor ve sıralı mı, hizalama doğru mu. Bozuk veya elle kurcalanmış bir dosya burada reddedilir — tek bir out-of-range indeks bile yükleme hatasıdır.</p>
+<p>İkincisi <em>bytecode doğrulamasıdır</em>: JVM doğrulayıcısına benzer bir <strong>yazmaç tip çıkarımı</strong> (register type inference / data-flow analysis). Doğrulayıcı her komutu soyut yorumlayarak her yazmacın o noktadaki tipini izler ve tip güvenliğini (type safety) zorlar: bir <code>add-int</code>'in operandlarının gerçekten int olması, bir referans kullanılmadan önce başlatılmış olması, kontrol akışının geçerli komut sınırlarına dallanması (komutun ortasına atlanamaması), <code>new-instance</code> ile oluşturulan nesnenin kullanılmadan önce kurucusunun çağrılması gibi. Başarısız olursa sınıf <code>VerifyError</code> ile reddedilir. Bu analiz pahalıdır; bu yüzden sonucu VDEX'te saklanır ve bir daha yapılmaz (§7). Doğrulama, güvenilmeyen (untrusted) bir DEX'in çalışma zamanının tip sistemini bozamamasını sağlayan güvenlik sınırının bir parçasıdır.</p>
+
+<h3>9. Tersine mühendislik açısı: DEX neden bu kadar okunur?</h3>
+<p>DEX'in verimlilik için paylaştığı o zengin metadata, tersine mühendis için bir hediyedir. Yerel (native) bir ELF'te semboller <code>strip</code>'lenebilir ve geriye ham makine kodu kalır; DEX'te ise sınıf adları, metot adları, alan adları, tip imzaları ve string sabitleri — refleksiyon ve dinamik bağlama için <em>zorunlu</em> oldukları için — havuzlarda açık metin olarak durmak zorundadır. Yani bir APK'yı açıp DEX'i okuyan biri, çoğu zaman kaynak koda çok yakın bir yapıyı doğrudan görür.</p>
+<p>Araç zinciri bunun üstüne kurulur: <strong>dexdump</strong> (AOSP/SDK) DEX'in yapısını döker ve bytecode'u söker; <strong>baksmali</strong> DEX'i okunur bir montaj diline (<em>smali</em>) çevirir, <strong>smali</strong> ise onu geri derler — ikisi birlikte DEX'i düzenleyip yeniden paketlemeyi mümkün kılar; <strong>apktool</strong> baksmali/smali'yi kaynak (resources.arsc, AndroidManifest.xml) ayrıştırmasıyla birleştirip tam bir APK gidiş-dönüşü sağlar; <strong>jadx</strong> ve <strong>dex2jar</strong> DEX'i doğrudan Java-benzeri kaynağa decompile eder. Statik analizin genel mantığı ([[reverse-static]]) ve APK/IPA çıkarma, segment/sembol okuma, Frida ile çalışma anı analizi mobil tarafta işlenir: [[reverse-mobile]]. DEX bu açıdan ELF ([[linux-exec]]) ve Mach-O ([[macos-macho]]) ile aynı ailenin üyesidir — ama metadata'sı en bol olanı.</p>
+<p><strong>Karşı hamle — obfuscation:</strong> R8/ProGuard metot ve sınıf adlarını anlamsız harflere (<code>a</code>, <code>b</code>, <code>c</code>) yeniden adlandırır (renaming), kullanılmayan kodu atar, string'leri şifreler. Bu, decompile çıktısını okumayı zorlaştırır ama <em>yapıyı</em> yok etmez: çağrı grafiği, tipler ve string referansları yerinde kalır. Bu yüzden DEX, pratikte native koddan belirgin biçimde daha kolay tersine mühendislik edilir.</p>
+
+<h3>10. DEX, APK içinde: classes.dex ve güvenlik sınırı</h3>
+<p>Bir APK aslında bir ZIP arşividir; derlenmiş kod onun kökünde bir veya birden çok <code>classes.dex</code>, <code>classes2.dex</code>, … olarak durur (MultiDex). Uygulama anatomisi ve bu kodun Activity/Service olarak nasıl çalıştığı [[android-app]]; APK'nın kurulumu, <code>PackageManagerService</code> ve <code>installd</code> ise [[android-packages]] modülünde.</p>
+<p>Önemli bir ayrım: DEX'in içindeki <code>checksum</code> (adler32) ve <code>signature</code> (SHA-1) alanları yalnızca <em>bütünlük ve kimlik</em> içindir — bir saldırgan DEX'i değiştirip bu iki alanı yeniden hesaplayabilir. Uygulamanın gerçek <strong>güvenlik sınırı</strong> APK imzasıdır (v1 JAR imzası, v2/v3 APK Signature Scheme): sistem, kurulu bir uygulamanın güncellemesinin <em>aynı anahtarla</em> imzalanmış olmasını şart koşar. Bu yüzden apktool ile değiştirilip yeniden paketlenen bir APK, orijinal geliştiricinin anahtarıyla imzalanamaz; yalnızca saldırganın kendi anahtarıyla imzalanıp yan yüklenebilir. DEX'i okumak kolaydır; onu kullanıcının cihazında orijinalmiş gibi <em>güncellemek</em> imza sınırına çarpar.</p>`
+  },
+  underHood: {
+    html: '<p class="prose">DEX hayata bir derleme hattının sonunda gelir ve bir yorumlayıcının fetch-decode-dispatch döngüsünde çalışır. İki pencere: önce kaynaktan <code>.dex</code>\'e giden hat, sonra ART yorumlayıcısının bir komutu nasıl yürüttüğü. DEX formatını okuyan AOSP parçaları <code>art/libdexfile</code>\'dadır; cs.android.com üzerinden okunabilir.</p>' +
+      '<p class="prose" style="margin-top:6px"><b>1) .java → .dex derleme hattı</b></p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">javac / kotlinc</span><span class="where">JDK / Kotlin</span><p>Kaynağı önce standart JVM bytecode\'una (<code>.class</code>, her sınıf ayrı dosya, yığın-tabanlı) derler.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">d8 (+ R8)</span><span class="where">Android build-tools</span><p>Tüm <code>.class</code>\'ları tek <code>classes.dex</code>\'te birleştirir, yığın komutlarını yazmaç-tabanlı DEX komutlarına çevirir ve <strong>desugaring</strong> yapar (lambda, default metot → eski sürümlerde çalışan bytecode). R8 üstüne shrink + optimize + obfuscate (ad kısaltma) ekler.</p></div></li>' +
+      '<li class="boundary"><div>paketleme sınırı · .dex → APK (ZIP)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">apksigner</span><span class="where">build-tools</span><p>classes.dex + kaynaklar bir APK\'ya paketlenir ve geliştirici anahtarıyla imzalanır (v2/v3). Cihaza bu imzalı APK iner.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://cs.android.com/android/platform/superproject/main/+/main:art/dex2oat/" target="_blank" rel="noopener">dex2oat</a><span class="where">art/dex2oat</span><p>Kurulumda/boşta DEX\'i doğrular (→ VDEX) ve profil güdümlü AOT derler (→ OAT). Ayrıntı: [[android-art]].</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:16px"><b>2) Bytecode dağıtımı (dispatch): yorumlayıcı bir komutu nasıl yürütür</b></p>' +
+      '<p class="prose">ART yorumlayıcısı DEX komutlarını klasik bir <em>getir–çöz–dağıt</em> (fetch-decode-dispatch) döngüsüyle işler: 16-bit kod birimini oku, düşük baytı opcode olarak çöz, ilgili işleyiciye dallan. Aşağıdaki döngü kavramsaldır; gerçek ART hızlı yol için elle yazılmış bir switch-interpreter ve <code>nterp</code> (assembly yorumlayıcı) kullanır ama iskelet aynıdır:</p>' +
+      '<div class="dx-col dalvik" style="margin-top:8px"><h4>ART yorumlayıcı · fetch-decode-dispatch (kavramsal)</h4><pre>' +
+      'u2 *pc  = code_item-&gt;insns;      // 16-bit kod birimleri (instruction stream)\n' +
+      'u4  v[registers_size];          // sanal yazmaç dosyası (v0..vN)\n\n' +
+      'for (;;) {\n' +
+      '    u2 unit   = pc[0];          // 1) GETİR: bir 16-bit birim\n' +
+      '    u1 opcode = unit &amp; 0xff;    // 2) ÇÖZ : düşük bayt = opcode\n' +
+      '    switch (opcode) {           // 3) DAĞIT\n' +
+      '      case OP_ADD_INT: {        //   add-int vAA, vBB, vCC   (biçim 23x)\n' +
+      '          u1 vA = (unit &gt;&gt; 8) &amp; 0xff;\n' +
+      '          u1 vB =  pc[1]       &amp; 0xff;\n' +
+      '          u1 vC = (pc[1] &gt;&gt; 8) &amp; 0xff;\n' +
+      '          v[vA] = v[vB] + v[vC];\n' +
+      '          pc += 2; break;       //   23x = 2 kod birimi ilerle\n' +
+      '      }\n' +
+      '      case OP_RETURN:           //   return vAA\n' +
+      '          return v[(unit &gt;&gt; 8) &amp; 0xff];\n' +
+      '      /* ... ~250 opcode ... */\n' +
+      '    }\n' +
+      '}</pre><div class="cap">opcode düşük bayttadır; komut uzunluğu (kaç kod birimi) biçim koduyla sabittir — çözücü bu yüzden her zaman bir sonraki komutun başında hizalı kalır.</div></div>'
   },
   tryIt: {
     items: [
-      { h3: '1. Bir APK\'nın içindeki DEX\'i gör', p: 'APK aslında bir ZIP\'tir; içinde bir veya birden çok classes.dex bulunur. (Komutlar Android SDK / makinende; çıktı temsilî.)',
-        shells: [{ label: 'terminal (temsilî)', copy: 'unzip -l app.apk | grep dex; dexdump -f classes.dex | head', pre: '<span class="c">$</span> unzip -l app.apk | grep dex\n   classes.dex\n   classes2.dex   <span class="c"># multidex</span>\n<span class="c">$</span> dexdump -f classes.dex | head\nmagic: <span class="g">dex\\n039</span>\nstring_ids_size: 142\nmethod_ids_size: 58' }] },
-      { h3: '2. Bytecode\'u oku', p: 'dexdump -d ile bir metodun yazmaç-tabanlı komutlarını gör; smali (okunabilir DEX assembly) biçimini öğrenmek tersine mühendislikte işe yarar.',
-        shells: [{ label: 'terminal (temsilî)', copy: 'dexdump -d classes.dex | less', pre: '<span class="c">$</span> dexdump -d classes.dex\n<span class="c"># int add(int, int):</span>\n0000: add-int v0, v1, v2\n0002: return v0' }] }
+      { h3: '1. Bir APK\'nın içindeki DEX\'i gör', p: 'APK aslında bir ZIP\'tir; kökünde bir veya birden çok classes.dex bulunur. Komutlar Android SDK / makinende çalışır; çıktı temsilîdir.',
+        shells: [{ label: 'terminal · temsilî', copy: 'unzip -l app.apk | grep -E "classes.*dex"', pre: '<span class="c">$</span> unzip -l app.apk | grep -E "classes.*dex"\n  1284400  classes.dex\n   932116  classes2.dex   <span class="c"># multidex: 64K sınırı aşılmış</span>\n   140288  classes3.dex' }] },
+      { h3: '2. dexdump: header ve yapı', p: 'dexdump (AOSP/SDK build-tools aracı) bir .dex\'in header\'ını ve havuz boyutlarını döker. magic\'in son üç rakamı sürümdür.',
+        shells: [{ label: 'dexdump -f · temsilî', copy: 'dexdump -f classes.dex | head -20', pre: '<span class="c">$</span> dexdump -f classes.dex | head -20\n<span class="c"># aracı: dexdump (Android build-tools)</span>\nDEX file header:\nmagic               : <span class="g">\'dex\\n039\\0\'</span>\nchecksum            : 7b3a1c04       <span class="c"># adler32</span>\nsignature           : 2f8a...e1c3    <span class="c"># SHA-1 (20 bayt)</span>\nfile_size           : 2356820\nheader_size         : 112            <span class="c"># 0x70</span>\nendian_tag          : 0x12345678\nstring_ids_size     : 142\ntype_ids_size       : 31\nproto_ids_size      : 44\nmethod_ids_size     : 58\nclass_defs_size     : 3' }] },
+      { h3: '3. dexdump -d: yazmaç-tabanlı bytecode', p: 'dexdump -d bir metodun DEX komutlarını söker. Argümanlar dest-then-source; parametreler yüksek yazmaçlarda. Bu, lab\'daki add örneğinin gerçek disassembly biçimidir.',
+        shells: [{ label: 'dexdump -d · temsilî', copy: 'dexdump -d classes.dex | sed -n "/int add/,/return/p"', pre: '<span class="c">$</span> dexdump -d classes.dex\n<span class="c"># aracı: dexdump — int add(int, int):</span>\n000130:                    |[000130] Calc.add:(II)I\n000140: 9000 0102          |0000: <span class="y">add-int</span> v0, v1, v2  <span class="c">// v0 = v1 + v2</span>\n000144: 0f00               |0002: <span class="y">return</span> v0\n<span class="c"># 9000 0102: opcode 0x90=add-int, vAA=00, vBB=01, vCC=02</span>' }] },
+      { h3: '4. Ham header baytları (xxd) ve baksmali', p: 'xxd ilk baytları gösterir: "dex\\n035/039" magic, ardından checksum ve SHA-1. baksmali ise DEX\'i okunur smali montajına çevirir — tersine mühendisliğin temel aracı.',
+        shells: [
+          { label: 'xxd · temsilî (ilk 32 bayt)', copy: 'xxd -l 32 classes.dex', pre: '<span class="c">$</span> xxd -l 32 classes.dex\n00000000: <span class="g">6465 780a 3033 3900</span> 041c 3a7b 2f8a 4b1d  <span class="c">dex.039.</span>..:{/.K.\n00000010: e1c3 7742 9ad0 1188 6620 2300 7045 2200  ..wB....f #.pE".\n<span class="c"># 64 65 78 0a 30 33 39 00 = "dex\\n039\\0" (magic)</span>\n<span class="c"># sonra: adler32 checksum (4B) + SHA-1 signature (20B)</span>' },
+          { label: 'baksmali · temsilî', copy: 'baksmali disassemble classes.dex -o out/', pre: '<span class="c">$</span> baksmali disassemble classes.dex -o out/\n<span class="c"># aracı: baksmali (smali/baksmali projesi) → out/Calc.smali</span>\n.method public add(II)I\n    .registers 3\n    <span class="y">add-int</span> v0, p1, p2   <span class="c"># p1,p2 = parametreler (yüksek yazmaçlar)</span>\n    <span class="y">return</span> v0\n.end method' }
+        ] }
     ]
   },
   quiz: {
     questions: [
       { q: 'DEX, standart Java\'dan iki temel farkla ayrılır. Hangisi doğru?', opts: ['Her sınıf ayrı dosya + yığın-tabanlı', 'Tek dosyada birleşik + yazmaç-tabanlı', 'Metinsel format + yorumlanmaz'], answer: 'Tek dosyada birleşik + yazmaç-tabanlı',
         ok: 'Doğru. Tüm sınıflar tek classes.dex\'te toplanır (paylaşılan havuzlar) ve bytecode yazmaç-tabanlıdır (register-based). İkisi de mobil verimliliği için.', no: 'İpucu: .class başına bir dosya mı, tek dosya mı? Yığın mı, yazmaç mı?' },
-      { q: 'DEX\'te bir metot çağrısı hedefini nasıl belirtir?', opts: ['Metot adını doğrudan metin olarak', 'method_ids tablosuna bir indeksle', 'Bellek adresiyle'], answer: 'method_ids tablosuna bir indeksle',
-        ok: 'Doğru. Her şey indeks tabanlıdır: method_ids → proto + type + string havuzlarına işaret eder. Çözümleme (resolution) bu zinciri izler.', no: 'İpucu: DEX ad yerine ne kullanır? Paylaşılan havuzlara ne verilir?' },
-      { q: '"64K metot sınırı" neyden kaynaklanır?', opts: ['Dosya boyutu limiti', 'Tek DEX\'teki metot indeksinin 16-bit olması', 'RAM yetersizliği'], answer: 'Tek DEX\'teki metot indeksinin 16-bit olması',
-        ok: 'Doğru. method_ids indeksleri 16-bit olduğu için tek DEX en çok 65.536 metoda başvurabilir; çözüm multidex\'tir.', no: 'İpucu: method_ids indeksi kaç bit? 2^16 = ?' }
+      { q: '"64K metot sınırı" neyden kaynaklanır?', opts: ['Dosya boyutu limiti', 'Bytecode\'daki metot indeksinin 16-bit (meth@BBBB) olması', 'RAM yetersizliği'], answer: 'Bytecode\'daki metot indeksinin 16-bit (meth@BBBB) olması',
+        ok: 'Doğru. invoke komutları method_ids\'e 16-bit indeks verir; 2^16 = 65.536. Sınır tanımlanan değil referans edilen metot sayısıdır; çözüm MultiDex.', no: 'İpucu: method_ids indeksi kaç bit? 2^16 = ? Tanımlanan mı, referans edilen mi?' },
+      { q: 'uleb128 kodlamasında bir baytın en yüksek biti (0x80) ne anlama gelir?', opts: ['Değerin işareti (negatif)', 'Devam (continuation): arkadan bayt geliyor', 'Baytın geçersiz olduğu'], answer: 'Devam (continuation): arkadan bayt geliyor',
+        ok: 'Doğru. En yüksek bit set ise sonraki bayt da aynı sayıya aittir; temizse bu son bayttır. Kalan 7 bit yüktür (payload).', no: 'İpucu: LEB128 değişken uzunluklu; sayının bittiğini bir bit söyler. Hangi bit?' },
+      { q: 'DEX neden native ELF\'ten daha kolay tersine mühendislik edilir?', opts: ['Şifrelenmediği için', 'Sınıf/metot/alan adları ve string\'ler havuzlarda açık metin olarak zorunlu durduğu için', 'Daha küçük olduğu için'], answer: 'Sınıf/metot/alan adları ve string\'ler havuzlarda açık metin olarak zorunlu durduğu için',
+        ok: 'Doğru. Refleksiyon/dinamik bağlama bu metadata\'yı zorunlu kılar; strip edilemez. baksmali/jadx bu yüzden kaynağa yakın çıktı verir. R8 adları karartır ama yapıyı silmez.', no: 'İpucu: ELF semboller strip\'lenebilir; DEX\'te adlar neden silinemiyor?' }
     ]
   },
-  next: { eyebrow: 'Sıradaki · Android Modül 13', title: 'ART internals', desc: 'ART bu DEX\'i nasıl derler ve çalıştırır? AOT, JIT, profil güdümlü derleme ve çöp toplama (GC).' },
+  next: { eyebrow: 'Sıradaki · Android Modül 13', title: 'ART internals', desc: 'ART bu DEX\'i nasıl derler ve çalıştırır? AOT, JIT, profil güdümlü derleme, OAT/VDEX/ART dosyaları ve çöp toplama (GC).', href: 'android-art.html' },
   sources: [
-    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals Cilt II', note: 'Bölüm 6: Dalvik' },
-    { href: 'https://source.android.com/docs/core/runtime/dex-format', text: 'AOSP — DEX Format' },
-    { href: 'https://source.android.com/docs/core/runtime/dalvik-bytecode', text: 'AOSP — Dalvik Bytecode' },
-    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:art/libdexfile/', text: 'art/libdexfile', note: 'AOSP kaynağı' }
+    { href: 'https://source.android.com/docs/core/runtime/dex-format', text: 'AOSP — Dalvik Executable (DEX) Format', note: 'birincil spec' },
+    { href: 'https://source.android.com/docs/core/runtime/dalvik-bytecode', text: 'AOSP — Dalvik Bytecode', note: 'komut biçimleri (birincil)' },
+    { href: 'https://source.android.com/docs/core/runtime', text: 'AOSP — ART ve Dalvik', note: 'dexopt / VDEX / dex2oat' },
+    { href: 'https://developer.android.com/build/multidex', text: 'Android Developers — MultiDex', note: '64K metot sınırı' },
+    { href: 'https://newandroidbook.com/TOC.html', text: 'Levin — Android Internals Cilt II', note: 'Bölüm 6: Dalvik (paraphrase)' },
+    { href: 'https://cs.android.com/android/platform/superproject/main/+/main:art/libdexfile/', text: 'art/libdexfile', note: 'DEX okuyucu (AOSP kaynağı)' },
+    { href: 'https://github.com/google/smali', text: 'smali / baksmali', note: 'DEX disassembler/assembler' }
   ],
   pageTitle: 'Dalvik ve DEX'
 };

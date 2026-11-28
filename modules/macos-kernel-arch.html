@@ -32,8 +32,26 @@
 .dtbl.lit .sign { color: var(--track); }
 .regbox { font-family: var(--f-mono); font-size: 12px; background: var(--sunk); border-radius: 8px; padding: 8px 10px; display: grid; gap: 2px; margin-top: 2px; }
 .regbox .rk { color: var(--muted); }
+/* derinlemesine: bit/alan şeridi (linux-vm .bitstrip'ten) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 140px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* işaret "dünyaları": negatif Mach / pozitif BSD şeridi */
+.signstrip { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; align-items: stretch; }
+.signbox { flex: 1 1 150px; border: 1.5px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--surface); display: grid; gap: 3px; min-width: 0; }
+.signbox .sv { font-family: var(--f-mono); font-size: 12px; font-weight: 700; }
+.signbox .sd { font-size: 12px; color: var(--muted); }
+.signbox.mach { border-color: var(--accent); background: var(--accent-soft); } .signbox.mach .sv { color: var(--accent); }
+.signbox.bsd { border-color: var(--track); background: var(--track-soft); } .signbox.bsd .sv { color: var(--track); }
+.signbox.rsvd { border-color: var(--bad); background: var(--bad-soft); } .signbox.rsvd .sv { color: var(--bad); }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -42,7 +60,7 @@ var MODULE = {
   eyebrow: 'Modül 10 · macOS / iOS · Çekirdek mimarisi',
   titleHTML: 'XNU\'da çekirdeğe iki ayrı kapı',
   lede: 'Linux\'ta çekirdeğe tek bir kapı vardır: sistem çağrı tablosu. XNU ise ikiye ayrılır — pozitif numaralı BSD sistem çağrıları (system calls) ve negatif numaralı Mach tuzakları (Mach traps). Bu modül kullanıcı/çekirdek geçişini ve bir çağrının numarasının işaretine göre hangi yola gittiğini gösterir.',
-  meta: ['~15 dk', 'ön koşul: sistem çağrıları (Linux Modül 3)', 'bağlam: XNU, ARM64'],
+  meta: ['~30 dk', 'ön koşul: sistem çağrıları + ikili/onaltılık', 'mimari: ARM64 + x86-64', 'derinlik: Apple + XNU kaynağı + deney (macOS)'],
   intuition: {
     paras: [
       'Bir kullanıcı programı donanıma veya çekirdek verisine doğrudan dokunamaz; bunu çekirdekten ister. İşlemci iki ayrıcalık seviyesinde (privilege level) çalışır: ARM64\'te kullanıcı kodu EL0\'da (x86\'da ring 3), çekirdek EL1\'de (ring 0). Geçiş, bir istisna (exception) ile olur: ARM64\'te <code>svc</code>, x86\'da <code>syscall</code> komutu.',
@@ -117,86 +135,151 @@ var MODULE = {
   },
   deepDive: {
     heading: "Derinlemesine: iki syscall dünyası",
-    html: `<p class="lead">XNU'da çekirdeğe giriş tek bir komutla (svc/syscall) olur, ama ardında iki ayrı dispatch table, iki ayrı ABI ve iki ayrı hata modeli vardır. Bu ayrım XNU'nun Mach + BSD mirasının en somut izidir ve hem performansı hem güvenlik saldırı yüzeyini (attack surface) şekillendirir. Bu bölüm XNU kaynağına ve Levin'in OS Internals serisine dayanır.</p>
+    html: `<p class="lead">Lab'daki tek kapı (<code>svc</code>/<code>syscall</code>) hikâyenin iskeleti; asıl ayrıntı o kapının donanım tarafında — istisna seviyeleri, vektör tablosu, ESR senkron sınıflandırması — ve çekirdek tarafında — numaranın işaretiyle dallanan iki dispatch table, iki ABI, iki hata modeli — saklı. Bu bölüm o katmanı XNU kaynağı (<code>osfmk/</code>, <code>bsd/</code>), Apple çekirdek belgeleri ve Jonathan Levin'in *OS Internals serisine dayanarak açar. XNU'nun melez (Mach + BSD) genel mimarisi için önce [[macos-xnu]]; Mach tarafının capability modeli için [[macos-mach-ports]].</p>
 
-<h3>1. EL0 → EL1: istisnayla geçiş</h3>
-<p>Bir user space programı çekirdek belleğine veya ayrıcalıklı komutlara doğrudan erişemez; CPU donanımla iki exception level arasına bir duvar koyar. Geçiş yalnızca kontrollü bir istisna (exception) ile olur.</p>
+<h3>1. İki exception level: EL0, EL1 ve aradaki duvar</h3>
+<p>Bir user space programı çekirdek belleğine veya ayrıcalıklı komutlara doğrudan dokunamaz; CPU bunu donanımla zorlar. ARM64'te dört <strong>exception level</strong> vardır: uygulama kodu en düşük yetkili <strong>EL0</strong>'da, çekirdek <strong>EL1</strong>'de çalışır (EL2 hypervisor, EL3 secure monitor — Apple'da bunlar ayrı rollerdedir). x86-64'teki karşılığı ring 3 (kullanıcı) ve ring 0 (çekirdek) ayrımıdır.</p>
+<p>Seviyeler arasındaki duvar yalnızca bir "bayrak" değildir: her EL'in kendi yığın işaretçisi (<code>SP_EL0</code>/<code>SP_EL1</code>), kendi sistem yazmaçları ve kendi bellek erişim izinleri vardır. EL0'dayken <code>MSR</code>/<code>MRS</code> ile ayrıcalıklı yazmaçlara yazmak, sayfa tablosunda U/S=0 olan çekirdek belleğine erişmek doğrudan bir hata (fault) üretir. Yukarı geçişin tek yolu, donanımın kontrol ettiği bir <strong>istisna (exception)</strong>dır: istisna anında CPU hedef EL'e atlar, dönüş adresini <code>ELR_EL1</code>'e, eski işlemci durumunu (PSTATE) <code>SPSR_EL1</code>'e kaydeder. Geri dönüş <code>eret</code> ile yapılır ve bu ikisini geri yükler.</p>
+
+<h3>2. <code>svc</code> / <code>syscall</code>: kontrollü tek komut</h3>
+<p>Çekirdeğe giriş ayrıcalıklı bir komutla değil, kasıtlı olarak bir istisna doğuran bir komutla olur — böylece kontrol her zaman çekirdeğin belirlediği tek bir noktadan içeri girer.</p>
 <div class="deflist">
-<div><dt>svc (ARM64)</dt><dd>"Supervisor call" komutu bir synchronous exception üretir. CPU, <code>VBAR_EL1</code>'deki exception vector'e dallanır ve EL0'dan EL1'e geçer.</dd></div>
-<div><dt>syscall (x86-64)</dt><dd>Intel'de karşılığı <code>syscall</code> komutudur; <code>MSR LSTAR</code>'da kayıtlı giriş noktasına atlayarak ring 3'ten ring 0'a geçer.</dd></div>
-<div><dt>sleh_synchronous</dt><dd>XNU'nun giriş noktası. Önce <code>ESR_EL1</code> (exception syndrome) ile istisnanın türünü ayırır: system call mı, page fault mı, yoksa başka bir trap mı.</dd></div>
+<div><dt><code>svc #imm</code> (ARM64)</dt><dd>"Supervisor Call". Senkron bir istisna üretir; CPU EL0'dan EL1'e geçer ve <code>VBAR_EL1</code>'deki vektör tablosunun "lower EL, AArch64, synchronous" girişine dallanır. XNU'da userspace geleneksel olarak <code>svc #0x80</code> yazar, ama #imm alanı dağıtımda kullanılmaz: gerçek çağrı numarası <code>x16</code>'dadır, argümanlar <code>x0–x8</code>'de.</dd></div>
+<div><dt><code>syscall</code> (x86-64)</dt><dd>Intel'de karşılık; <code>MSR LSTAR</code>'da kayıtlı giriş noktasına atlar, <code>STAR</code>/<code>SFMASK</code> ile segment ve bayrakları ayarlayıp ring 3'ten ring 0'a geçer. Çağrı numarası <code>rax</code>'te, argümanlar <code>rdi, rsi, rdx, r10, r8, r9</code>'da.</dd></div>
+<div><dt><code>ESR_EL1</code> (exception syndrome)</dt><dd>İstisna anında donanım <em>neden</em> istisna olduğunu bu yazmaca yazar. Üstteki <strong>EC</strong> (exception class) alanı türü söyler; alttaki <strong>ISS</strong> ayrıntıyı taşır. XNU giriş noktası önce bu alana bakıp "bu bir system call mı, page fault mı, yoksa başka bir trap mı" sorusunu yanıtlar.</dd></div>
+</div>
+<p>AArch64'ten gelen bir <code>svc</code> istisnasının EC alanı <code>0x15</code>'tir — çekirdek senkron istisnalar içinden "sistem çağrısı" dalını tam olarak bu değere bakarak seçer:</p>
+<div class="bitstrip">
+  <div class="bitcell k"><span class="r">31:26 · EC</span><span class="nm">0x15 = SVC (AArch64)</span></div>
+  <div class="bitcell"><span class="r">25 · IL</span><span class="nm">komut uzunluğu</span></div>
+  <div class="bitcell wide"><span class="r">24:0 · ISS</span><span class="nm">sendromun ayrıntısı (ör. svc #imm)</span></div>
+  <span class="legend">ESR_EL1 — EC=0x15 "lower EL'den AArch64 SVC". Page fault olsaydı EC data/instruction abort değerinde olurdu; çekirdek bu alandan dallanır.</span>
 </div>
 
-<h3>2. BSD mi, Mach mı? İşaret yolu belirler</h3>
-<p>Çekirdeğe girdikten sonra XNU, çağrı numarasının <strong>işaretine</strong> bakarak iki dünyadan birine dallanır. Bu kural rastgele değil; XNU kaynağında açıkça belgelenmiştir.</p>
-<div class="manpage src-apple"><div class="ref">xnu · syscall_sw.c</div><p class="orig">Don't use numbers 0 through -9. They (along with the positive numbers) are reserved for Unix.</p><p>XNU kaynağındaki bu uyarı mimarinin kalbini özetler: pozitif numaralar (ve 0 ile -9 arası) BSD/Unix tarafına, daha negatif numaralar Mach trap'lerine ayrılmıştır. Numara aralığı, hangi dispatch table'ın kullanılacağını belirler.</p></div>
-<div class="deflist">
-<div><dt>BSD system call</dt><dd>Pozitif numara → <code>unix_syscall</code> → <code>sysent</code> tablosu. POSIX çağrıları burada: read, open, fork. Linux syscall yoluna en çok benzeyen kısım.</dd></div>
-<div><dt>Mach trap</dt><dd>Negatif numara → <code>mach_syscall</code> → <code>mach_trap_table</code>. Mach IPC ve port işlemleri: mach_msg, task_self_trap.</dd></div>
-<div><dt>machine-dependent</dt><dd>Ayrı bir aralık; platforma özel düşük seviye çağrılar (ör. thread-local storage kurulumu).</dd></div>
-</div>
-<div class="manpage src-apple"><div class="ref">xnu · syscall_sw.c</div><p class="orig">/* traps 100-107 reserved for IOKit */</p><p>Mach trap tablosunda bazı aralıklar belirli alt sistemlere ayrılmıştır — örneğin IOKit. Bu, trap tablosunun tek bir düz liste değil, bölümlenmiş bir ABI olduğunu gösterir.</p></div>
+<h3>3. ARM64 istisna vektör tablosu ve çekirdek yığınına geçiş</h3>
+<p><code>VBAR_EL1</code> yazmacı, EL1 istisna vektör tablosunun taban adresini tutar. Tablo <strong>16 giriş</strong>tir: dört kaynak × dört tür. Her giriş 0x80 bayt (32 komut) yer kaplar ve küçük bir "ilk seviye" işleyiciye (first-level exception handler, <code>fleh_*</code>) atlar.</p>
+<div class="tbl-wrap"><table class="bugs"><thead><tr><th>Kaynak ↓ / Tür →</th><th>Synchronous</th><th>IRQ</th><th>FIQ</th><th>SError</th></tr></thead><tbody>
+<tr><td>Current EL, SP0</td><td>·</td><td>·</td><td>·</td><td>·</td></tr>
+<tr><td>Current EL, SPx</td><td>çekirdek içi trap</td><td>kesme</td><td>hızlı kesme</td><td>sistem hatası</td></tr>
+<tr><td><b>Lower EL, AArch64</b></td><td><b>svc → buradan girer</b></td><td>kesme</td><td>hızlı kesme</td><td>sistem hatası</td></tr>
+<tr><td>Lower EL, AArch32</td><td>32-bit uyum</td><td>·</td><td>·</td><td>·</td></tr>
+</tbody></table></div>
+<p>Bir <code>svc</code> "lower EL, AArch64, synchronous" girişine düşer. <strong>SError</strong> (System Error) ise tamamen farklıdır: senkron değil, asenkron bir dış hatadır (tipik olarak bir bellek/veri yolu hatası geç bildirilir) — syscall yolunun parçası değildir, ama vektör tablosunun neden her tür için ayrı girişi olduğunu gösterir. IRQ/FIQ ise donanım kesmeleridir; bunların XNU'daki işlenişi ayrı bir konudur ([[linux-interrupts]] Linux tarafının benzer resmini verir).</p>
+<p>İstisna girişinde CPU otomatik olarak <code>SP_EL1</code>'e (çekirdek yığını) geçmez — XNU'nun ilk işleyicisi bunu kendi yapar: o anki thread'in <strong>kernel stack</strong>'ine geçer, kullanıcı yazmaçlarını bir <code>arm_saved_state</code> (ARM) / trap frame yapısına kaydeder, sonra C diliyle yazılmış "ikinci seviye" işleyici <code>sleh_synchronous</code>'a (osfmk/arm64) girer. Artık güvenli bir çekirdek bağlamındayız; dağıtım burada başlar.</p>
+<div class="manpage src-code"><div class="ref">osfmk/arm64 · sleh_synchronous() (fleh üzerinden)</div><p>Düşük seviye vektör (<code>ExceptionVectorsBase</code>) kullanıcı durumunu saklayıp <code>sleh_synchronous</code>'a dallanır. Bu fonksiyon <code>ESR_EL1</code>'in EC alanına bakar: <code>ESR_EC_SVC_64</code> ise sistem çağrısı dağıtıcısına, data/instruction abort ise sayfa hatası yoluna (<code>vm_fault</code>) gider. Fonksiyon ve sabit adları XNU sürümüne göre değişebilir; mantık sabittir: önce senkron istisna sınıflandırılır, sonra dallanılır.</p></div>
 
-<h3>3. copyin / copyout: sınırı geçen bellek</h3>
-<p>Bir syscall argüman olarak user space pointer'ı alır. Çekirdek bu pointer'ı <strong>asla doğrudan</strong> dereference etmez: adres geçersiz olabilir (page fault) veya kötü niyetle çekirdek adresini gösteriyor olabilir. Bunun yerine güvenli kopyalama rutinleri kullanılır.</p>
-<div class="deflist">
-<div><dt>copyin</dt><dd>User space'ten kernel'e güvenli kopyalar; önce adresin gerçekten user address space içinde olduğunu doğrular. ARM64'te PAN (Privileged Access Never) bu kuralı donanımla da zorlar.</dd></div>
-<div><dt>copyout</dt><dd>Kernel'den user space'e sonucu yazar; yine adres doğrulamasıyla.</dd></div>
+<h3>4. İşaretin kuralı: pozitif BSD, negatif Mach</h3>
+<p>Çekirdeğe girdikten sonra XNU, çağrı numarasının <strong>işaretine</strong> bakarak iki dünyadan birine dallanır. Linux'ta tek bir çağrı türü ve tek <code>sys_call_table</code> vardır; XNU'da kapının ardında iki ayrı tablo bulunur ve numaranın işareti hangisinin kullanılacağını seçer. Bu kural rastgele değil, XNU kaynağında açıkça belgelenmiştir:</p>
+<div class="manpage src-code"><div class="ref">osfmk/kern · syscall_sw.c (mach_trap_table yorumu)</div><p class="orig">Don't use numbers 0 through -9. They (along with the positive numbers) are reserved for Unix.</p><p>Bu uyarı mimarinin kalbini özetler: pozitif numaralar (ve 0 ile -9 arası) BSD/Unix tarafına ayrılmıştır; daha negatif numaralar Mach trap'leridir. Numara aralığı, hangi dispatch table'ın kullanılacağını belirler.</p></div>
+<div class="signstrip">
+  <div class="signbox mach"><span class="sv">num &lt; -9</span><span class="sd">Mach trap → mach_trap_table (mach_msg_trap, task_self_trap, host_self_trap)</span></div>
+  <div class="signbox rsvd"><span class="sv">0 … -9</span><span class="sd">ayrılmış (Unix için saklı); doğrudan kullanılmaz</span></div>
+  <div class="signbox bsd"><span class="sv">num &gt; 0</span><span class="sd">BSD system call → sysent (read, open, fork)</span></div>
 </div>
-<p>Bir syscall'ın user pointer'ı doğrulamadan okuması/yazması klasik bir kernel bug sınıfıdır — bu yüzden copyin/copyout mekanizması güvenliğin temel taşıdır.</p>
+<p>İşaret kuralı kavramsal/ABI modelidir. Somutta XNU, numaranın içine bir <strong>syscall class</strong> gömer: numaranın üst baytı bir sınıf alanı taşır (<code>SYSCALL_CLASS_UNIX</code>, <code>SYSCALL_CLASS_MACH</code>, <code>SYSCALL_CLASS_MDEP</code>…). x86-64'te dağıtım bu sınıf alanına göre <code>hndl_unix_scall64</code> / <code>hndl_mach_scall64</code> / <code>hndl_mdep_scall64</code> girişlerine ayrılır; ARM64 ve klasik ABI'de Mach trap'leri negatif numarayla ifade edilir. İkisi aynı ayrımın iki görünümüdür: Unix mi, Mach mı, yoksa makineye özel mi.</p>
+<div class="manpage src-code"><div class="ref">osfmk/mach/i386/syscall_sw.h · bsd/sys/syscall.h — SYSCALL_CLASS_*</div><p>Çağrı numarası bir sınıf (üst bitler) + numara (alt bitler) olarak kodlanır: <code>SYSCALL_CLASS_SHIFT</code> ile ayrılır, <code>SYSCALL_CLASS_UNIX</code> BSD'yi, <code>SYSCALL_CLASS_MACH</code> Mach'ı, <code>SYSCALL_CLASS_MDEP</code> makineye özel yolu seçer. Böylece "işaret" aslında bu sınıf alanının ABI'deki okunuşudur. Sabitlerin tam sayısal değerleri için güncel kaynağa bakılmalı.</p></div>
 
-<h3>4. Dönüş: errno vs kern_return_t</h3>
-<p>İki dünyanın iki ayrı hata modeli de vardır:</p>
+<h3>5. BSD yolu: <code>syscalls.master</code> → <code>sysent</code> → <code>unix_syscall</code></h3>
+<p>Pozitif numaralı bir çağrı Unix/POSIX dünyasına gider. XNU'da tüm BSD çağrıları tek bir metin tablosundan, <code>bsd/kern/syscalls.master</code> dosyasından üretilir. Bu dosya Linux'un syscall tablosuna en çok benzeyen kısmın kaynağıdır: her satır bir çağrının numarasını, argümanlarını ve işleyici adını tanımlar.</p>
 <div class="deflist">
-<div><dt>errno (BSD)</dt><dd>BSD system call'lar POSIX kuralını izler: hata durumunda -1 döner ve <code>errno</code> ayarlanır (ENOENT, EACCES...). Linux'taki modelle aynı.</dd></div>
-<div><dt>kern_return_t (Mach)</dt><dd>Mach rutinleri bir <code>kern_return_t</code> döndürür: <code>KERN_SUCCESS</code> (0), <code>KERN_INVALID_ARGUMENT</code>, <code>KERN_PROTECTION_FAILURE</code>... Başarı 0'dır, hata pozitif bir koddur — errno'dan farklı bir sözleşme.</dd></div>
+<div><dt><code>syscalls.master</code></dt><dd>İnsan-okunur çağrı tanımları. Derleme sırasında bir betik (<code>makesyscalls.sh</code>) bundan iki şey üretir: numara sabitleri (<code>sys/syscall.h</code> içindeki <code>SYS_read</code> gibi) ve çekirdek dağıtım tablosu (<code>init_sysent.c</code> içindeki <code>sysent[]</code>).</dd></div>
+<div><dt><code>sysent[]</code></dt><dd>Her girişi bir BSD çağrısının işleyicisine, argüman sayısına ve dönüş tipine işaret eden dizi. Dağıtıcı numarayı indeks olarak kullanır: <code>sysent[SYS_read].sy_call</code> → <code>read_nocancel</code> → VFS → dosya sistemi.</dd></div>
+<div><dt><code>unix_syscall</code></dt><dd>Giriş kodunun BSD dalı (bsd/dev · systemcalls.c). Argümanları trap frame'den toplar, <code>sysent</code>'ten işleyiciyi bulur, çağırır ve sonucu POSIX kuralıyla döndürür: başarıda değer, hatada -1 + <code>errno</code> (ENOENT, EACCES…). Bu, Linux'un syscall modeliyle neredeyse aynıdır ([[linux-syscalls]]).</dd></div>
 </div>
+<p>Yani bir <code>read()</code> çağrısı, sign kuralının "pozitif" dalıdır: EL0 → svc → sleh → unix_syscall → sysent → VFS, ardından <code>eret</code> ile EL0'a dönüş. İş gören asıl BSD katmanının task/proc ikiliği için [[macos-bsd]].</p>
 
-<h3>5. Linux ile fark ve saldırı yüzeyi</h3>
-<p>Linux'ta tek bir <code>sys_call_table</code> ve tek çağrı türü vardır. XNU'da iki ayrı tablo, numara işaretiyle dallanma ve makineye özel üçüncü bir yol bulunur. Güvenlik açısından bu, <strong>iki ayrı giriş = iki ayrı attack surface</strong> demektir. Özellikle port argümanı alan Mach trap'leri, bir right (yetki) doğrulama hatası doğrudan çekirdek içinde güçlü sonuçlar doğurabildiği için iOS kernel araştırmasında tekrar eden bir hedeftir. Burada yalnızca mimariyi anlatıyoruz; somut teknikler için ofansif izleğe bakın.</p>`
+<h3>6. Mach yolu: <code>mach_trap_table</code> ve negatif numaralar</h3>
+<p>Negatif numaralı bir çağrı Mach mikroçekirdek mirasına gider. Burada BSD'nin üretilmiş <code>sysent</code>'i yoktur; bunun yerine osfmk içinde elle yazılmış, sabit bir dizi vardır: <code>mach_trap_table[]</code>. Dağıtıcı numaranın mutlak değerini indeks olarak kullanır (ör. -31 → tablo[31]).</p>
+<div class="deflist">
+<div><dt><code>mach_trap_table[]</code></dt><dd>osfmk/kern/syscall_sw.c içinde <code>mach_trap_t</code> girişlerinden oluşur. Her giriş bir işleyici işaretçisi ve beklenen argüman sayısını (<code>mach_trap_arg_count</code>) tutar — dağıtıcı argüman sayısını buradan bildiği için kullanıcıdan gelen argümanları doğru toplayabilir.</dd></div>
+<div><dt>Örnek trap'ler</dt><dd><code>mach_msg_trap</code> (tüm Mach IPC'nin dar boğazı), <code>mach_reply_port</code>, <code>thread_self_trap</code>, <code>task_self_trap</code>, <code>host_self_trap</code> — bu sonuncular task/thread/host'un kendi portuna bir send hakkını döndürür (temel Mach kimlik çağrıları). mach_msg dışındaki Mach "sistem çağrıları"nın çoğu aslında bu tek trap üzerinden akan MIG RPC'leridir; ayrıntı [[macos-mach-ports]].</dd></div>
+<div><dt><code>kern_return_t</code></dt><dd>Mach rutinleri POSIX errno kullanmaz; <code>kern_return_t</code> döndürür: <code>KERN_SUCCESS</code> (0), <code>KERN_INVALID_ARGUMENT</code>, <code>KERN_PROTECTION_FAILURE</code>… Başarı 0'dır, hata pozitif bir koddur — BSD'den tamamen ayrı bir sözleşme. İki dünyanın iki ayrı hata modeli olması, melez çekirdeğin en somut izlerinden biridir.</dd></div>
+</div>
+<div class="manpage src-code"><div class="ref">osfmk/kern · syscall_sw.c (traps 100-107 yorumu)</div><p class="orig">/* traps 100-107 reserved for IOKit */</p><p>Mach trap tablosunda bazı aralıklar belirli alt sistemlere ayrılmıştır — örneğin IOKit. Bu, trap tablosunun tek düz bir liste değil, bölümlenmiş bir ABI olduğunu gösterir; IOKit kullanıcı istemcileri (user client) bu yoldan çekirdek sürücülerine ulaşır ([[macos-iokit]]).</p></div>
+
+<h3>7. <code>copyin</code> / <code>copyout</code> ve PAN: sınırı güvenle geçmek</h3>
+<p>Bir syscall argüman olarak bir user space işaretçisi alır (ör. <code>read(fd, buf, n)</code>'deki <code>buf</code>). Çekirdek bu işaretçiyi <strong>asla doğrudan</strong> dereference etmez: adres geçersiz olabilir (ve çekirdek içinde bir page fault çökme demektir), yarış koşuluyla değişebilir, ya da kötü niyetle bir <em>çekirdek</em> adresini gösteriyor olabilir. Bunun yerine denetimli kopyalama rutinleri kullanılır.</p>
+<div class="deflist">
+<div><dt><code>copyin(uaddr, kaddr, len)</code></dt><dd>Kullanıcıdan çekirdeğe güvenli kopyalar. Önce adresin gerçekten kullanıcı adres uzayı içinde olduğunu doğrular; erişim sırasında bir fault olursa çökmez, <code>EFAULT</code> döndürür.</dd></div>
+<div><dt><code>copyout(kaddr, uaddr, len)</code></dt><dd>Sonucu çekirdekten kullanıcıya yazar; yine adres doğrulaması ve fault'a dayanıklı yolla. <code>copyinstr</code> ise sınırlı uzunlukta bir C dizgisini güvenle çeker.</dd></div>
+</div>
+<p>Bu kural donanımla da pekiştirilir: <strong>PAN</strong> (Privileged Access Never, ARMv8.1; x86'da SMAP'in karşılığı). PAN açıkken EL1 (çekirdek), EL0'a ait belleğe <em>hiç</em> erişemez — yanlışlıkla bir kullanıcı işaretçisini doğrudan okuyan bir hata anında fault üretir. <code>copyin</code>/<code>copyout</code> yalnızca o kopyalama anında PAN'ı kontrollü biçimde geçici kapatıp hemen geri açar. Böylece "çekirdek kullanıcı belleğine ancak açık izinle, denetimli rutinle dokunur" kuralı bir yazılım geleneği değil, donanım garantisi olur. Bir syscall'ın user işaretçisini doğrulamadan okuması/yazması klasik bir kernel bug sınıfıdır; PAN bu sınıfı daraltır ([[offensive-kernel]] savunma çerçevesinde ele alır).</p>
+
+<h3>8. commpage: syscall'suz paylaşılan çekirdek sayfası</h3>
+<p>Her syscall bir EL0→EL1 geçişi, yazmaç kaydı ve dönüş demektir — ucuz değildir. Bazı veriler ise o kadar sık ve o kadar zararsızdır ki çekirdek onları her sorulduğunda bir trap'le vermek yerine, bir <strong>commpage</strong>'de (common page) paylaşır. Bu, çekirdeğin yazıp kullanıcının yalnızca okuyabildiği, her sürecin adres uzayına sabit bir adrese eşlenen salt-okunur bir sayfadır.</p>
+<p>İçinde ne var? Zaman bilgisi (<code>gettimeofday</code>/<code>mach_absolute_time</code>'ın hızlı yolu commpage'deki zaman damgasını okur, trap'e hiç girmez), CPU yetenek bitleri (kaç çekirdek, hangi komut seti uzantıları) ve bazı optimizasyon sabitleri. Böylece çok çağrılan bu işlemler syscall maliyeti olmadan çalışır. Mimari-özeldir: osfmk/arm (ARM64) ve osfmk/i386 (x86) altında ayrı kurulur; çekirdek önyüklemede doldurur. Güvenlik açısından salt-okunur olması kritiktir — kullanıcı yazabilseydi, her sürecin güvendiği bir veriyi bozabilirdi.</p>
+<div class="manpage src-code"><div class="ref">osfmk · commpage (_COMM_PAGE_*)</div><p>Commpage, çekirdek tarafından doldurulup tüm süreçlere salt-okunur eşlenen paylaşılan bir sayfadır: zaman damgaları, CPU yetenekleri ve hızlı-yol sabitleri. <code>gettimeofday</code> gibi çağrıların kullanıcı-alanı hızlı yolu buradan okur ve trap'ten kaçar. Eşlenen adres ve alanların düzeni mimari ve sürüme göre değişir.</p></div>
+
+<h3>9. PAC: çekirdekte pointer authentication</h3>
+<p>Apple Silicon (A12 ve sonrası, M serisi) <strong>arm64e</strong> ABI'siyle gelir ve <strong>PAC</strong>'ı (Pointer Authentication, ARMv8.3) çekirdekte yoğun kullanır. Fikir şudur: bir işaretçi 64 bitin hepsini adres için kullanmaz; kullanılmayan üst bitlere, işaretçinin değerinden + gizli bir anahtardan + bir bağlam "tuzu"ndan (diversifier) üretilen bir kriptografik imza (PAC) yerleştirilir. İşaretçi kullanılmadan önce <code>aut*</code> komutuyla doğrulanır; imza tutmazsa işaretçi bozulur ve erişim çöker.</p>
+<p>Çekirdek bununla dönüş adreslerini, fonksiyon işaretçilerini ve bazı kritik yapıların alanlarını imzalar. Bir saldırgan keyfi bellek yazma yeteneği elde etse bile, geçerli bir imza üretemeden bir işaretçiyi (ör. bir dönüş adresini kendi koduna) yönlendiremez — bu, klasik ROP/JOP ve fonksiyon-işaretçisi ele geçirme tekniklerini doğrudan kırar. PAC'ın anahtar ayrımı, diversifier mantığı ve atlatma yüzeyi bu atlasın ayrı bir modülünde: [[macos-pac]]. Syscall/trap mimarisi açısından önemli olan şudur: çekirdeğe girişten sonra izlenen kod yolundaki işaretçiler artık "çıplak" değildir; saldırı yüzeyinin değerlendirilmesi PAC varsayımıyla yapılır.</p>
+
+<h3>10. Dört kapı: çekirdeğin saldırı yüzeyi</h3>
+<p>Kavramsal olarak, user space'ten XNU çekirdeğine ulaşan her yol bir saldırı yüzeyidir. Linux'ta pratikte tek büyük giriş (syscall) varken, XNU'da birbirinden ayrı dört aile vardır — her biri ayrı bir doğrulama ve bug sınıfı taşır:</p>
+<div class="deflist">
+<div><dt>BSD system call'lar</dt><dd>Pozitif numaralı, <code>sysent</code> üzerinden. Argüman doğrulama, <code>copyin</code> hataları, tamsayı taşmaları klasik hedeflerdir — Linux'takiyle benzer bir yüzey.</dd></div>
+<div><dt>Mach trap'leri</dt><dd>Negatif numaralı, <code>mach_trap_table</code> üzerinden. Özellikle port argümanı alanlar (mach_msg ve türevleri) kritiktir: bir right (yetki) doğrulama ya da reference-count hatası doğrudan çekirdek içinde güçlü sonuç doğurabilir. iOS kernel araştırmasının tekrar eden hedefi budur.</dd></div>
+<div><dt>MIG rutinleri</dt><dd>mach_msg üstüne otomatik üretilen RPC stub'ları (ör. task/host portuna giden task_info, mach_vm_*). Üretilmiş demux kodundaki tip/boyut varsayımları ve "complex" mesaj ayrıştırması tarihsel bir bug kaynağıdır.</dd></div>
+<div><dt>IOKit user client'ları</dt><dd>Kullanıcı bir sürücüye <code>IOConnectCallMethod</code> ile ulaşır; sürücünün "external method" dağıtıcısı sürücü koduna girer. Üçüncü-parti/çekirdek sürücü yüzeyi geniştir ve çok sayıda çekirdek açığının kaynağıdır ([[macos-iokit]]).</dd></div>
+</div>
+<p>Dört kapı = dört ayrı doğrulama hattı = dört ayrı attack surface. Linux'un tek, geniş syscall yüzeyine karşılık XNU'nun yüzeyi daha bölümlü ama daha çeşitlidir; PAN ve PAC gibi donanım korumaları bu yüzeyleri daraltır ama ortadan kaldırmaz. Burada yalnızca <strong>mimariyi</strong> anlatıyoruz; somut açık sınıfları ve sömürü yolları — hepsi savunma/kavram çerçevesinde — ofansif izlektedir: [[offensive-kernel]], çekirdek sömürüsünün adımları için [[offensive-kernel-exploit]].</p>`
   },
   underHood: {
-    html: '<p class="prose">Geçiş ve dağıtım kodu XNU kaynağında nettir: istisna giriş noktası <code>osfmk/</code> altındaki makineye özel vektörde başlar, sonra çağrı türüne göre BSD veya Mach dağıtıcısına dallanır. Numaranın işareti bu dallanmayı belirleyen basit ama XNU\'ya özgü kuraldır.</p>' +
+    html: '<p class="prose">Bir <code>read()</code> (pozitif, BSD) çağrısının <code>svc</code>\'den dönüşe kadarki tam yolu (ARM64; fonksiyon ve sabit adları XNU sürümüne göre değişebilir, mantık sabittir). Negatif numaralı bir <code>mach_msg()</code> aynı istisnadan girer, yalnızca 5. adımda Mach dalına sapar.</p>' +
       '<ol class="chain">' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">svc #0x80</span><span class="where">kullanıcı (EL0)</span><p>Senkron istisna üretir; işlemci EL1\'e geçer.</p></div></li>' +
-      '<li class="boundary"><div>istisna sınırı · EL0 → EL1</div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">sleh_synchronous()</a><span class="where">osfmk/arm64</span><p>İstisnayı sınıflandırır; sistem çağrısıysa dağıtıcıya yollar.</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">unix_syscall()</span><span class="where">bsd/dev/arm64</span><p>Pozitif numara: BSD. sysent tablosundan işleyiciyi bulur (örn. read).</p></div></li>' +
-      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">mach_syscall()</span><span class="where">osfmk/kern</span><p>Negatif numara: Mach. mach_trap_table\'dan işleyiciyi bulur (örn. mach_msg).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">mov x16, #n · svc #0x80</span><span class="where">kullanıcı (EL0)</span><p>Çağrı numarası <code>x16</code>\'ya, argümanlar <code>x0–x8</code>\'e konur. <code>svc</code> senkron bir istisna üretir; CPU <code>ELR_EL1</code>/<code>SPSR_EL1</code>\'i kaydeder ve EL1\'e geçer.</p></div></li>' +
+      '<li class="boundary"><div>istisna sınırı · EL0 → EL1 · VBAR_EL1 vektörü</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ExceptionVectorsBase → fleh_synchronous</span><span class="where">osfmk/arm64 (asm)</span><p>"Lower EL, AArch64, synchronous" vektör girişi. Kullanıcı yazmaçlarını çekirdek yığınındaki saved-state yapısına kaydeder.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><a class="fn" href="https://github.com/apple-oss-distributions/xnu" target="_blank" rel="noopener">sleh_synchronous()</a><span class="where">osfmk/arm64/sleh.c</span><p><code>ESR_EL1</code>\'in EC alanına bakar. EC=0x15 (<code>ESR_EC_SVC_64</code>) → sistem çağrısı. (Abort olsaydı <code>vm_fault</code> sayfa hatası yoluna giderdi.)</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">işaret kararı: x16 &gt; 0 ?</span><span class="where">dağıtım</span><p>Numara pozitifse BSD dalı (<code>unix_syscall</code>), negatifse Mach dalı (<code>mach_syscall</code> → <code>mach_trap_table</code>). Bu tek karar iki dünyayı ayırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">unix_syscall()</span><span class="where">bsd/dev · systemcalls.c</span><p>Pozitif dal. <code>sysent[SYS_read]</code>\'ten işleyiciyi bulur; argümanları <code>copyin</code> ile güvenle alır, işleyiciyi çağırır (read → VFS → dosya sistemi).</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">copyout() + sonuç</span><span class="where">bsd/dev · osfmk copyio</span><p>Sonuç kullanıcı tamponuna <code>copyout</code> ile yazılır; dönüş değeri/errno saved-state\'e konur.</p></div></li>' +
+      '<li class="boundary"><div>eret · EL1 → EL0 geçişi geri</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">eret</span><span class="where">kullanıcı (EL0)</span><p><code>ELR_EL1</code>/<code>SPSR_EL1</code> geri yüklenir; program <code>svc</code>\'den sonraki komuttan, sonuç <code>x0</code>\'da olarak devam eder.</p></div></li>' +
       '</ol>' +
-      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Çağrı türü</th><th>Numara</th><th>Tablo</th><th>Örnek</th></tr></thead><tbody>' +
-      '<tr><td><b>BSD sistem çağrısı</b></td><td>pozitif (&gt; 0)</td><td><code>sysent</code></td><td>read, open, fork</td></tr>' +
-      '<tr><td><b>Mach tuzağı (trap)</b></td><td>negatif (&lt; 0)</td><td><code>mach_trap_table</code></td><td>mach_msg, task_self</td></tr>' +
-      '<tr><td><b>Makineye özel</b></td><td>ayrı aralık</td><td>platform koduna</td><td>thread_set_tsd gibi</td></tr>' +
+      '<div class="tbl-wrap" style="margin-top:14px"><table class="bugs"><thead><tr><th>Çağrı türü</th><th>Numara</th><th>Dağıtıcı</th><th>Tablo</th><th>Hata modeli</th><th>Örnek</th></tr></thead><tbody>' +
+      '<tr><td><b>BSD sistem çağrısı</b></td><td>pozitif (&gt; 0)</td><td><code>unix_syscall</code></td><td><code>sysent</code></td><td>-1 + errno</td><td>read, open, fork</td></tr>' +
+      '<tr><td><b>Mach tuzağı (trap)</b></td><td>negatif (&lt; 0)</td><td><code>mach_syscall</code></td><td><code>mach_trap_table</code></td><td>kern_return_t</td><td>mach_msg, task_self</td></tr>' +
+      '<tr><td><b>Makineye özel</b></td><td>ayrı sınıf</td><td><code>mdep_scall</code></td><td>platform koduna</td><td>platforma göre</td><td>thread_set_tsd gibi</td></tr>' +
       '</tbody></table></div>' +
-      '<p class="prose" style="margin-top:14px">Güvenlik açısından: iki ayrı giriş yolu, iki ayrı saldırı yüzeyi (attack surface) demektir. Mach tuzakları, özellikle port argümanları alanlar, iOS çekirdek araştırmasında tekrar eden bir hedeftir; çünkü bir hak (right) doğrulama hatası doğrudan çekirdek içinde güçlü sonuçlar doğurabilir.</p>'
+      '<p class="prose" style="margin-top:14px">Neden önemli? Bu tek kapıdan (svc/syscall) tüm kullanıcı↔çekirdek iletişimi akar; işaret kararı ise XNU\'nun melez doğasının kod içindeki en somut noktasıdır. Güvenlik açısından: iki (hatta MIG ve IOKit ile dört) ayrı giriş yolu, o kadar ayrı saldırı yüzeyi demektir. Özellikle port argümanı alan Mach trap\'leri, bir hak (right) doğrulama hatası doğrudan çekirdek içinde güçlü sonuç doğurabildiği için iOS kernel araştırmasının tekrar eden hedefidir — savunma/kavram çerçevesinde: [[offensive-kernel]].</p>'
   },
   tryIt: {
     items: [
-      { h3: '1. Çağrı türlerini say (macOS)', p: 'macOS kaynağında syscalls.master dosyası BSD çağrılarını, mach_traps.h Mach tuzaklarını listeler. İkisinin ayrı olduğunu gör.',
-        shells: [{ label: 'terminal (macOS · temsilî)', copy: 'sysctl kern.ostype kern.osrelease', pre: '<span class="c">$</span> sysctl kern.ostype kern.osrelease\nkern.ostype: Darwin\nkern.osrelease: 24.0.0\n<span class="c"># BSD: bsd/kern/syscalls.master  ·  Mach: osfmk/mach/mach_traps.h</span>' }] },
-      { h3: '2. Linux\'ta tek tabloyu gör (gerçek)', p: 'Linux\'ta çağrıların hepsi tek bir tabloda; negatif/pozitif ayrımı yoktur. Sayıyı kabaca gör.',
-        shells: [{ label: 'terminal (Linux · gerçek)', copy: 'ausyscall --dump 2>/dev/null | wc -l || grep -c "" /usr/include/asm*/unistd_64.h 2>/dev/null || echo "~400 syscall"', pre: '<span class="c">$</span> uname -m; echo "tek sys_call_table, ~400 giriş"\nx86_64\ntek sys_call_table, ~400 giriş' }] },
-      { h3: '3. XNU kaynağında iki yolu oku', p: 'unix_syscall ve mach_syscall\'ı kaynakta bul; aynı istisnadan sonra nasıl ayrıldıklarını izle.',
-        shells: [{ label: 'terminal', copy: 'git clone https://github.com/apple-oss-distributions/xnu && grep -rl "mach_trap_table" xnu/osfmk', pre: '<span class="c">$</span> grep -rl "mach_trap_table" xnu/osfmk\nosfmk/kern/syscall_sw.c' }] }
+      { h3: '1. Hangi mimarideyiz? (yalnızca macOS)', p: 'svc/EL0-EL1 hikâyesi ARM64 Apple Silicon içindir. sysctl ile makinenin arm64 (Apple Silicon) mı yoksa x86-64 (Intel) mi olduğunu, dolayısıyla çekirdeğe giriş komutunun svc mı syscall mı olduğunu gör.',
+        shells: [{ label: 'terminal · macOS · beklenen çıktı (makineye göre değişir)', copy: 'sysctl hw.optional.arm64 machdep.cpu.brand_string kern.ostype kern.osrelease', pre: '<span class="c">$</span> sysctl hw.optional.arm64 machdep.cpu.brand_string kern.ostype kern.osrelease\nhw.optional.arm64: <span class="hi">1</span>                       <span class="c"># 1 = Apple Silicon (ARM64, svc) · 0/yok = Intel (syscall)</span>\nmachdep.cpu.brand_string: Apple M2\nkern.ostype: Darwin\nkern.osrelease: 24.0.0\n<span class="c"># Intel Mac\'te hw.optional.arm64 ya 0 ya da hiç yoktur</span>' }] },
+      { h3: '2. Giriş komutunu gözünle gör: svc #0x80 (yalnızca macOS)', p: 'libsystem\'in syscall sarmalayıcısını sökersen, en altta çekirdeğe geçiren tek komutu görürsün. Apple Silicon\'da bu svc #0x80\'dir; çağrı numarası x16\'ya konup hemen ardından svc çağrılır.',
+        shells: [{ label: 'terminal · macOS/arm64 · beklenen çıktı (temsilî)', copy: 'otool -tV /usr/lib/system/libsystem_kernel.dylib | grep -B2 -m1 "svc"', pre: '<span class="c">$</span> otool -tV /usr/lib/system/libsystem_kernel.dylib | grep -B2 -m1 "svc"\n_read:\n    mov   x16, #0x3           <span class="c">; SYS_read = 3 (pozitif → BSD)</span>\n    <span class="hi">svc   #0x80</span>              <span class="c">; EL0 → EL1</span>\n<span class="c"># Intel Mac\'te bunun yerine \'syscall\' komutu görünür</span>' }] },
+      { h3: '3. İki tabloyu kaynaktan oku (XNU)', p: 'Açık XNU kaynağında BSD çağrıları (syscalls.master) ile Mach tuzakları (syscall_sw.c → mach_trap_table) ayrı dosyalardadır. İşaret kuralını belgeleyen yorumu kendi gözünle gör. (Yalnızca kaynak okuma; herhangi bir OS\'ta.)',
+        shells: [{ label: 'terminal · beklenen çıktı', copy: 'git clone --depth 1 https://github.com/apple-oss-distributions/xnu && grep -n "reserved for Unix" xnu/osfmk/kern/syscall_sw.c; wc -l xnu/bsd/kern/syscalls.master', pre: '<span class="c">$</span> grep -n "reserved for Unix" xnu/osfmk/kern/syscall_sw.c\n<span class="c"># Don\'t use numbers 0 through -9. They (along with the</span>\n<span class="c"># positive numbers) are reserved for Unix.</span>\n<span class="c">$</span> wc -l xnu/bsd/kern/syscalls.master   <span class="c"># BSD çağrı tanımları (yüzlerce satır)</span>\n<span class="c"># sysent buradan üretilir; mach_trap_table ise elle syscall_sw.c\'de</span>' }] },
+      { h3: '4. Canlı syscall ve Mach trap izi: dtrace (yalnızca macOS, SIP kısıtlı)', p: 'DTrace\'in syscall provider\'ı BSD çağrılarını, mach_trap provider\'ı Mach tuzaklarını canlı sayar. Not: SIP (System Integrity Protection) açıkken dtrace kısıtlıdır — korumalı/Apple-imzalı süreçler izlenemez ve bazı prob\'lar engellenir; aşağısı kavramsal/beklenen çıktıdır.',
+        shells: [
+          { label: 'terminal · macOS · BSD syscall sayımı (beklenen, temsilî)', copy: 'sudo dtrace -n \'syscall:::entry { @[probefunc] = count(); } tick-3s { exit(0); }\'', pre: '<span class="c">$</span> sudo dtrace -n \'syscall:::entry { @[probefunc] = count(); } tick-3s { exit(0); }\'\ndtrace: description \'syscall:::entry \' matched ...\n  read                            128\n  write                            96\n  <span class="c"># bunlar pozitif-numaralı BSD çağrıları (sysent)</span>' },
+          { label: 'terminal · macOS · Mach trap provider (kavramsal)', copy: 'sudo dtrace -ln \'mach_trap:::entry\'', pre: '<span class="c">$</span> sudo dtrace -ln \'mach_trap:::entry\'\n   ID   PROVIDER   MODULE   FUNCTION   NAME\n ...    mach_trap  mach     mach_msg2_trap   entry\n ...    mach_trap  mach     task_self_trap   entry\n<span class="c"># negatif-numaralı Mach tuzakları (mach_trap_table)</span>\n<span class="c"># SIP açıksa: \'dtrace cannot control executables signed with restricted entitlements\' benzeri kısıt</span>' }
+        ] }
     ]
   },
   quiz: {
     questions: [
       { q: 'XNU bir çağrının BSD mi Mach mı olduğunu neye bakarak anlar?', opts: ['Dosya adına', 'Çağrı numarasının işaretine (pozitif/negatif)', 'Thread önceliğine'], answer: 'Çağrı numarasının işaretine (pozitif/negatif)',
-        ok: 'Doğru. Pozitif numara BSD sysent tablosuna, negatif numara mach_trap_table\'a gider. Basit ama XNU\'ya özgü bir kural.', no: 'İpucu: numaranın bir özelliği yolu belirliyor. İşareti düşün.' },
-      { q: 'ARM64\'te kullanıcıdan çekirdeğe geçişi hangi komut tetikler?', opts: ['svc', 'ret', 'mov'], answer: 'svc',
-        ok: 'Doğru. svc senkron bir istisna üretir, işlemci EL0\'dan EL1\'e geçer. x86\'daki karşılığı syscall komutudur.', no: 'İpucu: "supervisor call". x86\'da syscall, ARM64\'te ne?' },
-      { q: 'Linux ile XNU\'nun syscall mimarisindeki temel fark nedir?', opts: ['Linux\'ta tablo yok', 'XNU\'da iki ayrı dağıtım tablosu var (BSD + Mach)', 'XNU syscall kullanmaz'], answer: 'XNU\'da iki ayrı dağıtım tablosu var (BSD + Mach)',
-        ok: 'Doğru. Linux tek sys_call_table kullanır; XNU, Mach mirası yüzünden sysent ve mach_trap_table olarak ikiye ayrılır.', no: 'İpucu: bu modülün ana fikri — XNU\'da kaç kapı var?' }
+        ok: 'Doğru. Pozitif numara BSD sysent tablosuna, negatif numara mach_trap_table\'a gider (somutta bir "syscall class" alanı olarak). Basit ama XNU\'ya özgü bir kural.', no: 'İpucu: numaranın bir özelliği yolu belirliyor. İşareti düşün.' },
+      { q: 'ARM64\'te kullanıcıdan çekirdeğe geçişi hangi komut tetikler ve çekirdek türü nereden anlar?', opts: ['ret; CR2 yazmacından', 'svc; ESR_EL1\'in EC alanından', 'mov; PID\'den'], answer: 'svc; ESR_EL1\'in EC alanından',
+        ok: 'Doğru. svc senkron bir istisna üretir (EL0→EL1); çekirdek ESR_EL1\'in EC alanına bakar, SVC için EC=0x15\'tir. x86\'daki karşılığı syscall komutudur.', no: 'İpucu: "supervisor call" bir istisna doğurur; türü exception syndrome yazmacı taşır.' },
+      { q: 'Çekirdek, bir syscall\'ın verdiği user space işaretçisini neden doğrudan dereference etmez?', opts: ['Çok yavaş olduğu için', 'Adres geçersiz/kötü niyetli olabilir; copyin/copyout + PAN kullanılır', 'Kullanıcı belleği şifreli olduğu için'], answer: 'Adres geçersiz/kötü niyetli olabilir; copyin/copyout + PAN kullanılır',
+        ok: 'Doğru. copyin/copyout adresi doğrular ve fault\'a dayanıklıdır (EFAULT); PAN donanımı ise çekirdeğin kullanıcı belleğine denetimsiz erişimini engeller. Doğrulamasız erişim klasik bir kernel bug sınıfıdır.', no: 'İpucu: kullanıcı adresi çekirdek adresini gösteriyor olabilir ya da hiç geçerli olmayabilir.' },
+      { q: 'Linux ile XNU\'nun syscall mimarisindeki temel fark nedir?', opts: ['Linux\'ta tablo yok', 'XNU\'da iki ayrı dağıtım tablosu var (BSD sysent + Mach mach_trap_table)', 'XNU syscall kullanmaz'], answer: 'XNU\'da iki ayrı dağıtım tablosu var (BSD sysent + Mach mach_trap_table)',
+        ok: 'Doğru. Linux tek sys_call_table kullanır; XNU, Mach mirası yüzünden sysent ve mach_trap_table olarak ikiye ayrılır (artı MIG ve IOKit yüzeyleri). İki giriş = iki ayrı saldırı yüzeyi.', no: 'İpucu: bu modülün ana fikri — XNU\'da kaç kapı var?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · macOS Modül 11', title: 'Mach zamanlayıcı', desc: 'Thread\'ler, run queue\'lar, öncelikler ve XNU\'nun zamanlama algoritması.' },
   sources: [
-    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — OS Internals Cilt II', note: 'Bölüm 8: Kernel Architectures' },
-    { href: 'https://github.com/apple-oss-distributions/xnu', text: 'XNU kaynağı', note: 'osfmk/kern/syscall_sw.c' },
-    { href: 'https://developer.apple.com/documentation/kernel', text: 'Apple — Kernel belgeleri' },
-    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'Mach trap saldırı yüzeyi' }
+    { href: 'https://newosxbook.com/TOC2-2.html', text: 'Levin — *OS Internals Cilt II', note: 'Kernel mimarisi, syscall/trap (paraphrase)' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/syscall_sw.c', text: 'osfmk/kern/syscall_sw.c', note: 'mach_trap_table + işaret kuralı yorumu' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/syscalls.master', text: 'bsd/kern/syscalls.master', note: 'BSD çağrıları → sysent' },
+    { href: 'https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/arm64/sleh.c', text: 'osfmk/arm64/sleh.c', note: 'sleh_synchronous, istisna sınıflandırma' },
+    { href: 'https://developer.arm.com/documentation/ddi0487/latest', text: 'Arm Architecture Reference Manual', note: 'EL0/EL1, svc, ESR_EL1, VBAR_EL1, PAN (birincil)' },
+    { href: 'https://developer.apple.com/documentation/kernel', text: 'Apple — Kernel belgeleri', note: 'copyin/copyout, task/trap API' },
+    { href: 'https://www.antid0te.com/training/kernel-internals.html', text: 'Antid0te — Kernel Internals', note: 'Mach trap / IOKit saldırı yüzeyi' }
   ],
   pageTitle: 'XNU Çekirdek Mimarisi'
 };

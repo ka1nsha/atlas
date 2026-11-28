@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="tr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<title>Bellek güvenliği hata sınıfları</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Schibsted+Grotesk:wght@400;500;700;800&display=swap">
+<link rel="stylesheet" href="../assets/site.css">
+<style>
+/* lab karşılaştırma tablosu (format string + integer) */
+.cmp { display: grid; gap: 7px; margin-top: 4px; }
+.cmp .row { border: 1.5px solid var(--line); border-radius: 9px; background: var(--surface); padding: 8px 12px; transition: border-color .15s, background .15s; }
+.cmp .row.hot { border-color: var(--track); background: var(--track-soft); }
+.cmp .row.bad { border-color: #c2410c; }
+.cmp .row b { color: var(--track); font-family: var(--f-mono); font-size: 12px; }
+.cmp .row.bad b { color: #c2410c; }
+.cmp .row span { display: block; color: var(--muted); font-size: 12px; margin-top: 2px; }
+.cmp .row code { font-size: 11.5px; }
+.calc { margin-top: 10px; font-family: var(--f-mono); font-size: 12px; border-top: 1px dashed var(--line); padding-top: 8px; }
+.calc b { color: var(--track); } .calc .bad { color: #c2410c; }
+/* bellek yerleşimi bit şeridi (linux-vm / linux-malloc'tan uyarlandı) — stack frame ve heap chunk görselleri */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+.bitstrip .arrow { font-family: var(--f-mono); font-size: 11px; color: var(--bad); width: 100%; margin: 2px 0 -2px; }
+/* taksonomi kartları */
+.taxo { display: grid; grid-template-columns: repeat(auto-fit,minmax(150px,1fr)); gap: 8px; margin: 14px 0; }
+.taxo .tx { border: 1.5px solid var(--line); border-radius: 9px; padding: 9px 11px; background: var(--surface); }
+.taxo .tx .cwe { font-family: var(--f-mono); font-size: 10.5px; color: var(--track); font-weight: 700; letter-spacing: .03em; }
+.taxo .tx b { display: block; font-size: 12.5px; margin: 2px 0; }
+.taxo .tx p { margin: 0; font-size: 11.5px; color: var(--muted); }
+.taxo .tx.sp { border-color: var(--track); } .taxo .tx.sp .cwe { color: var(--track); }
+.taxo .tx.tm { border-left: 3px solid var(--bad); }
+</style>
+</head><body>
+<script src="../assets/atlas-data.js"></script>
+<script src="../assets/engine.js"></script>
+<script>
+var MODULE = {
+  track: 'offensive',
+  crumbs: 'ofansif › bug sınıfları › modül 19',
+  eyebrow: 'Modül 19 · Ofansif güvenlik',
+  titleHTML: 'Bellek güvenliği hata sınıfları: CWE taksonomisi',
+  lede: 'Bellek bozulması rastgele bir kaza değil, tanımlı bir hata ailesidir. Bu modül o aileyi — uzamsal (spatial) taşmalardan zamansal (temporal) use-after-free\'e, integer ve tip karışmasından yarış koşullarına kadar — CWE kataloğu üzerinden haritalar: her sınıfın belleği nasıl bozduğunu bir şekille gösterir, hemen ardından onu nasıl engelleyeceğini/azaltacağını koyar. Amaç istismar değil, hatayı tanımak ve kesmektir; her kalıp bir düzeltmeyle birlikte verilir.',
+  meta: ['~34 dk', 'ön koşul: C bellek modeli, işaretçiler', 'çerçeve: CWE Top 25', 'derinlik: CWE + güvenli kod kitapları + sanitizer belgeleri'],
+  ethic: 'Bu sayfa bellek güvenliği hata sınıflarını yalnızca <b>kavramsal ve savunma amaçlı</b> anlatır: bir hatanın nasıl doğduğunu ve nasıl önleneceğini göstermek için. Çalışır exploit, shellcode, somut adres/ofset/gadget ya da silahlandırılmış PoC vermez. Zafiyetli kod parçacıkları yalnızca <i>hata kalıbını</i> göstermek içindir ve her biri hemen düzeltmesiyle birlikte sunulur. Pratik yalnızca kendi laboratuvarında ve izinli testlerde yapılmalıdır.',
+  intuition: {
+    paras: [
+      'Bellek güvenliği (memory safety) iki basit kurala indirgenebilir. Her bellek erişimi (1) geçerli bir nesnenin <b>sınırları içinde</b> olmalı — buna <b>uzamsal (spatial)</b> güvenlik denir; ve (2) o nesne <b>hâlâ yaşıyorken</b> yapılmalı — buna <b>zamansal (temporal)</b> güvenlik denir. Bu modüldeki bütün hata sınıfları, istisnasız, bu iki kuraldan birinin ihlalidir: ya bir tamponun dışına taşarsın (uzamsal), ya da serbest bırakılmış/henüz doğmamış bir nesneye dokunursun (zamansal).',
+      'C ve C++ bu iki kuralı ne dilde ne donanımda zorlamaz: bir diziyi sınırının dışında yazmak ya da <code>free</code> edilmiş bir işaretçiyi kullanmak derleme hatası değildir, çoğu zaman çalışma anında bir uyarı bile üretmez — program sessizce bozuk bir bellek durumuyla devam eder. Saldırganın yaptığı bu bozulmayı bir <i>okuma</i> veya <i>yazma</i> yeteneğine çevirmektir. Taksonomi, bu ihlalleri ortak bir dille — <b>CWE</b> (Common Weakness Enumeration) kimlikleriyle — adlandırır; böylece "bir bellek hatası" yerine "CWE-416 use-after-free" diyebilir, doğru savunmayı seçebiliriz.'
+    ],
+    ideas: [
+      { b: 'Uzamsal (spatial) ihlal', span: 'Nesnenin sınırı dışına erişim: stack/heap overflow, OOB read/write. CWE-119 → CWE-787 (yazma) / CWE-125 (okuma).' },
+      { b: 'Zamansal (temporal) ihlal', span: 'Nesnenin ömrü dışında erişim: use-after-free, double-free, ilklenmemiş bellek. CWE-416 / CWE-415 / CWE-457.' },
+      { b: 'Kök: dil güvenliği zorlamaz', span: 'C/C++ sınır ve ömür kontrolü yapmaz. Çözüm üç katmanlı: sanitizer ile yakala, güvenli dille önle, mitigasyonla zorlaştır.' }
+    ]
+  },
+  lab: {
+    heading: 'İki sınıfı yan yana gör',
+    intro: 'Taksonominin iki örneğine yakından bakalım. Önce format string (CWE-134): güvenli ve güvensiz çağrıyı karşılaştır. Sonra integer overflow (CWE-190): bir boyut hesabının nasıl taşıp küçük tahsise ve dolaylı bir heap taşmasına yol açtığını adımla.',
+    codeLabel: 'bug sınıfı',
+    cmd: 'örnekler (temsilî)',
+    foot: 'Kavramsal; çalışır exploit yok. ← → ile ilerle.',
+    code: [
+      { t: '<span class="c">// format string</span>' },
+      { t: 'printf(girdi);        <span class="c">// GÜVENSİZ</span>' },
+      { t: 'printf("%s", girdi);  <span class="c">// GÜVENLİ</span>' },
+      { t: '<span class="c">// integer overflow</span>' },
+      { t: 'n = kullanıcı_sayısı;  // 32-bit' },
+      { t: 'size = n * 16;         <span class="c">// taşabilir!</span>' },
+      { t: 'buf = malloc(size);    // küçük tahsis' },
+      { t: 'for(i..n) buf[i*16]=…  // büyük kopya → taşma' }
+    ],
+    steps: [
+      { pc: [1,2], title: 'Format string: güvensiz', mode: 'fmt-bad',
+        text: '<code>printf(girdi)</code>: girdi format dizesi olarak yorumlanır. İçinde <code>%x %x %x</code> varsa printf stack\'ten üç "argüman" okur (verilmemiş olsalar bile) ve ekrana basar — stack belleği sızar. <code>%n</code> ise okunan konuma <i>yazar</i>: okuma <b>ve</b> yazma primitifi.',
+        term: ['printf(girdi): girdi = format', '%x → stack oku, %n → belleğe yaz'] },
+      { pc: [3], title: 'Format string: güvenli', mode: 'fmt-ok',
+        text: '<code>printf("%s", girdi)</code>: format dizesi artık sabit ve güvenli; girdi yalnızca <i>veri</i> olarak <code>%s</code>\'e beslenir. İçindeki <code>%</code> karakterleri özel anlam taşımaz. Tek satırlık bu fark, tüm sınıfı ortadan kaldırır — kök neden veri/format karışmasıydı.',
+        term: ['format sabit → girdi yalnızca veri', 'sınıf tamamen kapandı'] },
+      { pc: [4,5,6], title: 'Integer overflow: hesap taşar', mode: 'int-of',
+        text: '<code>size = n * 16</code>: eğer <code>n</code> yeterince büyükse (ör. ~268 milyon üstü, 32-bit\'te) çarpım 2³²\'yi aşar ve <b>başa sarar</b> — küçük bir sayıya döner. <code>malloc(size)</code> bu yüzden olması gerekenden çok küçük bir blok ayırır. Program ise hâlâ <code>n</code> elemanlık veri kopyalayacağını sanır.',
+        term: ['n büyük → n*16 taşar → küçük size', 'malloc: beklenenden küçük blok'] },
+      { pc: [7,8], title: 'Sonuç: dolaylı heap taşması', mode: 'int-heap',
+        text: 'Küçük bloğa büyük veri kopyalanınca heap taşar — tıpkı bir buffer overflow gibi, ama kök neden bir <i>aritmetik</i> hatasıdır. Savunma: boyut hesaplarını taşmaya karşı denetlemek (ör. <code>__builtin_mul_overflow</code>, <code>calloc</code>\'un çarpımı güvenli yapması), imzalı/imzasız karışımından kaçınmak ve bellek-güvenli diller.',
+        term: ['küçük blok + büyük kopya = heap overflow', 'kök: denetimsiz boyut aritmetiği'] }
+    ],
+    render: function (s, el, u) {
+      var m = s.mode;
+      var rows;
+      if (m === 'fmt-bad' || m === 'fmt-ok') {
+        rows = [
+          { b: 'printf(girdi)', s: 'girdi format olarak yorumlanır — %x okur, %n yazar', bad: m === 'fmt-bad', hot: m === 'fmt-bad' },
+          { b: 'printf("%s", girdi)', s: 'format sabit, girdi yalnızca veri — güvenli', hot: m === 'fmt-ok' }
+        ];
+      } else {
+        rows = [
+          { b: 'n (kullanıcı)', s: 'büyük, 32-bit sayı', hot: true },
+          { b: 'size = n * 16', s: m === 'int-of' || m === 'int-heap' ? 'taşar → sarar → küçük değer' : '—', bad: true },
+          { b: 'malloc(size)', s: 'beklenenden küçük blok', bad: m === 'int-heap' },
+          { b: 'kopya (n eleman)', s: m === 'int-heap' ? 'büyük veri → HEAP TAŞMASI' : 'n elemanlık veri', bad: m === 'int-heap' }
+        ];
+      }
+      var html = rows.map(function (r) {
+        var cls = 'row' + (r.bad ? ' bad' : (r.hot ? ' hot' : ''));
+        return '<div class="' + cls + '"><b>' + u.esc(r.b) + '</b><span>' + u.esc(r.s) + '</span></div>';
+      }).join('');
+      var calc;
+      if (m === 'fmt-ok') calc = '<b>kapandı:</b> sabit format dizesi veri/format karışmasını yok eder.';
+      else if (m === 'fmt-bad') calc = '<span class="bad">risk:</span> girdi = format → stack okuma/yazma primitifi.';
+      else if (m === 'int-of') calc = 'örnek: n·16 çarpımı 2<sup>32</sup>\'yi aşarsa <span class="bad">sarar</span> → size küçülür.';
+      else calc = '<span class="bad">heap taşması:</span> kök neden taşma değil, denetimsiz aritmetik.';
+      el.innerHTML = '<div class="cmp">' + html + '</div><div class="calc">' + calc + '</div>';
+    }
+  },
+  deepDive: {
+    heading: 'Derinlemesine: hata sınıfları ve her birinin savunması',
+    html: `<p class="lead">Lab iki sınıfı yakından gösterdi; asıl harita ise bütün ailede. Bu bölüm bellek güvenliği hatalarını CWE kataloğunun yapısıyla, her biri için belleğin <em>hangi durumunun</em> bozulduğunun bir şekliyle ve hemen ardından gelen <em>savunmayla</em> açar. Açıklamalar Türkçe özetlenmiştir; kitap kaynakları ("The Art of Software Security Assessment", "Secure Coding in C and C++") paraphrase edilmiş, CWE'ler kimlikle anılmıştır. Hiçbir yerde çalışır istismar, shellcode ya da somut adres/gadget verilmez — yalnızca hata kalıbı ve düzeltmesi.</p>
+
+<h3>1. İki eksen: uzamsal ve zamansal (CWE-119 şemsiyesi)</h3>
+<p>Bütün taksonominin tepesinde tek bir şemsiye vardır: <strong>CWE-119 — Improper Restriction of Operations within the Bounds of a Memory Buffer</strong>. Altındaki her şey iki eksene oturur. <strong>Uzamsal (spatial)</strong> hatalar bir nesnenin <em>sınırının</em> dışına erişir: taşmalar, sınır-dışı (out-of-bounds) okuma/yazma. <strong>Zamansal (temporal)</strong> hatalar bir nesnenin <em>ömrünün</em> dışına erişir: serbest bırakılmış ya da henüz ilklenmemiş belleğe dokunma. İkisinin kesişiminde iki "genel" CWE durur ve CWE Top 25'in tepesinde dolaşır: <code>CWE-787 Out-of-bounds Write</code> ve <code>CWE-125 Out-of-bounds Read</code>.</p>
+<div class="taxo">
+  <div class="tx sp"><span class="cwe">CWE-121</span><b>Stack overflow</b><p>Yerel tampon → kayıtlı dönüş adresi</p></div>
+  <div class="tx sp"><span class="cwe">CWE-122</span><b>Heap overflow</b><p>Bitişik chunk metadata/verisi</p></div>
+  <div class="tx sp"><span class="cwe">CWE-125</span><b>OOB read</b><p>Bilgi sızıntısı (info leak)</p></div>
+  <div class="tx sp"><span class="cwe">CWE-190/197</span><b>Integer</b><p>Taşma/daraltma → küçük tahsis</p></div>
+  <div class="tx tm"><span class="cwe">CWE-416</span><b>Use-after-free</b><p>Dangling (sarkan) işaretçi</p></div>
+  <div class="tx tm"><span class="cwe">CWE-415</span><b>Double-free</b><p>Allocator muhasebesi bozulur</p></div>
+  <div class="tx tm"><span class="cwe">CWE-457</span><b>Uninitialized</b><p>Eski bellek içeriği sızar</p></div>
+  <div class="tx"><span class="cwe">CWE-843</span><b>Type confusion</b><p>Yanlış tip olarak erişim</p></div>
+  <div class="tx"><span class="cwe">CWE-362/367</span><b>Race / TOCTOU</b><p>Kontrol ile kullanım arası boşluk</p></div>
+</div>
+<p>Bu harita bir sıralama değil, bir <em>yön duygusu</em>dur: bir hata gördüğünde onu doğru kutuya koymak, hangi savunmanın işe yarayacağını da söyler. Tek tek nesnelerin derin istismar mekaniği başka modüllerdedir (stack için [[offensive-stack]], heap ömrü için [[offensive-uaf]] ve [[linux-malloc]]); burada <em>taksonomi</em> ve <em>önleme</em> var.</p>
+
+<h3>2. Stack buffer overflow (CWE-121)</h3>
+<p>En klasik uzamsal hata. Bir fonksiyonun yerel değişkenleri — dizi tamponları dahil — çağrı yığınında (stack), kayıtlı taban işaretçisi (saved frame pointer) ve <strong>kayıtlı dönüş adresi (saved return address)</strong> ile aynı çerçevede durur. Bir tampona boyunu aşan veri yazılırsa, yazma bitişikteki bu kontrol verilerinin üzerine taşar. Dönüş adresi bozulursa, fonksiyon döndüğünde CPU saldırganın belirlediği yere dallanır — uzamsal bir hata, kontrol akışı ele geçirmeye dönüşür.</p>
+<p>64-bit bir stack çerçevesinin kaba yerleşimi (düşük adresten yükseğe; yazma taşması yükseğe doğru ilerler):</p>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">düşük adres</span><span class="nm">char buf[64] (yerel tampon)</span></div>
+  <div class="bitcell k"><span class="r">+64</span><span class="nm">stack canary</span></div>
+  <div class="bitcell"><span class="r">+72</span><span class="nm">saved RBP</span></div>
+  <div class="bitcell sec"><span class="r">+80</span><span class="nm">saved RET (dönüş adresi)</span></div>
+  <span class="arrow">taşma yönü: buf'tan yukarı → canary → RBP → RET üzerine yazar ▸▸▸</span>
+  <span class="legend">canary (koruma) buf ile RET arasına yerleştirilir: taşma RET'e ulaşmadan önce canary'yi bozmak zorundadır.</span>
+</div>
+<p>Hatanın kaynağı neredeyse her zaman <em>sınır bilmeyen bir kopya</em>dır. Kalıp ve düzeltmesi:</p>
+<div class="manpage src-book"><div class="ref">Güvenli kod literatürü · sınırsız kopya (kavramsal)</div>
+<p>Zafiyetli kalıp: <code>char buf[64]; strcpy(buf, girdi);</code> — <code>strcpy</code> hedef tamponun boyutunu bilmez, kaynak NUL'a kadar ne varsa kopyalar; girdi 64 bayttan uzunsa taşar. Aynı tuzak <code>gets</code>, <code>sprintf</code>, sınır kontrolsüz <code>memcpy</code> ve elle yazılmış döngülerde de vardır. Düzeltme tamponun boyutunu kopyaya <em>taşımaktır</em>: <code>snprintf(buf, sizeof buf, "%s", girdi)</code>, <code>strlcpy(buf, girdi, sizeof buf)</code> ya da açıkça <code>n = min(len, sizeof buf)</code> ile sınırlanmış <code>memcpy</code>. Kural: hedefin kapasitesini bilmeyen hiçbir kopya güvenli değildir. — Özet kavramsaldır; kaynak metin birebir aktarılmamıştır.</p></div>
+<p><b>Savunma katmanları.</b> Bu sınıf, tek bir sihirli çözümle değil, üst üste binen önlemlerle kuşatılır: derleyicinin yerleştirdiği <strong>stack canary</strong> (GCC/Clang\'de <code>-fstack-protector-strong</code>; dönüşte <code>__stack_chk_fail</code> ile sağlaması yapılır), bilinen-boyutlu tamponlarda derleme-zamanı sınır kontrolü ekleyen <strong>FORTIFY_SOURCE</strong> (<code>-D_FORTIFY_SOURCE=2/3</code>), veriyi çalıştırılamaz yapan <strong>NX/DEP</strong>, ve adresleri rastgeleleştiren <strong>ASLR/PIE</strong>. Hiçbiri tek başına yeterli değildir; her biri saldırıya bir aşama ekler. Bu korumaların her birinin neden gerekli ama neden yetersiz olduğu [[offensive-mitigations]] modülünde, stack düzeninin istismar tarafı ise [[offensive-stack]] modülündedir.</p>
+
+<h3>3. Heap buffer overflow (CWE-122)</h3>
+<p>Aynı uzamsal ihlalin heap\'teki hâli. Burada "bitişik kontrol verisi" dönüş adresi değil, <strong>allocator metadata\'sı ve komşu nesnelerdir</strong>. glibc\'de her chunk, kullanıcı verisinden hemen önce bir boyut/bayrak başlığı taşır; serbest bir chunk\'ın gövdesinde ise <code>fd</code>/<code>bk</code> liste işaretçileri bulunur (ayrıntı: [[linux-malloc]]). Bir heap taşması, bir sonraki chunk\'ın başlığına ya da işaretçilerine taşarsa, saldırgan allocator\'ın muhasebesini yanıltabilir.</p>
+<p>Bitişik iki chunk — A\'dan taşma B\'nin başlığını bozar:</p>
+<div class="bitstrip">
+  <div class="bitcell wide"><span class="r">chunk A</span><span class="nm">kullanıcı verisi (kullanımda)</span></div>
+  <div class="bitcell"><span class="r">B+0</span><span class="nm">B.prev_size</span></div>
+  <div class="bitcell sec"><span class="r">B+8</span><span class="nm">B.size | PREV_INUSE</span></div>
+  <div class="bitcell"><span class="r">B+16</span><span class="nm">B.fd / veri</span></div>
+  <span class="arrow">A'dan taşma yukarı → B'nin boyut başlığını ve işaretçilerini ezer ▸▸▸</span>
+  <span class="legend">metadata ile veri iç içe: A'nın verisini yazan döngü B'nin size alanına ulaşır — kök neden sınırsız yazma.</span>
+</div>
+<p>Kalıp yine sınırsız bir kopyadır (<code>p = malloc(64); memcpy(p, girdi, girdi_len);</code> — <code>girdi_len</code> 64\'ü aşarsa komşu chunk\'a taşar); düzeltme yine kapasiteyi kopyaya taşımaktır (<code>memcpy(p, girdi, min(girdi_len, 64))</code>). Allocator tarafındaki savunmalar da vardır: modern glibc başlık bütünlüğü kontrolleri, tcache için <strong>safe-linking</strong> (işaretçi maskeleme) ve boyut sağlamaları ekler; donanım tarafında <strong>MTE</strong> her chunk\'ı farklı etiketlerle boyar, böylece komşuya taşan yazma anında yakalanır. Saldırının neden <em>öngörülebilir</em> bir heap düzeni gerektirdiği ve randomizasyonun bunu nasıl kırdığı [[offensive-heap-grooming]] modülündedir.</p>
+<div class="manpage src-docs"><div class="ref">CWE-122 / CWE-787 · heap-based overflow</div><p>CWE, heap taşmasını "ayrılan tamponun ötesine yazma" olarak tanımlar ve en tehlikeli sonucunun <em>bitişik metadata\'nın bozulması</em> olduğunu vurgular: veri taşması gibi görünen şey, allocator\'ın iç yapısını bozarak çok daha güçlü bir ilkel hâline gelebilir. Önerilen azaltmalar: güvenli dizgi/bellek fonksiyonları, her kopyada açık uzunluk kontrolü, derleyici/kütüphane sertleştirmeleri ve sınır kontrolü yapan dil/çalışma zamanları.</p></div>
+
+<h3>4. Sınır-dışı okuma ve bilgi sızıntısı (CWE-125)</h3>
+<p>Taşmanın "sessiz kardeşi": bellek <em>yazmak</em> yerine <em>okumak</em>. Bir nesnenin sınırının ötesini okumak programı çökertmeyebilir; ama okunan baytlar kullanıcıya geri döndüğünde, orada komşu nesnelerin içeriği — işaretçiler, anahtarlar, rastgele kanıtlar — sızar. Bu, modern istismarın en değerli ilk adımıdır çünkü <strong>ASLR\'yi yener</strong>: rastgeleleştirilmiş bir adresi okuyup öğrenmek, "nereye yazacağımı bilmiyorum" sorununu çözer (okuma/yazma ilkelleri: [[offensive-primitives]]).</p>
+<p>Ders kitabı örneği <strong>Heartbleed</strong> sınıfıdır: istemci "bana şu kadar bayt geri yolla" der, sunucu bu uzunluğu kendi tamponunun gerçek boyutuna karşı <em>doğrulamadan</em> kopyalar ve tamponun ötesindeki bellekle birlikte geri gönderir. Kalıp ve düzeltme:</p>
+<div class="manpage src-book"><div class="ref">Güvenli kod literatürü · doğrulanmamış uzunluk (kavramsal)</div><p>Zafiyetli kalıp: <code>memcpy(cevap, kaynak, istenen_uzunluk)</code> — burada <code>istenen_uzunluk</code> saldırgan kontrolündedir ve <code>kaynak</code>\'ın gerçek boyutuyla karşılaştırılmaz. Düzeltme tek bir sınır kontrolüdür: <code>if (istenen_uzunluk &gt; kaynak_boyutu) hata;</code> — yani "dışarıdan gelen her uzunluğu, ona göre davranmadan önce gerçek tampon boyutuna karşı doğrula." Bilgi sızıntıları çökme üretmediği için fuzzing\'de gözden kaçabilir; bu yüzden sanitizer (ASan OOB read\'i de yakalar) ve kaynak-boyutu-takipli kontroller kritiktir.</p></div>
+
+<h3>5. Integer hataları ve off-by-one (CWE-190 / CWE-197 / CWE-193)</h3>
+<p>Bu sınıf tek başına nadiren güvenlik açığıdır; genellikle bir <em>uzamsal</em> hatanın sessiz tetikleyicisidir. Sayılar sabit genişlikte saklanır; bir boyut/indeks hesabı tür sınırını aşınca sonuç beklenenden <em>küçük</em> olur ve "küçük tahsis + büyük kopya" doğar — labda adımladığın tam senaryo. Alt türler:</p>
+<div class="deflist">
+<div><dt>Overflow / wraparound</dt><dd>Değer tür sınırını aşınca başa sarar (<code>CWE-190</code>). <code>n * boyut</code> gibi bir çarpım taşarsa <code>malloc</code> küçük blok ayırır. Düzeltme: taşma-denetimli aritmetik (<code>__builtin_mul_overflow</code>) ya da çarpımı güvenli yapan <code>calloc(n, boyut)</code>.</dd></div>
+<div><dt>Truncation</dt><dd>Geniş tür dar türe atanınca üst bitler düşer (<code>CWE-197</code>): 64-bit <code>size_t</code> bir 32-bit <code>int</code>\'e sığdırılırken değer değişebilir; sonraki sınır mantığı yanlış sayıyla çalışır.</dd></div>
+<div><dt>Signedness confusion</dt><dd>İmzalı/imzasız karışırsa negatif bir <code>int</code>, dev bir <code>unsigned</code>\'a döner. <code>if (len &lt; max)</code> kontrolü böyle atlanabilir; sonra <code>len</code> bir <code>size_t</code> parametresine geçince kopya patlar. Düzeltme: tek ve tutarlı imzasız tür, erken sınır doğrulama.</dd></div>
+<div><dt>Off-by-one</dt><dd>Bir elemanlık taşma (<code>CWE-193</code>): klasik örnek NUL sonlandırıcıyı unutmak — <code>buf[len] = '\\0'</code> tamponun bir baytı dışına yazar. Tek bayt bile bitişik bir uzunluk baytını ya da bir bayrağı bozmaya yetebilir.</dd></div>
+</div>
+<div class="manpage src-docs"><div class="ref">CWE-190 · Integer Overflow or Wraparound</div><p>CWE, integer taşmasının asıl tehlikesinin <em>dolaylı</em> olduğunu belirtir: taşan değer bir bellek tahsisi ya da döngü sınırı olarak kullanıldığında buffer overflow\'a dönüşür. Önerilen azaltmalar: tüm boyut aritmetiğinde taşma kontrolü, imzalı/imzasız karışımından kaçınma, dışarıdan gelen değerler için üst sınır doğrulama ve taşmayı çalışma anında yakalayan araçlar (UBSan). Bu yüzden integer hataları "ikinci dereceden ama kritik" sayılır.</p></div>
+
+<h3>6. Use-after-free (CWE-416)</h3>
+<p>En önemli <strong>zamansal</strong> hata ve bugün tarayıcı/çekirdek zafiyetlerinin baskın sınıfı. Bir nesne <code>free</code> edilir ama ona işaret eden bir kopya (<strong>dangling / sarkan işaretçi</strong>) elde kalır; sonra o işaretçiyle bellek yeniden okunur ya da yazılır. Sorun şu: serbest bırakılan bölge allocator tarafından <em>başka</em> bir nesneye yeniden verilmiş olabilir. Artık iki farklı "sahip" aynı belleği paylaşır — biri eski tipini, diğeri yeni tipini sanır.</p>
+<p>İşte UAF\'ın neden bu kadar güçlü olduğu: allocator determinizmi (labda gördüğün <code>c == a</code>, en son free edilen chunk bir sonraki aynı-boyut malloc\'a döner — [[linux-malloc]]) saldırgana <em>serbest bırakılan yere kendi verisini koyma</em> fırsatı verir. Sarkan işaretçi bir sanal fonksiyon tablosu (vtable) işaretçisi içeriyorsa, UAF doğrudan bir <strong>type confusion</strong>\'a akar (8. bölüm). <code>realloc</code> da sinsi bir kaynaktır: blok taşındığında eski işaretçi geçersizleşir ama kodda tutulmaya devam edebilir.</p>
+<div class="manpage src-book"><div class="ref">Güvenli kod literatürü · sarkan işaretçi (kavramsal)</div><p>Zafiyetli kalıp: <code>free(p); ... kullan(p);</code> — <code>p</code> serbest bırakıldıktan sonra hâlâ kullanılır. Kitapların önerdiği disiplin: <strong>serbest bıraktıktan hemen sonra işaretçiyi geçersiz kıl</strong> (<code>free(p); p = NULL;</code>) — bu, sonraki kullanımı kazayla bir NULL dereference çökmesine çevirir (sessiz bellek bozulması yerine gürültülü, güvenli bir hata). Daha köklü çözüm sahipliği netleştirmektir: C++\'ta ham işaretçi yerine <code>unique_ptr</code>/<code>shared_ptr</code> (smart pointer), ya da bellek-güvenli bir dilde ödünç denetleyici (borrow checker). Bu disiplinlerin neden gerektiğini mekanizma tarafından [[offensive-uaf]] açar.</p></div>
+<p><b>Savunma.</b> Yakalama tarafında <strong>ASan</strong> serbest bırakılan bölgeyi bir süre "karantinada" (quarantine) tutup yeniden kullanımı geciktirir, böylece use-after-free erişimini yakalar. Önleme tarafında smart pointer\'lar ve güvenli diller sahipliği derleme-zamanında zorlar. Azaltma tarafında <strong>MTE</strong> (ARM Memory Tagging) güçlüdür: her tahsise bir etiket verilir, <code>free</code> etiketi değiştirir; sarkan işaretçi eski etiketi taşıdığı için yeniden kullanıldığında etiket uyuşmazlığı donanım hatası üretir — ayrıntı [[macos-arm64]].</p>
+
+<h3>7. Double-free (CWE-415) ve ilklenmemiş bellek (CWE-457)</h3>
+<p>İki ucuz ama tehlikeli zamansal hata. <strong>Double-free</strong>: aynı işaretçi iki kez <code>free</code> edilir. Allocator free listesini bağlı liste olarak tuttuğu için aynı chunk listede iki kez görünebilir; bir sonraki iki tahsis <em>aynı</em> belleği iki ayrı nesneye verir — kontrollü bir çakışma. Kalıp <code>free(p); ... free(p);</code> kadar basittir; düzeltme yine <code>free(p); p = NULL;</code> (NULL\'ı free etmek güvenlidir, no-op\'tur) ve net sahiplik kuralıdır. Modern glibc tcache\'e bir <code>key</code> alanı ekleyerek en yaygın double-free\'leri çalışma anında yakalar (bkz. [[linux-malloc]]).</p>
+<p><strong>İlklenmemiş bellek (CWE-457)</strong>: bir değişken/tampon atanır ama yazılmadan okunur. <code>malloc</code> belleği sıfırlamaz; dönen blok önceki bir tahsisten kalma baytlar içerir. Eğer o baytlar — eski bir işaretçi, bir anahtar parçası — dışarı sızarsa, bir bilgi ifşası doğar; bir dal kararı buna bağlıysa davranış öngörülemez olur. Kalıp: <code>char *p = malloc(n); gonder(p, n);</code> (yazmadan). Düzeltme: <code>calloc</code> ile sıfırlı tahsis ya da kullanmadan önce açık ilkleme; yakalama için <strong>MSan</strong> (MemorySanitizer) tam da ilklenmemiş okumaları izler, Valgrind memcheck de "use of uninitialised value" uyarısı verir.</p>
+
+<h3>8. Type confusion (CWE-843)</h3>
+<p>Bellek güvenli görünür — sınır aşılmaz, nesne yaşıyordur — ama nesneye <em>yanlış tip</em> olarak erişilir. Bir <code>A</code> nesnesi, aslında <code>B</code> olduğu varsayılarak kullanılırsa, <code>B</code>\'nin alanları (özellikle bir işaretçi ya da uzunluk alanı) <code>A</code>\'nın baytlarıyla yanlış yorumlanır. Sonuç yine kontrollü okuma/yazmadır, ama kök neden tip sistemindeki bir kırılmadır.</p>
+<p>Bu sınıf özellikle <strong>JavaScript motorlarında</strong> baskındır. V8 gibi motorlar nesne şekillerini "hidden class / Map" ile izler ve JIT derleyici koda hız için tip varsayımları gömer; bir nesnenin şekli bu varsayımın altından değiştirilebilirse (ya da bir dizi bir tipte sanılıp başka tipteki belleğe dokunulursa) type confusion doğar — JIT motoru internals\'ı ve bu bug sınıfının neden orada yoğunlaştığı [[browser-v8]] modülündedir. C++ tarafında kaynak genellikle <em>güvensiz downcast</em>\'tır: <code>static_cast</code> ile bir taban-sınıf işaretçisini yanlış türev tipe çevirmek. Düzeltme çalışma-zamanı tip kontrolüdür (<code>dynamic_cast</code> + sonucu doğrulama, ya da açık bir tip etiketi/tagged union); motor tarafında ise JIT varsayımlarını çalışma anında doğrulayan "guard"lar ve şekil değişiminde derlenmiş kodu geçersiz kılan (deopt) mekanizmalar.</p>
+
+<h3>9. Yarış koşulları ve TOCTOU (CWE-362 / CWE-367); format string (CWE-134)</h3>
+<p><strong>Race condition (CWE-362)</strong>: iki yürütme akışı paylaşılan bir durumu yetersiz senkronizasyonla kullanır; sonuç zamanlamaya bağlı hâle gelir. Güvenlikte en keskin alt türü <strong>TOCTOU (CWE-367, Time-of-Check to Time-of-Use)</strong>: program bir kaynağı <em>kontrol eder</em> (ör. "bu dosyaya erişimin var mı?") ve sonra <em>kullanır</em>, ama iki an arasında kaynak değişir. Klasik kalıp dosya sistemindedir: <code>access(yol, W_OK)</code> ile izin kontrol edilir, sonra <code>open(yol)</code> ile açılır — arada saldırgan <code>yol</code>\'u bir sembolik bağ ile başka bir hedefe çevirirse, kontrol bir dosyaya, kullanım başka dosyaya gider. Düzeltme boşluğu kapatmaktır: kontrol ile kullanımı <em>tek atomik işleme</em> indirmek (<code>access</code>+<code>open</code> yerine doğrudan <code>open</code> + <code>O_NOFOLLOW</code> ve dosya tanıtıcısı üzerinden <code>fstat</code>).</p>
+<p>Çekirdek içindeki ikizi <strong>double-fetch</strong>\'tir: çekirdek kullanıcı belleğinden bir değeri iki kez okur (önce doğrulamak, sonra kullanmak için); kullanıcı iki okuma arasında değeri değiştirirse doğrulanan değer kullanılan değer olmaz. Düzeltme: değeri <em>bir kez</em> çekirdeğe kopyala, sonra yalnızca o kopyayı doğrula ve kullan. Eşzamanlılık primitifleri ve bellek modeli [[linux-sync]] modülündedir.</p>
+<p><strong>Format string (CWE-134)</strong> taksonominin eski ama öğretici üyesidir (labda ayrıntılı): kullanıcı girdisini doğrudan <code>printf</code>\'e format olarak vermek, <code>%x</code> ile stack okuma ve <code>%n</code> ile bellek yazma ilkeli üretir. Modern derleyiciler bunu <code>-Wformat-security</code> ile yakalar; kök neden her zaman aynıdır — <em>güvenilmeyen veriyi kontrol bağlamına sokmak</em> — ve düzeltme her zaman sabit format dizesidir.</p>
+
+<h3>10. Neden bellek-güvensiz diller, ve savunmanın taksonomisi</h3>
+<p>Buraya kadarki her sınıfın ortak paydası tek cümleyle özetlenir: <strong>C ve C++ bellek güvenliğini zorlamaz.</strong> Bunun bedeli ölçülmüştür. Microsoft (MSRC) güvenlik ekibinin kamuya açık rakamına göre, yıllardır Microsoft ürünlerinde yamalanan CVE\'lerin <strong>yaklaşık %70\'i</strong> bellek güvenliği hatalarıdır; Google\'ın Chromium projesi de ciddi güvenlik hatalarının benzer bir oranının (yine ~%70) bellek güvenliği kaynaklı olduğunu bildirmiştir. Bu rakam, savunmanın ağırlığını tek tek bug\'ları avlamaktan <em>sınıfı kökten kapatmaya</em> kaydırmanın gerekçesidir: Google, Android\'in yeni kodunu Rust\'a kaydırdıkça bellek güvenliği zafiyetlerinin payının yıldan yıla belirgin düştüğünü raporlamıştır. (Kesin yüzdeler kaynaktan kaynağa ve yıla göre değişir; burada verilenler mertebe olarak alınmalıdır.)</p>
+<p>Savunma üç katmanda düşünülür — hiçbiri tek başına yeterli değildir, birlikte kullanılırlar:</p>
+<div class="deflist">
+<div><dt>Tespit et (detect)</dt><dd>Hatayı geliştirme/test sırasında yakala. <strong>ASan</strong> (sınır dışı, UAF, double-free; gölge bellek + redzone), <strong>UBSan</strong> (integer taşması ve tanımsız davranış), <strong>MSan</strong> (ilklenmemiş okuma), <strong>TSan</strong> (veri yarışı), ve yeniden derleme gerektirmeyen <strong>Valgrind</strong>. Fuzzing ile birleşince (bkz. [[offensive-fuzzing]]) sınıfı salıma çıkmadan süpürür.</dd></div>
+<div><dt>Önle (prevent)</dt><dd>Sınıfı dilde/tasarımda imkânsız kıl. Bellek-güvenli diller (Rust\'ın ödünç denetleyicisi, Go/Java/C#\'ın yönetilen belleği), C++\'ta smart pointer ve kapsayıcılar (<code>std::vector</code>, <code>at()</code> ile sınır kontrolü), sınır-güvenli API\'ler. En kalıcı çözüm budur: yakalanacak bir bug hiç oluşmaz.</dd></div>
+<div><dt>Azalt (mitigate)</dt><dd>Kalan bug\'ı istismara dönüşmeden önce kır. <strong>ASLR/KASLR</strong>, <strong>DEP/NX · W^X</strong>, <strong>stack canary</strong>, <strong>CFI</strong> (kontrol akışı bütünlüğü), <strong>PAC</strong> (işaretçi kimlik doğrulama), <strong>shadow stack</strong> (CET), ve donanımda <strong>MTE</strong> (bellek etiketleme — hem uzamsal hem zamansal hataları yakalar). Bu katman saldırıyı pahalılaştırır ama ortadan kaldırmaz — [[offensive-mitigations]] her birinin sınırını anlatır.</dd></div>
+</div>
+<p>Taksonominin asıl dersi burada toplanır: bir hatayı doğru sınıfa koymak, hangi katmanın işe yarayacağını söyler. Uzamsal bir taşmaya sınır kontrolü ve FORTIFY, zamansal bir UAF\'a sahiplik disiplini ve MTE, bir integer hatasına taşma-denetimli aritmetik ve UBSan uyar. "Bir bellek hatası" demek yetmez; <em>hangi</em> hata olduğunu bilmek, savunmayı seçmektir.</p>`
+  },
+  underHood: {
+    heading: 'Kaputun altında: bir hata nasıl zafiyete dönüşür? (kavramsal zincir)',
+    html: '<p class="prose">Bir bellek güvenliği hatası tek başına "sadece bir bug"dır; onu bir <em>güvenlik açığına</em> çeviren, belleğin bozulan durumunun adım adım bir yeteneğe akmasıdır. Aşağıdaki zincir bu akışı <strong>kavramsal</strong> olarak gösterir — somut adres, ofset, gadget ya da yük <em>yoktur</em>; amaç her aşamada savunmanın nerede kesebileceğini görmek. Zincir, kaynak koddaki bir varsayım ihlalinden başlar, bir bellek-durumu bozulmasına, oradan bir okuma/yazma ilkeline ve bir güvenlik sonucuna gider.</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">1 · Hata (bug)</span><span class="where">kaynak kod · bir varsayım ihlali</span><p>Kod sessiz bir varsayıma dayanır: "bu girdi tampona sığar", "bu işaretçi hâlâ geçerli", "bu hesap taşmaz". Saldırgan bu varsayımı ihlal eder. Henüz hiçbir şey ele geçmez — yalnızca bir kural çiğnenir. <b>Savunma:</b> sınır kontrolü, sahiplik disiplini, taşma-denetimli aritmetik varsayımı en baştan doğrular.</p></div></li>' +
+      '<li class="boundary"><div>sınır · niyet → bellek-durumu bozulması</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">2 · Bellek-durumu bozulması</span><span class="where">çalışma anı · bitişik/ömür dışı bellek</span><p>İhlal belleğe yansır: bitişik bir nesne/metadata ezilir (uzamsal), ya da bir sarkan işaretçi yeniden kullanılan bir bölgeye bakar (zamansal). Program artık tutarsız bir durumda ama çoğu zaman çökmeden devam eder. <b>Savunma:</b> ASan/MTE tam burada yakalar — redzone\'a dokunma ya da etiket uyuşmazlığı anında hatayı gürültüye çevirir.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">3 · Okuma veya yazma ilkeli</span><span class="where">kavramsal yetenek</span><p>Bozuk durum bir <em>yeteneğe</em> dönüşür: sınır-dışı okuma bir <b>bilgi sızıntısı</b> (info leak) verir, bozulan işaretçi/metadata ise kontrollü bir <b>yazma</b> verir. Bu ilkeller [[offensive-primitives]] modülünün konusudur. <b>Savunma:</b> ASLR sızıntıyı değerli kılar (adres bilinmeden yazma işe yaramaz); CFI/PAC yazmanın kontrol akışına dönüşmesini zorlaştırır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">4 · Güvenlik sonucu</span><span class="where">gizlilik / bütünlük / erişilebilirlik</span><p>Yetenek bir etkiye akar: veri ifşası (gizlilik), kontrol akışı ya da veri bütünlüğü ihlali, ya da en hafifiyle çökme/DoS. Taksonomideki sınıf, hangi sonucun olası olduğunu önceden söyler: OOB read → ifşa, OOB write/UAF → bütünlük/akış. <b>Savunma:</b> en az ayrıcalık ve izolasyon (sandbox) sonucun kapsamını daraltır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">5 · Zincirin dersi</span><span class="where">katmanlı savunma</span><p>Her aşamada farklı bir savunma durur; saldırının başarması için <em>hepsini</em> aşması gerekir, savunmanın ise <em>birinde</em> kesmesi yeter. Ama en ucuz ve kesin müdahale 1. aşamadadır: hatayı hiç oluşturmamak. Bu yüzden önleme (güvenli dil, sınır/ömür garantisi) azaltmadan üstündür.</p></div></li>' +
+      '</ol>'
+  },
+  tryIt: {
+    heading: 'Kendin dene (güvenli, tespit odaklı — istismar yok)',
+    items: [
+      { h3: '1. Hatayı bul: zafiyetli kalıp vs. düzeltme', p: 'Aşağıdaki iki satır aynı işi yapar ama biri sınırsızdır. Önce gözünle "hangisi taşabilir?" diye bul, sonra CWE kataloğunda sınıfı doğrula. Bu, bir kod incelemesinde (code review) yaptığın temel hareketin ta kendisidir.',
+        shells: [{ label: 'C · bul-ve-düzelt (temsilî)', copy: 'cwe.mitre.org/data/definitions/121.html', pre: '<span class="c">// GÜVENSİZ — hedef boyutunu bilmez (CWE-121)</span>\nchar buf[64];\nstrcpy(buf, girdi);              <span class="c">// girdi &gt; 63 → stack taşması</span>\n\n<span class="c">// GÜVENLİ — kapasite kopyaya taşındı</span>\nchar buf[64];\nsnprintf(buf, sizeof buf, "%s", girdi);   <span class="g">// her zaman sınır içinde</span>\n<span class="c">// kural: hedefin kapasitesini bilmeyen kopya güvenli değildir</span>' }] },
+      { h3: '2. ASan ile sınır-dışı yazmayı yakala (heap overflow)', p: 'Minik bir sınır-dışı yazmayı AddressSanitizer ile çalışma anında yakala. Bu istismar değil; hatanın <i>tespitidir</i>. Derle ve çalıştır; ASan tam ihlal satırını raporlar. (Linux + gcc/clang ile doğrulanabilir.)',
+        shells: [
+          { label: 'oob.c · zafiyetli kalıp (illüstratif)', copy: '#include <stdlib.h>\n#include <string.h>\nint main(void){\n    char *p = malloc(8);      // 8 baytlik heap tamponu\n    memset(p, \'A\', 9);        // BUG: 9 bayt yazar, 1 bayt sinir disi (CWE-787)\n    free(p);\n    return 0;\n}', pre: '<span class="c">// oob.c — 1 baytlık heap sınır-dışı yazma (hata kalıbı)</span>\nchar *p = malloc(<span class="y">8</span>);\nmemset(p, <span class="g">\'A\'</span>, <span class="y">9</span>);   <span class="c">// BUG: 9 &gt; 8 → heap-buffer-overflow</span>\n<span class="c">// düzeltme: memset(p, \'A\', 8) — ya da tamponu 9\'a büyüt</span>' },
+          { label: 'terminal · beklenen ASan çıktısı (temsilî, kısaltıldı)', copy: 'gcc -fsanitize=address -g oob.c -o oob && ./oob', pre: '<span class="c">$</span> gcc -fsanitize=address -g oob.c -o oob\n<span class="c">$</span> ./oob\n<span class="hi">==1234==ERROR: AddressSanitizer: heap-buffer-overflow</span>\nWRITE of size 1 at 0x... thread T0\n    #0 ... in main oob.c:5\n0x... is located 0 bytes after 8-byte region\nallocated by thread T0 here:\n    #0 ... in malloc\n    #1 ... in main oob.c:4\n<span class="hi">SUMMARY: AddressSanitizer: heap-buffer-overflow oob.c:5 in main</span>' }
+        ] },
+      { h3: '3. ASan ile use-after-free yakala (zamansal)', p: 'Serbest bırakılmış belleğe erişimi ASan nasıl yakalar? free sonrası okuma, ASan\'ın karantina (quarantine) mekanizması sayesinde "heap-use-after-free" olarak raporlanır. Yine yalnızca tespit — hiçbir istismar yok.',
+        shells: [
+          { label: 'uaf.c · zafiyetli kalıp (illüstratif)', copy: '#include <stdlib.h>\nint main(void){\n    int *p = malloc(sizeof(int));\n    *p = 42;\n    free(p);              // p artık sarkan (dangling)\n    int x = *p;           // BUG: use-after-free (CWE-416)\n    return x;\n}', pre: '<span class="c">// uaf.c — serbest bırakılmış belleği okuma (hata kalıbı)</span>\nint *p = malloc(<span class="y">4</span>);\nfree(p);          <span class="c">// p artık sarkan işaretçi</span>\nint x = *p;       <span class="c">// BUG: heap-use-after-free</span>\n<span class="c">// düzeltme: free(p); p = NULL;  → sonraki kullanım güvenli çökme</span>' },
+          { label: 'terminal · beklenen ASan çıktısı (temsilî, kısaltıldı)', copy: 'gcc -fsanitize=address -g uaf.c -o uaf && ./uaf', pre: '<span class="c">$</span> ./uaf\n<span class="hi">==1234==ERROR: AddressSanitizer: heap-use-after-free</span>\nREAD of size 4 at 0x... thread T0\n    #0 ... in main uaf.c:6\n0x... is located 0 bytes inside of 4-byte region\n<span class="y">freed by thread T0 here:</span>   <span class="c"># free noktası</span>\n    #1 ... in main uaf.c:5\n<span class="y">previously allocated by thread T0 here:</span>\n    #1 ... in main uaf.c:3\n<span class="hi">SUMMARY: AddressSanitizer: heap-use-after-free uaf.c:6</span>' }
+        ] },
+      { h3: '4. UBSan ile integer taşmasını yakala', p: 'Labdaki integer senaryosunun tespiti. UndefinedBehaviorSanitizer, imzalı taşmayı çalışma anında raporlar — çökme değil, net bir "bu hesap taştı" uyarısı. Bu, "küçük tahsis + büyük kopya"nın kök nedenini daha o anda yakalar.',
+        shells: [{ label: 'terminal · beklenen UBSan çıktısı (temsilî)', copy: 'printf \'#include <stdio.h>\\nint main(){int n=2000000000; int s=n*2; printf("%d\\\\n",s);}\' > ov.c && gcc -fsanitize=signed-integer-overflow -g ov.c -o ov && ./ov', pre: '<span class="c">$</span> gcc -fsanitize=signed-integer-overflow -g ov.c -o ov\n<span class="c">$</span> ./ov\n<span class="hi">ov.c:1:... runtime error: signed integer overflow:</span>\n2000000000 * 2 cannot be represented in type \'int\'\n<span class="c"># boyut aritmetiğinde bu, küçük-tahsis hatasının erken uyarısıdır</span>' }] },
+      { h3: '5. Taksonomiyi resmi katalogdan oku', p: 'Her sınıfı CWE\'de kimliğiyle incele: tanım, sonuç, örnek ve azaltma önerileri. Bir bug\'ı doğru CWE\'ye oturtmak, doğru savunmayı seçmenin ilk adımıdır.',
+        shells: [{ label: 'tarayıcı', copy: 'https://cwe.mitre.org/top25/', pre: '<span class="c">#</span> cwe.mitre.org/top25  → en sık/en tehlikeli zayıflıklar listesi\n<span class="c">#</span> CWE-787 (OOB write), CWE-125 (OOB read), CWE-416 (UAF),\n<span class="c">#</span> CWE-190 (integer overflow), CWE-843 (type confusion), CWE-362/367 (race/TOCTOU)' }] }
+    ]
+  },
+  quiz: {
+    questions: [
+      { q: 'Bellek güvenliği hatalarını ayıran iki temel eksen nedir?', opts: ['Hızlı ve yavaş', 'Uzamsal (sınır dışı erişim) ve zamansal (ömür dışı erişim)', 'Yazılımsal ve donanımsal'], answer: 'Uzamsal (sınır dışı erişim) ve zamansal (ömür dışı erişim)',
+        ok: 'Doğru. Uzamsal = nesnenin sınırı dışı (overflow, OOB); zamansal = nesnenin ömrü dışı (UAF, double-free, uninit).', no: 'İpucu: biri "nereye" (sınır), diğeri "ne zaman" (ömür) ile ilgili.' },
+      { q: 'Integer overflow bir boyut hesabında neden tehlikelidir?', opts: ['Programı yavaşlatır', 'Hesap sarınca küçük tahsis yapılır ama büyük veri kopyalanır → dolaylı heap taşması', 'Ekranı bozar'], answer: 'Hesap sarınca küçük tahsis yapılır ama büyük veri kopyalanır → dolaylı heap taşması',
+        ok: 'Doğru. Kök neden aritmetik (CWE-190), hasar ise bellek güvenliğinde (taşma). calloc / __builtin_mul_overflow bunu keser.', no: 'İpucu: küçük malloc + büyük kopya.' },
+      { q: 'Use-after-free (CWE-416) neden bu kadar güçlü bir hata sınıfıdır?', opts: ['Programı her zaman çökertir', 'Serbest bırakılan bölge başka bir nesneye yeniden verilir; sarkan işaretçi artık yabancı veriye bakar (type confusion\'a akabilir)', 'Yalnızca 32-bit sistemlerde çalışır'], answer: 'Serbest bırakılan bölge başka bir nesneye yeniden verilir; sarkan işaretçi artık yabancı veriye bakar (type confusion\'a akabilir)',
+        ok: 'Doğru. Allocator determinizmi saldırgana serbest bölgeyi kendi verisiyle doldurma fırsatı verir. Düzeltme: free sonrası NULL, smart pointer, MTE.', no: 'İpucu: free edilen bellek kaybolmaz — yeniden kullanılır.' },
+      { q: 'Savunmanın üç katmanı (detect/prevent/mitigate) için doğru eşleme hangisi?', opts: ['Hepsi aynı şeydir', 'Tespit: ASan/UBSan; Önle: güvenli dil/smart pointer; Azalt: ASLR/CFI/MTE', 'Yalnızca ASLR gerekir'], answer: 'Tespit: ASan/UBSan; Önle: güvenli dil/smart pointer; Azalt: ASLR/CFI/MTE',
+        ok: 'Doğru. Sanitizer hatayı test sırasında yakalar, güvenli dil sınıfı önler, mitigasyon kalan bug\'ı istismara dönüşmeden kırar. Üçü birlikte kullanılır.', no: 'İpucu: biri geliştirmede yakalar, biri dilde önler, biri çalışırken zorlaştırır.' }
+    ]
+  },
+  next: { eyebrow: 'Sıradaki · Ofansif Modül 20', title: 'Çekirdek sömürü kavramları (çapraz)', desc: 'Kernel saldırı yüzeyi, yetki yükseltme ve SMEP/SMAP/KASLR\'nin rolü — platformlar arası.' },
+  sources: [
+    { href: 'https://cwe.mitre.org/top25/', text: 'CWE Top 25', note: 'en sık/tehlikeli zayıflıklar' },
+    { href: 'https://cwe.mitre.org/data/definitions/119.html', text: 'CWE-119 — Buffer Bounds', note: 'uzamsal şemsiye' },
+    { href: 'https://cwe.mitre.org/data/definitions/787.html', text: 'CWE-787 / CWE-125', note: 'OOB write / read' },
+    { href: 'https://cwe.mitre.org/data/definitions/416.html', text: 'CWE-416 / CWE-415', note: 'UAF / double-free' },
+    { href: 'https://cwe.mitre.org/data/definitions/190.html', text: 'CWE-190 / CWE-197', note: 'integer overflow / truncation' },
+    { href: 'https://cwe.mitre.org/data/definitions/843.html', text: 'CWE-843 / CWE-362 / CWE-134', note: 'type confusion / race / format string' },
+    { href: 'https://clang.llvm.org/docs/AddressSanitizer.html', text: 'AddressSanitizer (Clang docs)', note: 'OOB + UAF + double-free tespiti' },
+    { href: 'https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html', text: 'UndefinedBehaviorSanitizer', note: 'integer overflow + UB' },
+    { href: 'https://clang.llvm.org/docs/MemorySanitizer.html', text: 'MemorySanitizer', note: 'ilklenmemiş bellek okuması' },
+    { href: 'https://www.memorysafety.org/docs/memory-safety/', text: 'Memory safety (ISRG)', note: 'bellek güvenliği + ~%70 istatistiği' },
+    { href: 'https://nostarch.com/securecoding', text: 'Secure Coding in C and C++ (paraphrase)', note: 'integer, string, pointer hataları' },
+    { href: 'https://nostarch.com/taosas', text: 'The Art of Software Security Assessment (paraphrase)', note: 'bug sınıfları + inceleme' }
+  ],
+  pageTitle: 'Bellek güvenliği hata sınıfları'
+};
+ATLAS.build(MODULE);
+</script>
+</body></html>

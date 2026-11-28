@@ -23,8 +23,30 @@
 .capbox .cap b { font-weight: 500; }
 .capbox .yes { color: var(--ok); font-family: var(--f-mono); font-size: 12px; }
 .capbox .no { color: var(--bad); font-family: var(--f-mono); font-size: 12px; }
+/* IRQL / öncelik / bağlam bit şeritleri (linux-vm .bitstrip deseni) */
+.bitstrip { display: flex; flex-wrap: wrap; gap: 5px; margin: 14px 0; }
+.bitcell { border: 1.5px solid var(--line); border-radius: 7px; padding: 6px 9px; min-width: 0; background: var(--surface); display: grid; gap: 2px; }
+.bitcell .r { font-family: var(--f-mono); font-size: 10px; color: var(--muted); }
+.bitcell .nm { font-family: var(--f-mono); font-size: 12.5px; font-weight: 700; color: var(--fg); }
+.bitcell.k { border-color: var(--track); background: var(--track-soft); } .bitcell.k .nm { color: var(--track); }
+.bitcell.sec { border-color: var(--bad); background: var(--bad-soft); } .bitcell.sec .nm { color: var(--bad); }
+.bitcell.warn { border-color: var(--warn); background: var(--warn-soft); } .bitcell.warn .nm { color: var(--warn); }
+.bitcell.ok { border-color: var(--ok); background: var(--ok-soft); } .bitcell.ok .nm { color: var(--ok); }
+.bitcell.wide { flex: 1 1 150px; }
+.bitstrip .legend { font-family: var(--f-mono); font-size: 11px; color: var(--muted); width: 100%; margin-top: 2px; }
+/* yürütme bağlamı karşılaştırma tablosu */
+.ctxtable { display: grid; gap: 7px; margin: 16px 0; }
+.ctxrow { display: grid; grid-template-columns: 158px minmax(0,1fr); gap: 12px; align-items: baseline; border: 1.5px solid var(--line); border-left-width: 4px; border-radius: 0 9px 9px 0; padding: 9px 13px; background: var(--surface); }
+.ctxrow .cx { font-family: var(--f-mono); font-size: 13px; font-weight: 700; color: var(--fg); }
+.ctxrow .cx small { display: block; font-weight: 400; color: var(--muted); margin-top: 2px; letter-spacing: .02em; }
+.ctxrow .cd { font-size: 14px; color: var(--muted); }
+.ctxrow.irqrow { border-left-color: var(--bad); } .ctxrow.irqrow .cx { color: var(--bad); }
+.ctxrow.dpcrow { border-left-color: var(--warn); } .ctxrow.dpcrow .cx { color: var(--warn); }
+.ctxrow.thrrow { border-left-color: var(--ok); } .ctxrow.thrrow .cx { color: var(--ok); }
+@media (max-width: 560px) { .ctxrow { grid-template-columns: 1fr; gap: 3px; } }
 </style>
 </head><body>
+<script src="../assets/atlas-data.js"></script>
 <script src="../assets/engine.js"></script>
 <script>
 var MODULE = {
@@ -118,41 +140,134 @@ var MODULE = {
     }
   },
   deepDive: {
-    heading: "Derinlemesine: IRQL, DPC, APC ve system thread",
-    html: `<p class="lead">Windows'un yürütme modelini tek cümleyle özetlemek gerekirse: <strong>bir kod parçasının ne yapabileceğini, çalıştığı IRQL belirler.</strong> Bu bölüm IRQL merdivenini, işin ISR + DPC olarak nasıl bölündüğünü, APC'lerin bir thread bağlamına kod sokma mekanizmasını ve bunların Linux karşılıklarını ayrıntılandırır.</p>
+    heading: "Derinlemesine: IRQL, kesme, DPC, APC ve dispatcher",
+    html: `<p class="lead">Windows'un yürütme modelini tek cümleyle özetlemek gerekirse: <strong>bir kod parçasının ne yapabileceğini, çalıştığı IRQL belirler.</strong> Bu bölüm IRQL merdivenini, bir kesmenin ISR + DPC olarak nasıl bölündüğünü, APC'lerin bir thread bağlamına kod sokma mekanizmasını, thread dispatcher'ın (zamanlayıcı) nasıl karar verdiğini ve IRQL'in hangi kiliti kullanabileceğini nasıl dayattığını — hepsini Linux karşılıklarıyla birlikte — ayrıntılandırır.</p>
 
 <h3>1. IRQL: tek bir sayı neyi belirler?</h3>
-<p>Her processor her an bir <strong>IRQL</strong> (Interrupt Request Level) değerindedir. Kural basittir: processor yalnızca o anki IRQL'den <em>yüksek</em> IRQL'li kesmelere cevap verir; eşit veya düşük olanlar maskelenir ve bekler. Dolayısıyla IRQL, hem kesme önceliğini hem de — daha önemlisi — kodun hangi API'leri çağırabileceğini belirler.</p>
-<div class="manpage src-docs"><div class="ref">docs · Managing Hardware Priorities</div><p class="orig">The IRQL at which a driver routine executes determines which kernel-mode driver support routines it can call.</p><p>Yani IRQL yalnızca "ne zaman kesilirim" değil, "şu an hangi çekirdek fonksiyonlarını çağırabilirim" sorusunun da cevabıdır. Seviye yükseldikçe çağrılabilir API kümesi daralır.</p></div>
-<p>Soldan sağa, düşükten yükseğe başlıca seviyeler:</p>
-<div class="deflist">
-<div><dt>PASSIVE_LEVEL (0)</dt><dd>Normal thread kodunun çalıştığı seviye. Hiçbir şey maskeli değildir; kod pageable belleğe erişebilir, bir nesneyi bekleyip <strong>uyuyabilir</strong>, çoğu kernel API'sini çağırabilir. Kullanıcı modundaki ve çoğu sürücü giriş noktasındaki kod buradadır.</dd></div>
-<div><dt>APC_LEVEL (1)</dt><dd>Yalnızca <strong>APC</strong> teslimini maskeler. Sayfalama (paging) hâlâ mümkündür ama bazı bekleme işlemleri kısıtlıdır. Bir thread kendi APC'lerine karşı kısa süreli korunmak istediğinde bu seviyeye çıkar.</dd></div>
-<div><dt>DISPATCH_LEVEL (2)</dt><dd>Thread zamanlayıcının (dispatcher) ve <strong>DPC</strong>'lerin seviyesi. Burada ve üstünde kod <strong>uyuyamaz, bloklayamaz ve pageable belleğe dokunamaz</strong>. Zamanlayıcı maskeli olduğundan, bu seviyedeki kod başka bir thread'e geçiş yapamaz — bitene kadar processor'ı tutar.</dd></div>
-<div><dt>DIRQL (Device IRQL)</dt><dd>Aygıt kesmelerinin (ISR) çalıştığı, DISPATCH'in de üstündeki yüksek seviyeler. Son derece kısıtlıdır: yalnızca ISR-güvenli, non-paged işlemler yapılabilir.</dd></div>
+<p>Her processor (mantıksal çekirdek) her an bir <strong>IRQL</strong> (Interrupt Request Level) değerindedir. Kural basittir: processor yalnızca o anki IRQL'den <em>yüksek</em> IRQL'li kesmelere cevap verir; eşit veya düşük olanlar maskelenir ve bekler. Dolayısıyla IRQL, hem kesme önceliğini hem de — daha önemlisi — kodun hangi API'leri çağırabileceğini belirler. Bu, kavramsal olarak bir mutex veya semaphore değildir; <em>per-CPU</em> bir durumdur ve kod anlık olarak <code>KeRaiseIrql</code> / <code>KeLowerIrql</code> ile yükseltip indirir, o anki değeri <code>KeGetCurrentIrql</code> ile okur.</p>
+<div class="manpage src-docs"><div class="ref">docs · Managing Hardware Priorities</div><p class="orig">The IRQL at which a driver routine executes determines which kernel-mode driver support routines it can call.</p><p>Yani IRQL yalnızca "ne zaman kesilirim" değil, "şu an hangi çekirdek fonksiyonlarını çağırabilirim" sorusunun da cevabıdır. Seviye yükseldikçe çağrılabilir API kümesi daralır. Linux'ta buna doğrudan karşılık gelen tek bir sayı yoktur; işlev <code>preempt_count</code>, <code>local_irq_disable()</code> ve "interrupt context" kavramına dağılmıştır (bkz. [[linux-interrupts]]).</p></div>
+<p>Soldan sağa, düşükten yükseğe başlıca seviyeler ve her birinde yasal olan:</p>
+<div class="bitstrip">
+  <div class="bitcell ok"><span class="r">0</span><span class="nm">PASSIVE</span></div>
+  <div class="bitcell warn"><span class="r">1</span><span class="nm">APC</span></div>
+  <div class="bitcell k"><span class="r">2</span><span class="nm">DISPATCH</span></div>
+  <div class="bitcell"><span class="r">3 … (DIRQL)</span><span class="nm">aygıt kesmeleri</span></div>
+  <div class="bitcell"><span class="r">…</span><span class="nm">CLOCK / IPI / PROFILE</span></div>
+  <div class="bitcell sec"><span class="r">15 (x64)</span><span class="nm">HIGH_LEVEL</span></div>
+  <span class="legend">PASSIVE'de her şey serbest; DISPATCH ve üstünde uyku/bloklama/pageable bellek yasak. DIRQL ve üstünün sayısal değeri mimariye bağlıdır: HIGH_LEVEL x64/ARM64'te 15, x86'da 31.</span>
 </div>
-<p>DISPATCH_LEVEL'da nelerin maskelendiğini belgenin kendi ifadesiyle:</p>
-<div class="manpage src-docs"><div class="ref">docs · Managing Hardware Priorities</div><p class="orig">DISPATCH_LEVEL and APC_LEVEL interrupts are masked off. Device, clock, and power failure interrupts can occur.</p><p>DISPATCH_LEVEL'da thread zamanlayıcı ve APC teslimi durur; yalnızca aygıt, saat ve güç kesmeleri gibi daha yüksek seviyeler gelebilir. Bu yüzden DPC kodu bir bekleme işlemine giremez — onu uyandıracak zamanlayıcının kendisi maskelidir.</p></div>
-
-<h3>2. ISR + DPC: işin ikiye bölünmesi</h3>
-<p>Bir aygıt kesmesi geldiğinde processor IRQL'i DIRQL'e yükseltir ve sürücünün <strong>ISR</strong>'sini (Interrupt Service Routine) çağırır. Bu seviye o kadar kısıtlıdır ki ISR yalnızca ertelenemez minimumu yapmalıdır: donanım kayıtlarını oku, kesmeyi onayla ve geri kalanı ertele. Erteleme aracı <strong>DPC</strong>'dir — ISR bir DPC kuyruklar ve çıkar.</p>
-<div class="manpage src-docs"><div class="ref">docs · Introduction to DPCs</div><p class="orig">A DpcForIsr or CustomDpc routine is called in an arbitrary DPC context at IRQL DISPATCH_LEVEL.</p><p>DPC, ISR'den daha düşük olan DISPATCH_LEVEL'de çalışır; yani kesmeler yeniden açıkken ağır işi yapar ama hâlâ uyuyamaz. "Arbitrary DPC context" ifadesi önemlidir: DPC belirli bir thread'in bağlamında çalışmaz, o an processor'da hangi thread varsa onun üstünde çalışır — bu yüzden thread'e özel hiçbir şeye güvenemez.</p></div>
-<p>Bu bölünme Linux'taki <strong>top half / bottom half</strong> modelinin birebir karşılığıdır: ISR ≈ top half (hardirq), DPC ≈ softirq/tasklet. Her iki sistemde de amaç aynıdır — yüksek öncelikli bağlamda minimum süre kal, gerisini daha rahat bir seviyeye ertele.</p>
-
-<h3>3. APC: bir thread'in bağlamına kod sokmak</h3>
-<p><strong>APC</strong> (Asynchronous Procedure Call), belirli bir thread'in bağlamında, o thread uygun bir noktaya geldiğinde çalıştırılacak bir fonksiyondur. DPC'den farkı şudur: DPC bağlamsızdır (herhangi bir thread üstünde çalışır), APC ise <em>hedef thread'in</em> adres alanında ve kimliğinde çalışır. İki türü vardır:</p>
 <div class="deflist">
-<div><dt>kernel APC</dt><dd>Çekirdek modunda, APC_LEVEL'de çalışır. Çekirdek, bir işi tam olarak belirli bir thread'in bağlamında yaptırmak istediğinde kullanır (ör. I/O tamamlandığında sonucu başlatan thread'e taşımak).</dd></div>
-<div><dt>user APC</dt><dd>Hedef thread "alertable" bir bekleme durumuna girdiğinde kullanıcı modunda çalışır. Windows'ta I/O completion routine'leri ve <code>QueueUserAPC</code> bunun üstüne kuruludur.</dd></div>
+<div><dt>PASSIVE_LEVEL (0)</dt><dd>Normal thread kodunun çalıştığı seviye. Hiçbir şey maskeli değildir; kod pageable belleğe erişebilir, bir dispatcher nesnesini bekleyip <strong>uyuyabilir</strong>, çoğu kernel API'sini çağırabilir. Kullanıcı modundaki ve çoğu sürücü giriş noktasındaki (ör. <code>IRP_MJ_*</code> dispatch) kod buradadır.</dd></div>
+<div><dt>APC_LEVEL (1)</dt><dd>Yalnızca normal <strong>APC</strong> teslimini maskeler. Sayfalama (paging) hâlâ mümkündür — yani pageable belleğe erişilebilir. Kernel APC'leri bu seviyede çalışır; bir thread bu seviyedeyken kendi normal APC'leri ertelenir.</dd></div>
+<div><dt>DISPATCH_LEVEL (2)</dt><dd>Thread zamanlayıcının (dispatcher) ve <strong>DPC</strong>'lerin seviyesi. Burada ve üstünde kod <strong>uyuyamaz, bloklayamaz ve pageable belleğe dokunamaz</strong>. Zamanlayıcı maskeli olduğundan, bu seviyedeki kod başka bir thread'e geçiş yapamaz — kendisi gönüllü olarak IRQL'i düşürene kadar processor'ı tutar.</dd></div>
+<div><dt>DIRQL (Device IRQL)</dt><dd>Aygıt kesmelerinin (ISR) çalıştığı, DISPATCH'in de üstündeki seviyeler. Son derece kısıtlıdır: yalnızca ISR-güvenli, non-paged işlemler ve interrupt spinlock'lar. Sayısal aralığı donanım/mimariye göre atanır.</dd></div>
+<div><dt>CLOCK / IPI / HIGH_LEVEL</dt><dd>En üstte saat kesmesi (zamanlayıcı tick'inin kaynağı), inter-processor interrupt (IPI — ör. başka CPU'ya "yeniden zamanla" veya TLB temizleme sinyali) ve her şeyi maskeleyen HIGH_LEVEL bulunur.</dd></div>
 </div>
-<p>APC mekanizması güçlüdür çünkü kodu <em>başka bir thread'in</em> bağlamına taşımaya yarar; bu, I/O tamamlama gibi meşru işlerin temelidir.</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Trap dispatching (IRQL)</div><p>Windows Internals'ın anlatımını özetlersek: IRQL bir "yazılım önceliği" olarak donanım kesme önceliklerinin üstüne oturur ve asıl işlevi, kesme maskeleme ile hangi kodun hangi kodu kesebileceğini — ve dolayısıyla neyin güvenle yapılabileceğini — tek bir per-CPU değerle zorunlu kılmaktır. Linux'un "mutlak öncelik + interrupt context" ayrımından farkı, bu tek değerin hem kesme maskesini hem de API kısıtını aynı anda kodlamasıdır. (Paraphrase; Russinovich/Ionescu/Yosifovich, trap dispatching bölümü.)</p></div>
 
-<h3>4. System thread: uyuyabilen iş nereye gider?</h3>
-<p>DPC ve ISR uyuyamadığına göre, bloklaması gereken iş (bir olayı beklemek, pageable belleğe erişmek, uzun süren bir işlem) bir <strong>system thread</strong>'e devredilir. System thread tamamen çekirdek modunda yaşayan, <code>PsCreateSystemThread</code> ile oluşturulan ve PASSIVE_LEVEL'de çalışan bir thread'dir; dolayısıyla <code>KeWaitForSingleObject</code> gibi bloklayan çağrıları rahatça yapabilir. Sürücüler sık sık bir DPC'den "work item" kuyruklayıp asıl işi bir system worker thread'ine bırakır. Bu, Linux'ta işin bir <strong>workqueue</strong>'ya (process context, uyuyabilir) düşmesinin tam karşılığıdır.</p>
+<h3>2. Kesme ve ISR: IDT, APIC ve neden ISR kısa olmalı</h3>
+<p>Bir aygıt dikkat istediğinde donanım bir kesme sinyali üretir; modern çok çekirdekli sistemlerde bu sinyal <strong>Local APIC / IO-APIC</strong> (ya da PCIe aygıtlarında bir <strong>MSI/MSI-X</strong> mesajı) üzerinden hedef CPU'ya ulaşır. CPU o an ne yapıyorsa IRQL'i aygıtın <strong>DIRQL</strong>'ine yükseltir, <strong>IDT</strong> (Interrupt Dispatch Table — Windows'ta Interrupt Descriptor Table'ın adı) üzerinden ilgili vektöre atlar ve sürücünün <strong>ISR</strong>'sini (Interrupt Service Routine) çağırır. Bu altyapı Linux'unkiyle neredeyse birebir aynıdır (bkz. [[linux-interrupts]]); terimler farklı, mekanizma aynıdır.</p>
+<p>DIRQL o kadar kısıtlıdır ki ISR yalnızca ertelenemez minimumu yapmalıdır: donanım kayıtlarını oku, kesmeyi onayla (ack), kesme durumunu temizle ve geri kalanı ertele. ISR çalışırken kendi DIRQL'i ve altındaki tüm kesmeler o CPU'da maskelidir — ISR uzarsa o aygıtın (ve daha düşük öncelikli her şeyin) kesmeleri gecikir. ISR içinde ISR ile paylaşılan veriye erişmek için <strong>interrupt spinlock</strong> (<code>KeAcquireInterruptSpinLock</code>) kullanılır; çünkü bu veri DIRQL'de dokunulan tek şeydir.</p>
+<p>Ağır işi ertelemenin aracı <strong>DPC</strong>'dir: ISR, genellikle <code>IoRequestDpc</code> / <code>KeInsertQueueDpc</code> ile bir DPC kuyruklar ve hemen çıkar. Bu, Linux top half'in bir softirq planlayıp dönmesinin tam karşılığıdır.</p>
 
-<h3>5. User'dan kernel'e: syscall ve fault yolu</h3>
-<p>Bir kullanıcı programı bir sistem hizmeti istediğinde, <code>syscall</code>/<code>sysenter</code> komutuyla çekirdeğe geçer; giriş noktası <code>KiSystemCall64</code> gibi bir dispatcher'dır ve istek <strong>SSDT</strong> (System Service Descriptor Table) üzerinden ilgili çekirdek fonksiyonuna yönlendirilir. Bu geçiş PASSIVE_LEVEL'de olur, çünkü syscall işleyicisi bloklayabilen, pageable koda dokunabilen gerçek işi yapacaktır.</p>
-<p>Pageable bir adrese erişim o an bellekte değilse bir <strong>page fault</strong> oluşur; fault işleyicisi sayfayı diskten getirir. İşte DISPATCH_LEVEL ve üstünde pageable belleğe dokunmanın yasak olmasının asıl nedeni budur: page fault'u çözecek mekanizma daha düşük IRQL ve thread geçişi gerektirir, ama o seviyede zamanlayıcı maskelidir — sonuç çözülemeyen bir fault, yani <strong>bug check</strong> (ünlü mavi ekran, BSOD) olur. Bir sürücünün DISPATCH_LEVEL'de pageable belleğe dokunması Windows'ta klasik bir çökme sebebidir.</p>`
+<h3>3. DPC: Windows'un "bottom half"i</h3>
+<p>ISR döndükten sonra IRQL DIRQL'den düşer; kuyruktaki <strong>DPC</strong> (Deferred Procedure Call) <strong>DISPATCH_LEVEL</strong>'de çalışır. Artık aygıt kesmeleri yeniden açıktır, ama zamanlayıcı ve APC teslimi hâlâ maskelidir. Ağır iş (veriyi işleme, bir IRP'yi tamamlama) burada yapılır; kod hâlâ uyuyamaz ve pageable belleğe dokunamaz.</p>
+<div class="manpage src-docs"><div class="ref">docs · Introduction to DPCs</div><p class="orig">A DpcForIsr or CustomDpc routine is called in an arbitrary DPC context at IRQL DISPATCH_LEVEL.</p><p>"Arbitrary DPC context" ifadesi kritiktir: DPC belirli bir thread'in bağlamında çalışmaz, o an processor'da hangi thread varsa onun üstünde çalışır — bu yüzden thread'e özel hiçbir şeye (ör. kullanıcı belleği, o an koşan sürecin adres alanı) güvenemez.</p></div>
+<p>Önemli ayrıntılar:</p>
+<div class="deflist">
+<div><dt>per-CPU DPC kuyruğu</dt><dd>Her processor'ın kendi DPC kuyruğu vardır. ISR DPC'yi kendi CPU'suna (ya da <code>KeSetTargetProcessorDpc</code> ile seçilen bir CPU'ya) koyar; kuyruk, IRQL DISPATCH_LEVEL'in altına ineceği zaman bir yazılım kesmesiyle boşaltılır.</dd></div>
+<div><dt>DPC latency</dt><dd>Zamanlayıcı DISPATCH_LEVEL'de çalıştığından, uzun süren bir DPC o CPU'da thread zamanlamasını <em>bloklar</em>. Yüksek "DPC latency" gerçek bir başarım sorunudur — ses kesilmeleri, ağ gecikmesi, oyunlarda takılma olarak görülür. Bu yüzden DPC'lerin de kısa tutulması, gerçekten uzun işin bir work item'a atılması önerilir.</dd></div>
+<div><dt>timer DPC</dt><dd>Çekirdek zamanlayıcıları (<code>KeSetTimer</code>) süresi dolunca ilişkili DPC rutinini DISPATCH_LEVEL'de çalıştırır. "Sürenin dolması" olayı böylece güvenli bir bağlamda işlenir.</dd></div>
+</div>
+<p>Linux karşılığı doğrudan <strong>softirq / tasklet</strong>'tir: ikisi de kesme bağlamında, uyuyamayan, ertelenmiş alt yarılardır (bkz. [[linux-interrupts]]). Tek fark isimlendirme ve DPC'nin tek bir birleşik mekanizma, softirq'in ise sabit türlere bölünmüş olmasıdır.</p>
+
+<h3>4. APC: bir thread'in bağlamına kod sokmak</h3>
+<p><strong>APC</strong> (Asynchronous Procedure Call), belirli bir thread'in bağlamında, o thread uygun bir noktaya geldiğinde çalıştırılacak bir fonksiyondur. DPC'den farkı şudur: DPC bağlamsızdır (herhangi bir thread üstünde çalışır), APC ise <em>hedef thread'in</em> adres alanında ve kimliğinde çalışır. Her thread'in iki APC kuyruğu vardır: kernel-mode ve user-mode.</p>
+<div class="deflist">
+<div><dt>special kernel APC</dt><dd>APC_LEVEL'de çalışır ve neredeyse durdurulamaz; çekirdeğin bir işi kesin olarak belirli bir thread'de bitirmesi için kullanılır. Klasik örnek <strong>I/O completion</strong>: bir okuma bittiğinde, sonucu (veriyi, durumu) isteği başlatan thread'in tampon ve değişkenlerine special kernel APC taşır.</dd></div>
+<div><dt>normal kernel APC</dt><dd>Yine APC_LEVEL'de ama bir thread "critical region"a (<code>KeEnterCriticalRegion</code>) girerek bunları geçici olarak erteleyebilir.</dd></div>
+<div><dt>user APC</dt><dd>Hedef thread <strong>alertable</strong> bir beklemeye girdiğinde (<code>SleepEx</code>, <code>WaitForSingleObjectEx(..., TRUE)</code>) kullanıcı modunda, PASSIVE_LEVEL'de çalışır. <code>QueueUserAPC</code> bir user APC kuyruklar; thread alertable değilse APC bekler ve teslim edilmez.</dd></div>
+</div>
+<p>Bu mekanizma güçlüdür çünkü kodu <em>başka bir thread'in</em> bağlamına taşır — meşru I/O tamamlamanın temeli budur. Aynı özellik saldırı için de kullanılır: bir hedef thread alertable beklerken (veya askıya alınmış bir thread'in başlangıç APC'si olarak — "early-bird" yöntemi) <code>QueueUserAPC</code> ile shellcode'a atlatmak, klasik <strong>APC injection</strong> tekniğidir (kavramsal ayrıntı: [[win-injection]]). Linux'ta en yakın kavram, bir thread'in kullanıcı yığınına çerçeve kurup geri dönüşte çalıştırılan <strong>sinyal teslimi</strong>dir.</p>
+
+<h3>5. Thread dispatcher: CPU'yu kim alır?</h3>
+<p>Windows'ta zamanlanabilir birim <strong>thread</strong>'tir; süreç yalnızca thread'ler için bir kap ve adres alanıdır (bkz. [[win-process]]). Zamanlayıcıya Windows'ta <strong>dispatcher</strong> denir ve mantığı Linux'un CFS/EEVDF'inden temelde farklıdır: adil pay değil, <strong>katı öncelik + preemption</strong>. Her thread'in 0–31 arası bir öncelik değeri vardır ve kural basittir: <em>çalıştırılabilir en yüksek öncelikli thread koşar</em>. Aynı önceliktekiler quantum bazlı round-robin paylaşır.</p>
+<div class="bitstrip">
+  <div class="bitcell"><span class="r">0</span><span class="nm">zero-page thread</span></div>
+  <div class="bitcell ok wide"><span class="r">1–15</span><span class="nm">variable (dinamik) — normal thread'ler, boost alır</span></div>
+  <div class="bitcell sec wide"><span class="r">16–31</span><span class="nm">real-time (statik) — boost almaz</span></div>
+  <span class="legend">Yüksek sayı = yüksek öncelik (Linux nice'ın tersi). 0 yalnızca boş CPU'da bellek sıfırlayan özel thread içindir. 16–31 gerçek-zaman aralığıdır; çekirdek bu thread'lerin önceliğini hiç oynatmaz.</span>
+</div>
+<p>Thread'ler yaşamları boyunca bir <strong>durum (state)</strong> makinesinde dolaşır:</p>
+<div class="deflist">
+<div><dt>Ready</dt><dd>Çalışmaya hazır, bir CPU bekliyor. Dispatcher bunları önceliğe göre sıralı tutar.</dd></div>
+<div><dt>Standby</dt><dd>Bir CPU için "sıradaki" seçilmiş; o CPU bir sonraki fırsatta bu thread'e geçecek. Her CPU'da en çok bir standby thread olur.</dd></div>
+<div><dt>Running</dt><dd>Şu an bir CPU'da koşuyor.</dd></div>
+<div><dt>Waiting</dt><dd>Bir dispatcher nesnesini (olay, semaphore, timer, I/O) bekliyor; sinyal gelince Ready'ye döner.</dd></div>
+<div><dt>Terminated</dt><dd>Bitti; kaynakları toplanıyor.</dd></div>
+</div>
+<p>Bir thread'in <strong>quantum</strong>'u, kesilmeden koşabileceği zaman dilimidir; dolunca ya da daha yüksek öncelikli bir thread hazır olunca <strong>preemption</strong> (önalım) olur. Windows adaleti zamanla değil, <strong>priority boost</strong>'larla ayarlar: bir bekleme bitince (I/O tamamlanınca), bir ön plan penceresi odak alınca veya bir thread uzun süre aç kaldığında (balance set manager'ın anti-starvation boost'u) öncelik geçici olarak yükseltilir. Tüm bu "hazır thread'ler" verisi — CPU başına ready kuyrukları ve hangi önceliklerde thread olduğunu özetleyen bir bit maskesi (ready summary) — topluca <strong>dispatcher database</strong> diye anılır. Hiçbir thread hazır değilse CPU'nun kendi <strong>idle thread</strong>'i koşar ve işlemciyi düşük güç durumuna sokar (Linux'taki per-CPU idle/swapper thread'inin karşılığı; bkz. [[linux-scheduler]]).</p>
+<div class="manpage src-book"><div class="ref">Windows Internals · Thread scheduling</div><p>Özetle: Windows zamanlayıcısı 32 seviyeli, öncelik tabanlı, preemptive bir tasarımdır ve "adalet" bir hedef değildir — yüksek öncelikli bir thread, düşüğü süresiz aç bırakabilir. Açlığı engelleyen şey algoritmanın kendisi değil, dışarıdan eklenen öncelik yükseltmeleridir (I/O, ön plan, anti-starvation). Bu, Linux'un vruntime ile "herkese eşit pay" felsefesinin tam karşıtıdır (bkz. [[linux-scheduler]]). (Paraphrase; thread scheduling bölümü.)</p></div>
+
+<h3>6. Dispatcher nesneleri ve senkronizasyon</h3>
+<p>Thread'lerin beklediği şeyler <strong>dispatcher object</strong> (bekleme nesnesi) denen, ortak bir <code>DISPATCHER_HEADER</code> taşıyan ve "signaled / non-signaled" durumu olan çekirdek nesneleridir: <strong>event</strong> (notification/synchronization), <strong>semaphore</strong>, <strong>mutex</strong> (çekirdekte "mutant"), <strong>timer</strong>, hatta thread ve process nesnelerinin kendisi. Bir thread <code>KeWaitForSingleObject</code> / <code>KeWaitForMultipleObjects</code> çağırır; nesne non-signaled ise thread Waiting durumuna geçer ve nesnenin bekleme listesine bir <strong>wait block</strong> eklenir. Nesne signaled olunca (ör. <code>KeSetEvent</code>) dispatcher bekleyenleri uyandırıp Ready yapar.</p>
+<p>Kritik kural: <code>KeWaitForSingleObject</code> ile <em>bloklayan</em> bir bekleme ancak PASSIVE_LEVEL'de güvenlidir — çünkü beklemek, zamanlayıcının başka bir thread'e geçmesi demektir ve zamanlayıcı DISPATCH_LEVEL ve üstünde maskelidir. Bu, IRQL kuralının doğrudan sonucudur.</p>
+
+<h3>7. System worker thread'ler: uyuyabilen iş nereye gider?</h3>
+<p>DPC ve ISR uyuyamadığına göre, bloklaması gereken iş (bir olayı beklemek, pageable belleğe erişmek, uzun süren bir işlem) PASSIVE_LEVEL'de çalışan bir <strong>system thread</strong>'e devredilir. Bu thread'ler <strong>System</strong> sürecinin (PID 4) içinde yaşar; sürücüler <code>PsCreateSystemThread</code> ile kendi thread'lerini yaratabilir ya da — çok daha yaygın olarak — hazır bir <strong>system worker thread</strong> havuzuna bir <strong>work item</strong> atar: <code>IoAllocateWorkItem</code> + <code>IoQueueWorkItem</code> (eski adıyla <code>ExQueueWorkItem</code>).</p>
+<p>Tipik akış şudur: ISR (DIRQL) → DPC (DISPATCH_LEVEL) ağır ama bloklamayan işi yapar → gerçekten uyuması gereken kısmı bir work item'a koyar → work item bir system worker thread'inde PASSIVE_LEVEL'de, rahatça bloklayarak çalışır. Bu zincir, Linux'ta işin softirq'ten bir <strong>workqueue</strong>'ya (process context, uyuyabilir) düşmesinin birebir karşılığıdır (bkz. [[linux-interrupts]]).</p>
+
+<h3>8. Spinlock mı, mutex mi? IRQL kiliti seçer</h3>
+<p>IRQL kuralları doğrudan hangi kilidin kullanılabileceğini belirler. İki temel seçenek vardır:</p>
+<div class="deflist">
+<div><dt>spinlock</dt><dd>Kilidi alan kod <strong>bloklamaz, meşgul bekler (busy-wait)</strong>. <code>KeAcquireSpinLock</code> IRQL'i DISPATCH_LEVEL'e yükseltir ve kilit alınana dek döner. DISPATCH_LEVEL ve üstünde (ör. DPC, ISR ile paylaşılan veri) <em>tek</em> seçenek budur, çünkü o seviyede uyumak yasaktır. Kilit kısa tutulmalıdır; aksi halde diğer CPU boşa döner.</dd></div>
+<div><dt>fast mutex / mutex / ERESOURCE</dt><dd>Kilit alınamazsa thread <strong>uyur</strong> (Waiting'e geçer). Bu yüzden yalnızca PASSIVE_LEVEL'de (fast mutex için ≤ APC_LEVEL) kullanılabilir. Uzun süre tutulabilecek veya pageable kaynakları koruyan kilitler bunlardır.</dd></div>
+</div>
+<p>Yani soru "veriyi hangi seviyede koruyorum?"dur: DPC/ISR ile paylaşılan veri → spinlock; yalnızca thread bağlamında erişilen veri → mutex. Bu ayrım Linux'taki <code>spin_lock</code> ↔ <code>mutex</code> ikilisiyle aynıdır; hatta Windows'un "spinlock IRQL'i DISPATCH'e yükseltir" davranışı, Linux'un <code>spin_lock_irqsave()</code>'inin (kilit + yerel kesme kapatma) kavramsal eşididir (bkz. [[linux-sync]]).</p>
+<div class="manpage src-book"><div class="ref">Windows Kernel Programming (Yosifovich)</div><p>Kitabın pratik kuralını özetlersek: bir spinlock alındığı anda IRQL en az DISPATCH_LEVEL'e çıkar, dolayısıyla spinlock tutan kod da uyku/pageable bellek kurallarına tabi olur ve kilit olabildiğince kısa tutulmalıdır; bloklayabilen (uyuyan) bir kilide ihtiyaç varsa veri zaten yalnızca PASSIVE_LEVEL'de erişiliyor demektir ve orada fast mutex/mutex uygundur. Kilit seçimi, erişimin hangi IRQL'de olduğunun doğrudan sonucudur. (Paraphrase.)</p></div>
+
+<h3>9. Yürütme bağlamı: üç dünya, üç kural kümesi</h3>
+<p>Buraya kadarki her şey tek bir soruya indirgenir: "şu an hangi bağlamdayım ve ne yapabilirim?" Windows'ta üç yürütme bağlamı vardır:</p>
+<div class="ctxtable">
+  <div class="ctxrow irqrow"><span class="cx">ISR bağlamı<small>DIRQL</small></span><span class="cd">Thread'e güvenemez, pageable bellek yok, uyku yok, yalnızca interrupt spinlock. Yalnızca "donanımı oku + DPC kuyrukla + çık".</span></div>
+  <div class="ctxrow dpcrow"><span class="cx">DPC bağlamı<small>DISPATCH_LEVEL</small></span><span class="cd">Arbitrary thread üstünde; pageable bellek yok, uyku/bloklama yok, mutex yok. Spinlock, non-paged pool, IRP tamamlama ve work item kuyruklama serbest.</span></div>
+  <div class="ctxrow thrrow"><span class="cx">Thread bağlamı<small>PASSIVE / APC_LEVEL</small></span><span class="cd">Tam yetki: pageable bellek, bloklayan bekleme, mutex, kullanıcı belleğine erişim (o an koşan sürecin bağlamında), çoğu kernel API.</span></div>
+</div>
+<p>Bu tablo, modülün tamamının özetidir: ISR → DPC → thread doğru <em>azalan IRQL</em> sırasıdır ve her adımda yapılabilecekler genişler. Linux'un "interrupt context vs process context" ayrımıyla aynı fikir, ama Windows bunu iki değil üç kademeye böler ve her kademeyi bir IRQL sayısıyla kesin olarak işaretler.</p>
+
+<h3>10. IRQL ihlali: IRQL_NOT_LESS_OR_EQUAL ve bug check</h3>
+<p>Kurallar neden bu kadar katı? Çünkü ihlalin cezası sistemin tamamını durduran bir <strong>bug check</strong> (mavi ekran, BSOD) olur. En ünlü örnek <code>IRQL_NOT_LESS_OR_EQUAL</code> (0x0A) hata kodudur: tipik olarak bir sürücü DISPATCH_LEVEL (ya da üstü) IRQL'deyken <strong>pageable</strong> bir adrese dokunur. O adres o an bellekte değilse donanım bir page fault üretir; fault'u çözecek mekanizma ise daha düşük IRQL ve bir thread geçişi ister — ama zamanlayıcı o seviyede maskelidir. Fault çözülemez, çekirdek tutarlılığı garanti edemez ve sistemi kasıtlı olarak durdurur.</p>
+<p>Aynı mantık diğer klasik çökmeleri de açıklar: yüksek IRQL'de bloklayan bir API çağırmak, DPC içinde bir mutex beklemek, PASSIVE'de alınması gereken bir kilidi DISPATCH'te almaya çalışmak. Hepsinin kökü tek kuraldır — <em>IRQL yükseldikçe yapabileceğin azalır</em> — ve bu modül boyunca gördüğün her sınır bu tek cümlenin bir sonucudur. Syscall ve fault yolunun PASSIVE_LEVEL'de olmasının (<code>KiSystemCall64</code> → <strong>SSDT</strong> üzerinden ilgili çekirdek fonksiyonu) nedeni de budur: giriş noktası bloklayabilen, pageable koda dokunabilen gerçek işi yapacaktır (user/kernel geçişinin Linux karşılığı için bkz. [[linux-interrupts]]).</p>`
+  },
+  underHood: {
+    html: '<p class="prose">Tek bir aygıt kesmesinin, bekleyen bir thread\'i uyandırana kadarki yolculuğu, IRQL merdiveninin aşağı inişidir. Her adım bir öncekinden daha düşük IRQL\'dedir ve daha fazlasına izin verir. Adlar <code>ntoskrnl.exe</code> ve sürücü tarafındandır (bir kısmı belgelenmemiştir):</p>' +
+      '<ol class="chain">' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">donanım kesmesi → Local APIC → IDT</span><span class="where">donanım · DIRQL</span><p>Aygıt bir hat tetikler ya da MSI mesajı yazar; Local APIC CPU\'yu keser, IRQL aygıtın DIRQL\'ine yükselir ve IDT\'deki vektör üzerinden sürücünün ISR\'si çağrılır.</p></div></li>' +
+      '<li class="boundary"><div>kesme girişi · thread bağlamı → ISR bağlamı (DIRQL)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">ISR (DpcForIsr\'ı kuyruklar)</span><span class="where">sürücü · DIRQL</span><p>Donanım kayıtlarını okur, kesmeyi onaylar; gerekirse interrupt spinlock alır. Ağır işi yapmaz: <code>IoRequestDpc</code> / <code>KeInsertQueueDpc</code> ile bir DPC kuyruklayıp hemen döner.</p></div></li>' +
+      '<li class="boundary"><div>ISR döndü · IRQL düşer → DISPATCH_LEVEL (DPC yazılım kesmesi)</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">DpcForIsr</span><span class="where">sürücü · DISPATCH_LEVEL</span><p>Ertelenmiş işi yapar: veriyi işler, isteği tamamlar. Hâlâ uyuyamaz / pageable bellek yok. Bloklaması gereken bir kısım varsa <code>IoQueueWorkItem</code> ile bir system worker thread\'ine atar.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">IoCompleteRequest / KeSetEvent</span><span class="where">ntoskrnl.exe · DISPATCH_LEVEL</span><p>İsteği bekleyen dispatcher nesnesi (olay/IRP) signaled yapılır. Bekleyen thread Waiting → Ready\'ye geçer; I/O sonucunu o thread\'e taşımak için bir special kernel APC kuyruklanır.</p></div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">KiSwapContext (dispatcher)</span><span class="where">ntoskrnl.exe · DISPATCH_LEVEL</span><p>IRQL DISPATCH\'in altına inince zamanlayıcı çalışır; hazır olan en yüksek öncelikli thread seçilir ve bağlam değişimiyle CPU\'ya alınır (Ready → Standby → Running).</p></div></li>' +
+      '<li class="boundary"><div>IRQL → APC_LEVEL, sonra PASSIVE · DPC bağlamı → thread bağlamı</div></li>' +
+      '<li><div class="rail"><i></i><u></u></div><div class="body"><span class="fn">special kernel APC → kullanıcı moduna dönüş</span><span class="where">hedef thread · APC_LEVEL → PASSIVE</span><p>Uyandırılan thread\'de special kernel APC APC_LEVEL\'de çalışıp I/O sonucunu tamponuna yazar; ardından thread PASSIVE_LEVEL\'de kaldığı yerden sürer. Kesme, bekleyen uygulamaya böyle "ulaşmış" olur.</p></div></li>' +
+      '</ol>' +
+      '<p class="prose" style="margin-top:14px">Dikkat: zincir yukarıdan aşağı <em>azalan IRQL</em>dir. DIRQL\'de yalnızca "oku + ertele", DISPATCH\'te "işle ama uyuma", PASSIVE\'de "artık uyuyabilirsin". Uyuması gereken iş en sonunda ya uyandırılan asıl thread\'de ya da bir system worker thread\'inde (work item) yapılır — çünkü yalnızca orası, bloklamanın güvenli olduğu tek bağlamdır.</p>'
+  },
+  tryIt: {
+    items: [
+      { h3: '1. DPC ve kesme zamanını ölç', p: 'Bir CPU\'nun zamanının ne kadarını DPC ve ISR işlemede geçirdiğini performans sayaçlarından görebilirsin. Yüksek "% DPC Time" genelde bir sürücünün DPC\'lerini çok uzun tuttuğunu (DPC latency) ele verir — ses/ağ takılmalarının klasik nedeni.',
+        shells: [{ label: 'PowerShell · beklenen çıktı (Windows)', copy: "Get-Counter '\\Processor(_Total)\\% DPC Time','\\Processor(_Total)\\% Interrupt Time'", pre: '<span class="c">PS&gt;</span> Get-Counter \'\\Processor(_Total)\\% DPC Time\',\'\\Processor(_Total)\\% Interrupt Time\'\n\nTimestamp                 CounterSamples\n---------                 --------------\n27.11.2026 14:03:11       \\\\host\\processor(_total)\\% dpc time : <span class="y">0.41</span>\n                          \\\\host\\processor(_total)\\% interrupt time : <span class="y">0.77</span>\n<span class="c"># değerler makineye ve yüke göre değişir; sürekli yüksek % DPC Time = sorunlu sürücü</span>' }] },
+      { h3: '2. System süreci ve çekirdek thread\'leri', p: 'PASSIVE_LEVEL\'de uyuyabilen çekirdek işi (system worker thread\'ler dahil) PID 4\'teki System sürecinde yaşar. Thread sayısına bak: onlarca–yüzlerce çekirdek thread\'i burada toplanır.',
+        shells: [{ label: 'PowerShell · beklenen çıktı (Windows)', copy: "Get-Process System | Format-List Id, ProcessName, @{n='ThreadCount';e={$_.Threads.Count}}", pre: '<span class="c">PS&gt;</span> Get-Process System | Format-List Id, ProcessName, @{n=\'ThreadCount\';e={$_.Threads.Count}}\n\nId          : <span class="hi">4</span>\nProcessName : System\nThreadCount : <span class="y">231</span>\n<span class="c"># PID 4 sabittir; thread sayısı sürücülere ve iş yüküne göre değişir</span>' }] },
+      { h3: '3. Bağlam değişimi ve kesme hızı', p: 'Dispatcher ne sıklıkla thread değiştiriyor ve CPU saniyede kaç kesme alıyor? Bu iki sayaç, sistemin yürütme modelinin nabzıdır: yüksek context switch = çok sayıda kısa iş / preemption, yüksek interrupt rate = yoğun aygıt trafiği.',
+        shells: [{ label: 'PowerShell · beklenen çıktı (Windows)', copy: "Get-Counter '\\System\\Context Switches/sec','\\Processor(_Total)\\Interrupts/sec','\\Processor(_Total)\\DPCs Queued/sec'", pre: '<span class="c">PS&gt;</span> Get-Counter \'\\System\\Context Switches/sec\',\'\\Processor(_Total)\\Interrupts/sec\',\'\\Processor(_Total)\\DPCs Queued/sec\'\n\n\\\\host\\system\\context switches/sec     : <span class="y">24713</span>\n\\\\host\\processor(_total)\\interrupts/sec : <span class="y">8942</span>\n\\\\host\\processor(_total)\\dpcs queued/sec: <span class="y">6105</span>\n<span class="c"># perfmon.exe ile aynı sayaçları grafik olarak da izleyebilirsin</span>' }] },
+      { h3: '4. WinDbg: IRQL, koşan ve hazır thread\'ler (kavramsal)', p: 'Çekirdek hata ayıklayıcı (WinDbg, kernel-mode) bu modüldeki kavramları canlı gösterir. Bunlar bir çekirdek debug oturumu gerektirir (yerel çekirdek hata ayıklama veya ikinci bir makine); aşağıdaki çıktılar biçimi göstermek içindir, değerler sisteme göre değişir.',
+        shells: [
+          { label: 'WinDbg · kavramsal (çekirdek hata ayıklama)', copy: '!irql', pre: '<span class="c">kd&gt;</span> !irql\nDebugger saved IRQL for processor 0x0 -- <span class="y">0</span> (LOW_LEVEL / PASSIVE_LEVEL)\n<span class="c"># o CPU durdurulduğunda hangi IRQL\'deydi — 2 ise DISPATCH, 0 ise PASSIVE</span>' },
+          { label: 'WinDbg · kavramsal (çekirdek hata ayıklama)', copy: '!running ; !ready ; !dpcs', pre: '<span class="c">kd&gt;</span> !running          <span class="c"># her CPU\'da o an koşan thread</span>\n<span class="c">kd&gt;</span> !ready            <span class="c"># öncelik öncelik hazır (Ready) thread kuyrukları</span>\nProcessor 0: Ready Threads at priority <span class="y">8</span>\n    THREAD ffff8e0b`12ab... \n<span class="c">kd&gt;</span> !dpcs             <span class="c"># CPU başına bekleyen DPC kuyruğu</span>\nCPU Type   KDPC            Function\n 0: Normal ffff8e0b`0a1c... nt!KiTimerExpirationDpc\n<span class="c"># !thread bir thread\'in durumunu (Running/Waiting/Ready) ve bekleme nesnesini gösterir</span>' }
+        ] }
+    ]
   },
   quiz: {
     questions: [
@@ -161,15 +276,20 @@ var MODULE = {
       { q: 'ISR (yüksek IRQL) ile DPC (DISPATCH_LEVEL) bölünmesinin Linux\'taki karşılığı nedir?', opts: ['sistem çağrısı / vDSO', 'top half / bottom half', 'process / thread'], answer: 'top half / bottom half',
         ok: 'Doğru. ISR ≈ top half (hardirq, kısa), DPC ≈ bottom half (softirq/tasklet, ertelenmiş). Her iki sistemde de yüksek öncelikli bağlamda minimum süre kalma amacı aynıdır.', no: 'İpucu: Linux\'ta kesme işi hangi iki parçaya bölünür?' },
       { q: 'Bloklaması veya pageable belleğe erişmesi gereken sürücü işi nerede çalıştırılmalı?', opts: ['ISR içinde', 'Bir DPC içinde', 'PASSIVE_LEVEL\'deki bir system thread / work item içinde'], answer: 'PASSIVE_LEVEL\'deki bir system thread / work item içinde',
-        ok: 'Doğru. Yalnızca PASSIVE_LEVEL\'de uyku, bekleme ve pageable belleğe erişim güvenlidir; bu iş bir system thread veya work item\'a bırakılır (Linux\'ta workqueue karşılığı).', no: 'İpucu: uyku ve sayfalama hangi seviyede serbesttir?' }
+        ok: 'Doğru. Yalnızca PASSIVE_LEVEL\'de uyku, bekleme ve pageable belleğe erişim güvenlidir; bu iş bir system thread veya work item\'a bırakılır (Linux\'ta workqueue karşılığı).', no: 'İpucu: uyku ve sayfalama hangi seviyede serbesttir?' },
+      { q: 'DISPATCH_LEVEL\'de bir DPC ile paylaşılan veriyi korumak için hangi kilit kullanılır?', opts: ['Mutex', 'Spinlock', 'Fast mutex'], answer: 'Spinlock',
+        ok: 'Doğru. DISPATCH_LEVEL ve üstünde uyumak yasaktır; mutex/fast mutex alınamadığında uyur, bu yüzden kullanılamaz. Spinlock meşgul bekler (ve IRQL\'i DISPATCH\'e yükseltir), o seviyedeki tek güvenli seçenektir — Linux\'taki spin_lock ↔ mutex ayrımıyla aynı mantık.', no: 'İpucu: o seviyede uyumak yasak; hangi kilit uyumaz, meşgul bekler?' }
     ]
   },
   next: { eyebrow: 'Sıradaki · Windows', title: 'Kernel callback\'leri ve ETW', desc: 'Çekirdek hangi olaylara (süreç, thread, image, registry) kanca takar ve ETW bu olayları nasıl yayınlar?', href: 'win-callbacks.html' },
   sources: [
-    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/managing-hardware-priorities', text: 'Microsoft Learn — Managing Hardware Priorities', note: 'IRQL ve maskeleme' },
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/managing-hardware-priorities', text: 'Microsoft Learn — Managing Hardware Priorities', note: 'IRQL ve maskeleme (birincil)' },
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/scheduling--thread-context--and-irql', text: 'Microsoft Learn — Scheduling, Thread Context, and IRQL', note: 'bağlam + IRQL ilişkisi' },
     { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/introduction-to-dpcs', text: 'Microsoft Learn — Introduction to DPCs', note: 'DPC / DISPATCH_LEVEL' },
     { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/introduction-to-apcs', text: 'Microsoft Learn — Introduction to APCs', note: 'kernel / user APC' },
-    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/system-worker-threads', text: 'Microsoft Learn — System Worker Threads', note: 'PASSIVE_LEVEL, uyuyabilen iş' },
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/system-worker-threads', text: 'Microsoft Learn — System Worker Threads', note: 'PASSIVE_LEVEL, work item' },
+    { href: 'https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/scheduling-priorities', text: 'Microsoft Learn — Scheduling Priorities', note: 'thread öncelikleri 0–31' },
+    { href: 'https://learn.microsoft.com/en-us/sysinternals/resources/windows-internals', text: 'Windows Internals (Russinovich/Ionescu/Yosifovich)', note: 'trap dispatching, thread scheduling (paraphrase)' },
     { href: 'https://www.xintra.org/courses/11-windows-kernel-offensive-defensive-reverse-engineering', text: 'Xintra — Windows Kernel (müfredat)', note: 'Internals bölümü' }
   ],
   pageTitle: 'Windows Yürütme Modeli'
